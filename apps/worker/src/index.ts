@@ -23,6 +23,15 @@ export function startWorkers(connection = createConnection()) {
         name,
         async (job) => {
           const payload = mockStoryPlanPayloadSchema.parse(job.data);
+          // The shared MockLLMProvider's json() fallback (no queued result)
+          // tries `schema.safeParse({})`, which fails for this processor's
+          // `{ title: z.string() }` placeholder schema (title is required)
+          // — surfaced by Task 7's end-to-end smoke run against the real
+          // boot path (unlike unit tests, which build their own
+          // queueResult()-seeded LLM instance). One fixture queued per job
+          // keeps every real run passing until M2 replaces this placeholder
+          // with the real STORY_PLAN prompt.
+          llm.queueResult({ title: "Placeholder story" });
           return processMockStoryPlan(payload, { prisma, llm, publisher });
         },
         { connection },
