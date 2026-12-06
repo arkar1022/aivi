@@ -1,0 +1,87 @@
+name: storyreel
+
+# Local dev stack: PostgreSQL, Redis, MinIO (S3-compatible storage) per
+# ARCHITECTURE.md §1. The worker/web apps run outside compose for now
+# (apps/worker lands in a later task) and connect to these services via
+# the ports below; see ../.env.example for the matching connection vars.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: storyreel
+      POSTGRES_PASSWORD: storyreel
+      POSTGRES_DB: storyreel
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U storyreel -d storyreel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # NOTE: minio/minio and minio/mc were pulled from Docker Hub/Quay in 2026
+  # (pull access denied for every tag we tried, including :latest). We use
+  # Chainguard's community MinIO image (actively published, no login) and
+  # the AWS CLI for the one-shot bucket job instead of `mc`, which has no
+  # equivalent unauthenticated image. Assuming: Chainguard's free `minio`
+  # image is an acceptable substitute for the official one — Risk: it may
+  # track MinIO releases on a different cadence or drop free access later
+  # — Verify by: `docker pull cgr.dev/chainguard/minio:latest` still works
+  # and `docker run --rm cgr.dev/chainguard/minio:latest minio --version`
+  # before relying on it in CI/prod.
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: storyreel
+      MINIO_ROOT_PASSWORD: storyreel123
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    # Chainguard's minio image ships no shell utilities to probe with (no
+    # curl/wget/nc, no `minio` healthcheck subcommand), so there's no
+    # in-container healthcheck here; minio-create-bucket below polls the
+    # HTTP health endpoint itself before creating the bucket.
+
+  # One-shot job: waits for MinIO's HTTP health endpoint, then creates the
+  # app bucket (idempotent) and exits.
+  minio-create-bucket:
+    image: amazon/aws-cli:2.17.0
+    depends_on:
+      minio:
+        condition: service_started
+    restart: "no"
+    environment:
+      AWS_ACCESS_KEY_ID: storyreel
+      AWS_SECRET_ACCESS_KEY: storyreel123
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: >
+      sh -c "
+      until curl -fs http://minio:9000/minio/health/ready; do sleep 2; done &&
+      aws --endpoint-url http://minio:9000 s3 mb s3://storyreel || true
+      "
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
