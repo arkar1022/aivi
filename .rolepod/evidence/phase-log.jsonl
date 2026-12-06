@@ -9,3 +9,5 @@
 {"ts": "2026-12-06T16:28:35+00:00", "phase": "gate", "decision": "soft", "tests": 8, "risk": 0, "reviewers": 14, "strong": 0, "head": "b881509b3cc982c904de67831ba8b18d7bb39869"}
 {"ts":"2026-12-06T16:34:51Z","phase":"review","verdict":"APPROVED-WITH-NITS","blockers":0}
 {"ts": "2026-12-06T16:35:31+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 3, "strong": 0, "head": "219075498148cd2ec163388b37bff172d2a1285e"}
+{"ts": "2026-12-06T16:36:25+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "b0fbc7b0f7e484f763b6f652d7f171172588fe01"}
+{"ts": "2026-12-06T16:36:52+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "01574d018a031b95ee3f342adef5744af8d9f0bb"}
