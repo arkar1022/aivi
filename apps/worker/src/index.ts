@@ -4,11 +4,12 @@ import { prisma } from "@storyreel/db";
 import { QUEUE_NAMES, createConnection, type QueueName } from "./queues";
 import { RedisPublisher } from "./lib/redisPubSub";
 import { storyPlanPayloadSchema, processStoryPlan } from "./processors/storyPlan";
+import { sceneScriptPayloadSchema, processSceneScript } from "./processors/sceneScript";
 
 /**
  * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). The `story`
- * queue dispatches on `job.data.type`: `STORY_PLAN` (M2 Task 2) has a real
- * processor; `SCENE_SCRIPT` (M2 Task 3) is not wired up yet. The rest get a
+ * queue dispatches on `job.data.type`: `STORY_PLAN` (M2 Task 2) and
+ * `SCENE_SCRIPT` (M2 Task 3) both have real processors. The rest get a
  * no-op processor so the queue exists and is observable, pending their own
  * tasks.
  */
@@ -37,7 +38,11 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
             // request's own input (MOCK_PROVIDERS=true for all of M2).
             return processStoryPlan(payload, { prisma, llm, publisher });
           }
-          // SCENE_SCRIPT: not wired up yet (M2 Task 3 adds this branch).
+          if (type === "SCENE_SCRIPT") {
+            const payload = sceneScriptPayloadSchema.parse(job.data);
+            // sceneScript.ts queues its own MockLLMProvider fixture per chunk.
+            return processSceneScript(payload, { prisma, llm, publisher });
+          }
           return undefined;
         },
         { connection },

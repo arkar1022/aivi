@@ -1,0 +1,49 @@
+import { randomUUID, createHash } from "node:crypto";
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@storyreel/db";
+import { auth } from "../../../../../../auth";
+import { getStoryQueue } from "../../../../../../lib/queueClient";
+import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
+
+/**
+ * POST /api/projects/:id/scenes/generate (ARCHITECTURE.md §11 "enqueue
+ * SCENE_SCRIPT"). Same shape as `story/generate/route.ts`: idempotency key,
+ * `requireProjectOwner`, `getStoryQueue` -- enqueues onto the same `story`
+ * BullMQ queue apps/worker/src/index.ts already dispatches by `type`.
+ */
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const session = await auth();
+  if (!session?.user?.id) {
+    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+  }
+
+  const { id: projectId } = await params;
+  const access = await requireProjectOwner(projectId, session.user.id);
+  if (!access.ok) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: access.status });
+  }
+
+  const idempotencyKey = createHash("sha256").update(`SCENE_SCRIPT:${projectId}`).digest("hex");
+
+  const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
+  if (existing) {
+    return NextResponse.json({ job: existing }, { status: 200 });
+  }
+
+  const jobId = randomUUID();
+  const job = await prisma.job.create({
+    data: {
+      id: jobId,
+      projectId,
+      type: "SCENE_SCRIPT",
+      status: "QUEUED",
+      maxAttempts: 3,
+      idempotencyKey,
+    },
+  });
+
+  const queue = getStoryQueue();
+  await queue.add("story-job", { jobId, projectId, type: "SCENE_SCRIPT" });
+
+  return NextResponse.json({ job }, { status: 202 });
+}

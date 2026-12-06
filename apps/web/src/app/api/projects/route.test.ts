@@ -8,11 +8,12 @@ import { prisma } from "@storyreel/db";
 // package root, whose `main` boots process-level workers on import).
 import { createConnection } from "@storyreel/worker/src/queues";
 import { RedisPublisher, projectEventsChannel } from "@storyreel/worker/src/lib/redisPubSub";
-import { mockStoryPlanPayloadSchema, processMockStoryPlan } from "@storyreel/worker/src/processors/mockStoryPlan";
+import { storyPlanPayloadSchema, processStoryPlan } from "@storyreel/worker/src/processors/storyPlan";
 
 import { POST as createProject } from "./route";
 import { POST as presignReference } from "./[id]/references/route";
 import { POST as generateStory } from "./[id]/story/generate/route";
+import { POST as generateScenes } from "./[id]/scenes/generate/route";
 import { GET as subscribeEvents } from "./[id]/events/route";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
@@ -50,11 +51,21 @@ describe("apps/web projects API routes", () => {
     worker = new Worker(
       "story",
       async (job) => {
-        const payload = mockStoryPlanPayloadSchema.parse(job.data);
+        const type = (job.data as { type?: string }).type;
+        if (type === "SCENE_SCRIPT") {
+          // Out of this describe block's scope (scenes/generate's own
+          // "it"s below enqueue but don't wait on the real worker) --
+          // a no-op keeps this shared worker from throwing on a type it
+          // doesn't otherwise handle.
+          return undefined;
+        }
+        const payload = storyPlanPayloadSchema.parse(job.data);
+        // processStoryPlan queues its own MockLLMProvider fixture from the
+        // request's own input (MOCK_PROVIDERS=true for all of M2) -- unlike
+        // M1's placeholder, no `llm.queueResult()` call is needed here.
         const llm = new MockLLMProvider();
-        llm.queueResult({ title: "Task 5 integration story" });
         const publisher = new RedisPublisher(connection.duplicate());
-        return processMockStoryPlan(payload, { prisma, llm, publisher });
+        return processStoryPlan(payload, { prisma, llm, publisher });
       },
       { connection },
     );
@@ -68,6 +79,9 @@ describe("apps/web projects API routes", () => {
     if (projectId) {
       await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
       await prisma.job.deleteMany({ where: { projectId } });
+      // processStoryPlan persists Character rows (FK-restricted on
+      // Project) -- clear them before the project delete below.
+      await prisma.character.deleteMany({ where: { projectId } });
       await prisma.project.deleteMany({ where: { id: projectId } });
     }
     await prisma.user.deleteMany({ where: { id: userId } });
@@ -237,4 +251,45 @@ describe("apps/web projects API routes", () => {
     },
     15_000,
   );
+
+  it("enqueues scenes:generate once and returns the same Job on a repeat call (idempotency key)", async () => {
+    const req1 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/generate`, {
+      method: "POST",
+    });
+    const res1 = await generateScenes(req1, { params: Promise.resolve({ id: projectId }) });
+    expect(res1.status).toBe(202);
+    const { job: job1 } = await res1.json();
+    expect(job1.type).toBe("SCENE_SCRIPT");
+    expect(job1.status).toBe("QUEUED");
+
+    const req2 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/generate`, {
+      method: "POST",
+    });
+    const res2 = await generateScenes(req2, { params: Promise.resolve({ id: projectId }) });
+    expect(res2.status).toBe(200);
+    const { job: job2 } = await res2.json();
+    expect(job2.id).toBe(job1.id);
+
+    await prisma.job.deleteMany({ where: { id: job1.id } });
+  });
+
+  it("returns 404 (not 403) when a second user requests another user's project's scenes:generate", async () => {
+    const otherUserId = randomUUID();
+    await prisma.user.create({
+      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
+    });
+    try {
+      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
+      const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/generate`, {
+        method: "POST",
+      });
+
+      const res = await generateScenes(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.error).toBe("NOT_FOUND");
+    } finally {
+      await prisma.user.deleteMany({ where: { id: otherUserId } });
+    }
+  });
 });
