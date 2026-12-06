@@ -16,3 +16,7 @@
 {"ts": "2026-12-06T18:34:52+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
 {"ts": "2026-12-06T18:49:55+00:00", "phase": "gate", "decision": "soft", "tests": 14, "risk": 0, "reviewers": 0, "strong": 0, "head": "fddfafeb724e7fea0b002abd3202538a0816108a"}
 {"ts": "2026-12-06T18:50:17+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
+{"ts": "2026-12-06T18:57:28+00:00", "phase": "gate", "decision": "soft", "tests": 10, "risk": 0, "reviewers": 0, "strong": 0, "head": "00bf6e5e0dd680d654f6798eb1be0576db4be13b"}
+{"ts": "2026-12-06T18:57:44+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "db512e5709458005641acbde41c1ec22137ebf91"}
+{"ts": "2026-12-06T18:58:00+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
+{"ts": "2026-12-06T19:01:51+00:00", "phase": "gate", "decision": "soft", "tests": 6, "risk": 0, "reviewers": 0, "strong": 0, "head": "f45ce412396fe26ee7b23a4395be987f086e3c5f"}

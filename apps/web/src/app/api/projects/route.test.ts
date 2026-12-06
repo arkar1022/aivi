@@ -11,6 +11,8 @@ import { RedisPublisher, projectEventsChannel } from "@storyreel/worker/src/lib/
 import { storyPlanPayloadSchema, processStoryPlan } from "@storyreel/worker/src/processors/storyPlan";
 
 import { POST as createProject } from "./route";
+import { GET as getProject, PATCH as patchProject } from "./[id]/route";
+import { GET as getEstimate } from "./[id]/estimate/route";
 import { POST as presignReference } from "./[id]/references/route";
 import { POST as generateStory } from "./[id]/story/generate/route";
 import { POST as generateScenes } from "./[id]/scenes/generate/route";
@@ -290,6 +292,115 @@ describe("apps/web projects API routes", () => {
       expect(body.error).toBe("NOT_FOUND");
     } finally {
       await prisma.user.deleteMany({ where: { id: otherUserId } });
+    }
+  });
+
+  it("returns the full project state (project + characters + scenes + references) for the owner", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const req = new NextRequest(`http://localhost/api/projects/${projectId}`, { method: "GET" });
+
+    const res = await getProject(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.project.id).toBe(projectId);
+    expect(Array.isArray(body.project.characters)).toBe(true);
+    expect(Array.isArray(body.project.scenes)).toBe(true);
+    expect(Array.isArray(body.project.references)).toBe(true);
+  });
+
+  it("returns 404 (not 403) when a second user requests GET /api/projects/:id for another user's project", async () => {
+    const otherUserId = randomUUID();
+    await prisma.user.create({
+      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
+    });
+    try {
+      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
+      const req = new NextRequest(`http://localhost/api/projects/${projectId}`, { method: "GET" });
+
+      const res = await getProject(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.error).toBe("NOT_FOUND");
+    } finally {
+      await prisma.user.deleteMany({ where: { id: otherUserId } });
+    }
+  });
+
+  it("PATCH /api/projects/:id updates setup fields and increments version on a matching version", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const before = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+
+    const req = new NextRequest(`http://localhost/api/projects/${projectId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title: "Updated title", version: before.version }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await patchProject(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.project.title).toBe("Updated title");
+    expect(body.project.version).toBe(before.version + 1);
+  });
+
+  it("PATCH /api/projects/:id returns 409 VERSION_CONFLICT on a stale version", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const current = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+    const staleVersion = current.version - 1;
+
+    const req = new NextRequest(`http://localhost/api/projects/${projectId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title: "Stale update", version: staleVersion }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await patchProject(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe("VERSION_CONFLICT");
+  });
+
+  it("GET /api/projects/:id/estimate returns a positive cost/time estimate before any Scene rows exist", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const existingScenes = await prisma.scene.count({ where: { projectId } });
+    expect(existingScenes).toBe(0);
+
+    const req = new NextRequest(`http://localhost/api/projects/${projectId}/estimate`, { method: "GET" });
+    const res = await getEstimate(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.costUsd).toBeGreaterThan(0);
+    expect(body.timeSeconds).toBeGreaterThan(0);
+  });
+
+  it("GET /api/projects/:id/estimate returns a positive cost/time estimate once Scene rows exist", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    await prisma.scene.create({
+      data: {
+        id: randomUUID(),
+        projectId,
+        index: 0,
+        durationSec: 5,
+        characterSlugs: [],
+        setting: "a village",
+        voiceover: "Once upon a time.",
+        imagePrompt: "a village at dawn",
+        motionPrompt: "slow pan",
+        imageStatus: "PENDING",
+        clipStatus: "PENDING",
+        audioStatus: "PENDING",
+      },
+    });
+
+    try {
+      const req = new NextRequest(`http://localhost/api/projects/${projectId}/estimate`, { method: "GET" });
+      const res = await getEstimate(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.costUsd).toBeGreaterThan(0);
+      expect(body.timeSeconds).toBeGreaterThan(0);
+    } finally {
+      await prisma.scene.deleteMany({ where: { projectId } });
     }
   });
 });

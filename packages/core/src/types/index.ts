@@ -18,3 +18,8 @@ export { MockTTSProvider } from "../providers/mock/mockTTSProvider";
 // first real-processor caller (apps/worker/src/processors/storyPlan.ts).
 export { callWithRepair } from "../pipeline/llmJsonWithRepair";
 export type { LLMJsonRequest, CallWithRepairOpts } from "../pipeline/llmJsonWithRepair";
+
+// Task 4 (M2 Story): §13's pricing config + estimate formula, re-exported
+// so apps/web's estimate route can import from the package root.
+export { PRICING, estimateProject } from "../pricing/pricing";
+export type { EstimateProjectInput, EstimateProjectResult } from "../pricing/pricing";
