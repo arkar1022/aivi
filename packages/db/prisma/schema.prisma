@@ -1,0 +1,276 @@
+// StoryReel Prisma schema
+// Transcribed field-for-field from ARCHITECTURE.md §5 (Data model).
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum ProjectStatus {
+  DRAFT
+  STORY_READY
+  CHARACTERS_READY
+  SCENES_READY
+  GENERATING
+  EDITING
+  EXPORTED
+  FAILED
+}
+
+enum Layout {
+  LANDSCAPE
+  PORTRAIT
+  SQUARE
+}
+
+enum RefTag {
+  CHARACTER
+  STYLE
+  SETTING
+  OTHER
+}
+
+enum AssetStatus {
+  PENDING
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  BLOCKED
+  STALE
+  MANUAL
+}
+
+enum AssetKind {
+  REFERENCE
+  CHARACTER_IMAGE
+  SCENE_IMAGE
+  SCENE_IMAGE_PROCESSED
+  CLIP
+  AUDIO
+  SUBTITLE
+  MUSIC
+  UPLOAD
+  RENDER
+  ZIP
+}
+
+enum AssetSource {
+  GENERATED
+  MANUAL_UPLOAD
+  FALLBACK
+}
+
+enum JobType {
+  STORY_PLAN
+  CHARACTER_IMAGE
+  SCENE_SCRIPT
+  SCENE_IMAGE
+  VIDEO_CLIP
+  TTS
+  FIT_CHECK
+  RENDER
+  ZIP
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  WAITING_CREDENTIAL
+}
+
+enum CredStatus {
+  HEALTHY
+  COOLDOWN
+  QUOTA_EXHAUSTED
+  INVALID
+  DISABLED
+}
+
+// ---------------------------------------------------------------------------
+// Models
+// ---------------------------------------------------------------------------
+
+model User {
+  id        String    @id
+  email     String    @unique
+  role      Role      @default(USER)
+  projects  Project[]
+  createdAt DateTime  @default(now())
+}
+
+model Project {
+  id              String           @id
+  userId          String
+  user            User             @relation(fields: [userId], references: [id])
+  title           String
+  status          ProjectStatus
+  layout          Layout
+  style           String
+  stylePreset     String?
+  targetSeconds   Int
+  genre           String
+  audience        String
+  tone            String?
+  brief           String
+  characterNotes  String?
+  language        String           @default("my-MM")
+  voiceId         String           @default("my-MM-NilarNeural")
+  speechRate      Int              @default(0) // percent
+  budgetCapUsd    Decimal?
+  story           Json?            // validated STORY_PLAN output
+  edl             Json?            // current editor state
+  version         Int              @default(1) // optimistic locking
+  references      ReferenceImage[]
+  characters      Character[]
+  scenes          Scene[]
+  jobs            Job[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+}
+
+model ReferenceImage {
+  id                String   @id
+  projectId         String
+  project           Project  @relation(fields: [projectId], references: [id])
+  storageKey        String
+  tag               RefTag   // CHARACTER, STYLE, SETTING, OTHER
+  characterId       String?
+  width             Int
+  height            Int
+  consentRealPerson Boolean  @default(false)
+}
+
+model Character {
+  id             String   @id
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id])
+  slug           String   // c1..c10, stable id used in scenes
+  name           String
+  role           String
+  description    String
+  imagePrompt    String   // editable
+  visualAnchor   String
+  lockedAssetId  String?
+  order          Int
+}
+
+model Scene {
+  id               String      @id
+  projectId        String
+  project          Project     @relation(fields: [projectId], references: [id])
+  index            Int
+  durationSec      Float
+  characterSlugs   String[]
+  setting          String
+  voiceover        String
+  imagePrompt      String
+  motionPrompt     String
+  camera           String?
+  onScreenText     String?
+  imageStatus      AssetStatus // PENDING, QUEUED, RUNNING, SUCCEEDED, FAILED, BLOCKED, STALE, MANUAL
+  clipStatus       AssetStatus
+  audioStatus      AssetStatus
+  selectedImageId  String?
+  selectedClipId   String?
+  selectedAudioId  String?
+
+  @@unique([projectId, index])
+}
+
+model Asset {
+  id            String      @id
+  projectId     String
+  sceneId       String?
+  characterId   String?
+  kind          AssetKind   // REFERENCE, CHARACTER_IMAGE, SCENE_IMAGE, SCENE_IMAGE_PROCESSED, CLIP, AUDIO, SUBTITLE, MUSIC, UPLOAD, RENDER, ZIP
+  source        AssetSource // GENERATED, MANUAL_UPLOAD, FALLBACK
+  provider      String?
+  credentialId  String?
+  storageKey    String
+  mime          String
+  width         Int?
+  height        Int?
+  durationSec   Float?
+  inputHash     String      // sha256 of (provider, model, prompt, refs, params) -> cache & dedupe
+  params        Json
+  costUsd       Decimal?
+  version       Int
+  createdAt     DateTime    @default(now())
+}
+
+model Job {
+  id             String     @id
+  projectId      String
+  project        Project    @relation(fields: [projectId], references: [id])
+  sceneId        String?
+  type           JobType    // STORY_PLAN, CHARACTER_IMAGE, SCENE_SCRIPT, SCENE_IMAGE, VIDEO_CLIP, TTS, FIT_CHECK, RENDER, ZIP
+  status         JobStatus  // QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, WAITING_CREDENTIAL
+  attempt        Int        @default(0)
+  maxAttempts    Int
+  provider       String?
+  credentialId   String?
+  idempotencyKey String     @unique
+  errorCode      String?    // normalized (§8.2)
+  errorMessage   String?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  events         JobEvent[]
+}
+
+model JobEvent {
+  id      String   @id
+  jobId   String
+  job     Job      @relation(fields: [jobId], references: [id])
+  at      DateTime @default(now())
+  level   String
+  message String
+  data    Json?
+}
+
+model ProviderCredential {
+  id              String     @id
+  provider        String     // openai, gemini, hf_space, fal, replicate, azure_tts, edge_tts
+  label           String     // "HF account 3", "Gemini project B"
+  secretEnc       Bytes      // AES-256-GCM, key from env MASTER_KEY / KMS
+  enabled         Boolean    @default(true)
+  status          CredStatus // HEALTHY, COOLDOWN, QUOTA_EXHAUSTED, INVALID, DISABLED
+  cooldownUntil   DateTime?
+  quotaResetAt    DateTime?
+  maxConcurrency  Int        @default(1)
+  inFlight        Int        @default(0) // mirrored in Redis for atomic counters
+  dailyLimit      Int?       // optional soft cap (calls or seconds)
+  usedToday       Int        @default(0)
+  priority        Int        @default(100)
+  lastError       String?
+  lastCheckedAt   DateTime?
+  meta            Json?      // e.g. { spaceId, model, tier: "pro" }
+}
+
+model UsageLedger {
+  id           String   @id
+  projectId    String
+  credentialId String?
+  provider     String
+  units        Float
+  unitType     String
+  costUsd      Decimal
+  at           DateTime @default(now())
+}

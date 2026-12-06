@@ -1,0 +1,19 @@
+{
+  "name": "@storyreel/db",
+  "version": "0.0.0",
+  "private": true,
+  "main": "./src/client.ts",
+  "types": "./src/client.ts",
+  "scripts": {
+    "build": "prisma generate",
+    "test": "echo \"no tests in @storyreel/db\"",
+    "lint": "echo \"no lint in @storyreel/db\""
+  },
+  "dependencies": {
+    "@prisma/client": "^5.22.0"
+  },
+  "devDependencies": {
+    "prisma": "^5.22.0",
+    "typescript": "^5.6.3"
+  }
+}
