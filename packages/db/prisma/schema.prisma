@@ -166,17 +166,21 @@ model ReferenceImage {
 /// Not enforced in code for M1 (explicitly out of scope); documented here so later tasks
 /// (scene/asset update endpoints) implement the cascade instead of missing it.
 model Character {
-  id             String   @id
-  projectId      String
-  project        Project  @relation(fields: [projectId], references: [id])
-  slug           String   // c1..c10, stable id used in scenes
-  name           String
-  role           String
-  description    String
-  imagePrompt    String   // editable
-  visualAnchor   String
-  lockedAssetId  String?
-  order          Int
+  id                String   @id
+  projectId         String
+  project           Project  @relation(fields: [projectId], references: [id])
+  slug              String   // c1..c10, stable id used in scenes
+  name              String
+  nameEn            String?
+  role              String
+  description       String
+  personality       String?
+  imagePrompt       String   // editable
+  visualAnchor      String
+  voiceHint         String?
+  referenceImageIds String[] @default([])
+  lockedAssetId     String?
+  order             Int
 }
 
 model Scene {
@@ -184,13 +188,19 @@ model Scene {
   projectId        String
   project          Project     @relation(fields: [projectId], references: [id])
   index            Int
+  act              Int?
   durationSec      Float
   characterSlugs   String[]
   setting          String
+  settingSlug      String?
   voiceover        String
   imagePrompt      String
   motionPrompt     String
   camera           String?
+  shotType         String?
+  mood             String?
+  sfxHint          String?
+  continuityNote   String?
   onScreenText     String?
   imageStatus      AssetStatus // PENDING, QUEUED, RUNNING, SUCCEEDED, FAILED, BLOCKED, STALE, MANUAL
   clipStatus       AssetStatus
