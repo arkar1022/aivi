@@ -17,6 +17,8 @@ import { POST as presignReference } from "./[id]/references/route";
 import { POST as generateStory } from "./[id]/story/generate/route";
 import { POST as generateScenes } from "./[id]/scenes/generate/route";
 import { GET as subscribeEvents } from "./[id]/events/route";
+import { POST as approveStory } from "../../../app/projects/[id]/story/approve/route";
+import { POST as approveScenes } from "../../../app/projects/[id]/scenes/approve/route";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 
@@ -401,6 +403,69 @@ describe("apps/web projects API routes", () => {
       expect(body.timeSeconds).toBeGreaterThan(0);
     } finally {
       await prisma.scene.deleteMany({ where: { projectId } });
+    }
+  });
+
+  it("POST /projects/:id/story/approve sets status=CHARACTERS_READY and enqueues a SCENE_SCRIPT job", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    await prisma.project.update({ where: { id: projectId }, data: { status: "STORY_READY" } });
+
+    try {
+      const req = new NextRequest(`http://localhost/projects/${projectId}/story/approve`, { method: "POST" });
+      const res = await approveStory(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(202);
+      const body = await res.json();
+      expect(body.job.type).toBe("SCENE_SCRIPT");
+
+      const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+      expect(project.status).toBe("CHARACTERS_READY");
+    } finally {
+      await prisma.job.deleteMany({ where: { projectId, type: "SCENE_SCRIPT" } });
+    }
+  });
+
+  it("returns 404 (not 403) when a second user requests another user's project's story/approve", async () => {
+    const otherUserId = randomUUID();
+    await prisma.user.create({
+      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
+    });
+    try {
+      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
+      const req = new NextRequest(`http://localhost/projects/${projectId}/story/approve`, { method: "POST" });
+      const res = await approveStory(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.error).toBe("NOT_FOUND");
+    } finally {
+      await prisma.user.deleteMany({ where: { id: otherUserId } });
+    }
+  });
+
+  it("POST /projects/:id/scenes/approve sets status=SCENES_READY", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    await prisma.project.update({ where: { id: projectId }, data: { status: "CHARACTERS_READY" } });
+
+    const req = new NextRequest(`http://localhost/projects/${projectId}/scenes/approve`, { method: "POST" });
+    const res = await approveScenes(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.project.status).toBe("SCENES_READY");
+  });
+
+  it("returns 404 (not 403) when a second user requests another user's project's scenes/approve", async () => {
+    const otherUserId = randomUUID();
+    await prisma.user.create({
+      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
+    });
+    try {
+      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
+      const req = new NextRequest(`http://localhost/projects/${projectId}/scenes/approve`, { method: "POST" });
+      const res = await approveScenes(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.error).toBe("NOT_FOUND");
+    } finally {
+      await prisma.user.deleteMany({ where: { id: otherUserId } });
     }
   });
 });
