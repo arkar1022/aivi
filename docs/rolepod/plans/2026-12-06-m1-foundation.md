@@ -101,17 +101,17 @@
 ### Task 6: Admin credentials — CRUD, encryption, env seeding, test-now
 - **Delivers:** `ProviderCredential` CRUD API gated to `admin` role, secrets encrypted at rest (AES-256-GCM, `MASTER_KEY`) and never returned in responses; boot-time upsert of credentials from env (`GEMINI_API_KEYS`, `FAL_KEYS`, `HF_TOKENS`, etc.); a "test now" endpoint that runs a cheap mock-provider ping and updates `status`/`lastCheckedAt`; a minimal admin UI table (label, status, in-flight, used today, priority, actions).
 - **Blocked by:** Task 3 (ProviderCredential status machine, mock providers for "test now"), Task 5 (admin auth gate, S3/Prisma wiring already in place)
-- [ ] **Files:** `packages/core/src/crypto.ts`, `packages/core/src/crypto.test.ts`, `apps/web/src/lib/credentialSeed.ts`, `apps/web/src/app/api/admin/credentials/route.ts`, `apps/web/src/app/api/admin/credentials/[id]/route.ts`, `apps/web/src/app/api/admin/credentials/[id]/test/route.ts`, `apps/web/src/app/admin/credentials/page.tsx`
+- [x] **Files:** `packages/core/src/crypto.ts`, `packages/core/src/crypto.test.ts`, `apps/web/src/lib/credentialSeed.ts`, `apps/web/src/app/api/admin/credentials/route.ts`, `apps/web/src/app/api/admin/credentials/[id]/route.ts`, `apps/web/src/app/api/admin/credentials/[id]/test/route.ts`, `apps/web/src/app/admin/credentials/page.tsx`
 - **Read first:** ARCHITECTURE.md §8.1 (admin UI fields, write-only secrets), §12 (secrets encrypted at rest, decrypted only in workers — note: admin API must decrypt only to pass to a provider's test call, never to the response body)
-- [ ] **Change:**
-  - [ ] `crypto.ts`: `encrypt(plaintext, masterKey) -> Bytes`, `decrypt(bytes, masterKey) -> string`, AES-256-GCM with random IV prefixed to ciphertext
-  - [ ] `credentialSeed.ts`: on boot, split each env credential list and upsert `ProviderCredential` rows (idempotent on `provider`+`label`)
-  - [ ] Admin routes: list/create/update/delete gated by role check returning 403 for non-admin; responses omit `secretEnc`
-  - [ ] "test now": decrypts the credential, runs the matching mock provider's cheapest call, updates `status`/`lastCheckedAt`/`lastError`
-  - [ ] Admin page: server component table reading the list route
-- [ ] **Test / evidence:** unit test crypto round-trip (encrypt→decrypt equals plaintext, tamper with ciphertext → decrypt throws); integration test — non-admin gets 403 on every admin route; env seeding upserts expected row count/labels; "test now" flips a seeded mock credential to HEALTHY
+- [x] **Change:**
+  - [x] `crypto.ts`: `encrypt(plaintext, masterKey) -> Bytes`, `decrypt(bytes, masterKey) -> string`, AES-256-GCM with random IV prefixed to ciphertext
+  - [x] `credentialSeed.ts`: on boot, split each env credential list and upsert `ProviderCredential` rows (idempotent on `provider`+`label`) — not yet wired into a boot hook, see Follow-ups
+  - [x] Admin routes: list/create/update/delete gated by role check returning 403 for non-admin; responses omit `secretEnc`
+  - [x] "test now": decrypts the credential, runs the matching mock provider's cheapest call, updates `status`/`lastCheckedAt`/`lastError`
+  - [x] Admin page: server component table reading the list route (read-only — no interactive controls yet, see Follow-ups)
+- [x] **Test / evidence:** unit test crypto round-trip (encrypt→decrypt equals plaintext, tamper with ciphertext → decrypt throws); integration test — non-admin gets 403 on every admin route; env seeding upserts expected row count/labels; "test now" flips a seeded mock credential to HEALTHY
 - **Proof:** a non-admin session is rejected from every `/api/admin/credentials*` route :: `pnpm --filter @storyreel/web test -- admin-credentials`
-- [ ] **Command:** `pnpm --filter @storyreel/core test -- crypto && pnpm --filter @storyreel/web test -- admin-credentials`
+- [x] **Command:** `pnpm --filter @storyreel/core test -- crypto && pnpm --filter @storyreel/web test -- admin-credentials`
 - **Owner:** rolepod-builder
 
 - **Done when:** crypto round-trip test, the 403 test, and the "test now" HEALTHY-transition test all pass.
@@ -169,9 +169,14 @@ Default: a failing **Command** → debug-issue (reproduce → minimal fix → re
 - Fix (`8d4644f`): compose postgres remapped host 5432 -> 5434 (5432 shadowed by a native Postgres on this machine, 5433 taken by another project's container); verified via `prisma db push` + Task 4's worker test over plain `localhost`, no LAN-IP workaround needed
 - Task 4 (`6251352`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-04.md
 - Task 5 (`5d2ff18`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-05.md · flagged (not fixed, see Follow-ups): auth is a dev-stage stub (email-only, no password), and no cross-user project-ownership check exists yet
+- Task 6 (`021966b`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-06.md · flagged (not fixed, see Follow-ups): admin page has no interactive controls, `seedProviderCredentialsFromEnv` has no boot hook, new credentials default to HEALTHY instead of an unverified placeholder
 - Note: this plan file's working-tree edits were accidentally reverted once mid-build by a stray `git checkout -- docs/rolepod` (fighting the docs-mode precommit gate) and reconstructed from the task receipts + commit log immediately after; no task code or commits were affected, only this tracking file's checkboxes/log between Task 1 and Task 4.
 
 ## Follow-ups
+- **Task 7 must wire `seedProviderCredentialsFromEnv` (Task 6, `apps/web/src/lib/credentialSeed.ts`) into its own `scripts/seed.ts`** — no boot hook calls it yet; this is Task 7's own scope (seed script), not a new task.
+- Task 6's admin page (`/admin/credentials`) is read-only — no interactive add/edit/test-now/enable-disable/delete controls wired to the API yet. A `NEEDS:` for whoever builds the interactive admin UI (M2+ or a dedicated follow-on task).
+- Task 6: new credentials default `status:"HEALTHY"` on create (optimistic — no DB default, no verification run yet). Consider a non-`HEALTHY` placeholder default, or prompt "test now" immediately after create, in a later task.
+- Task 6: "test now" is a single-shot ping that sets `status` directly from the outcome, not the §8.1 3-consecutive-failure circuit-breaker counter (that lives in `credentialScheduler.ts`'s live job-scheduling path). Reconcile the two status-update paths if they diverge in practice.
 - **Security (surfaced by Task 5, flagged not fixed):** auth is a dev/test stub — the Credentials provider authorizes by email only (no password field exists on `User`, no Session/Account tables). Fine for M1 foundation plumbing (proves role-on-session, 401 enforcement) but must not reach a real deploy. A later task must add real password verification or swap in an OAuth provider.
 - **Security (surfaced by Task 5, flagged not fixed):** `apps/web` routes for `references`/`story/generate`/`events` check only that a session exists, not that `session.user.id === project.userId` — any authenticated user can currently act on any other user's project by id. This is a genuine IDOR gap and must be closed (NEEDS: a project-ownership guard, e.g. a shared `requireProjectOwner(session, projectId)` helper) before M1 is considered done for anything beyond local foundation testing, and at the latest before the final M1 review (`using-rolepod` R4 floor) signs off.
 - Task 5's `story:generate` route lives at `/api/projects/:id/story/generate` (two path segments, filesystem-portable), not ARCHITECTURE.md §11's literal `story:generate` colon form — any future client caller or doc referencing §11 verbatim should use the real path.
