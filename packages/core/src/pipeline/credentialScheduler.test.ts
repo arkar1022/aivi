@@ -1,0 +1,175 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { Redis } from "ioredis";
+import { CredentialScheduler, type CandidateCredential } from "./credentialScheduler";
+
+const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
+
+function cred(overrides: Partial<CandidateCredential> & { id: string }): CandidateCredential {
+  return {
+    provider: "gemini",
+    enabled: true,
+    status: "HEALTHY",
+    cooldownUntil: null,
+    quotaResetAt: null,
+    maxConcurrency: 1,
+    dailyLimit: null,
+    usedToday: 0,
+    priority: 100,
+    ...overrides,
+  };
+}
+
+describe("CredentialScheduler", () => {
+  const redis = new Redis(REDIS_URL);
+  let scheduler: CredentialScheduler;
+
+  beforeAll(async () => {
+    await redis.flushdb();
+  });
+
+  afterEach(async () => {
+    await redis.flushdb();
+  });
+
+  afterAll(async () => {
+    await scheduler?.close();
+    await redis.quit();
+  });
+
+  it("orders candidates by priority asc, inFlight asc, usedToday asc", async () => {
+    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    const low = cred({ id: "low-priority", priority: 200 });
+    const highButBusier = cred({ id: "high-busier", priority: 10, usedToday: 50 });
+    const highLessUsed = cred({ id: "high-less-used", priority: 10, usedToday: 5 });
+
+    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [low, highButBusier, highLessUsed]);
+    expect(lease?.credentialId).toBe("high-less-used");
+  });
+
+  it("filters out candidates at maxConcurrency, over dailyLimit, disabled, or in active COOLDOWN", async () => {
+    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    const disabled = cred({ id: "disabled", enabled: false, priority: 1 });
+    const overDailyLimit = cred({ id: "over-daily", dailyLimit: 10, usedToday: 10, priority: 2 });
+    const stillCoolingDown = cred({
+      id: "cooling-down",
+      status: "COOLDOWN",
+      cooldownUntil: new Date(Date.now() + 60_000),
+      priority: 3,
+    });
+    const healthy = cred({ id: "healthy", priority: 4 });
+
+    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [
+      disabled,
+      overDailyLimit,
+      stillCoolingDown,
+      healthy,
+    ]);
+    expect(lease?.credentialId).toBe("healthy");
+  });
+
+  it("admits a COOLDOWN credential whose cooldownUntil has already passed", async () => {
+    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    const expiredCooldown = cred({
+      id: "expired-cooldown",
+      status: "COOLDOWN",
+      cooldownUntil: new Date(Date.now() - 1000),
+    });
+
+    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [expiredCooldown]);
+    expect(lease?.credentialId).toBe("expired-cooldown");
+  });
+
+  it("returns null when every candidate is at capacity", async () => {
+    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    const solo = cred({ id: "solo", maxConcurrency: 1 });
+    const first = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    expect(first).not.toBeNull();
+
+    const second = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    expect(second).toBeNull();
+  });
+
+  it("releases a lease so the credential is acquirable again", async () => {
+    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    const solo = cred({ id: "solo-release", maxConcurrency: 1 });
+    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    expect(lease).not.toBeNull();
+
+    await scheduler.release(lease!, "SUCCESS");
+    const second = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    expect(second).not.toBeNull();
+  });
+
+  it("frees a lease once its TTL elapses, simulating a worker crash", async () => {
+    scheduler = new CredentialScheduler(new Redis(REDIS_URL), { leaseTtlMs: 50 });
+    const solo = cred({ id: "ttl-cred", maxConcurrency: 1 });
+    const first = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    expect(first).not.toBeNull();
+
+    // No release() call: the worker "crashed" holding the lease.
+    const whileLeased = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    expect(whileLeased).toBeNull();
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const afterTtl = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    expect(afterTtl).not.toBeNull();
+  });
+
+  it("moves a credential to COOLDOWN after 3 consecutive failures, with exponential backoff", async () => {
+    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    const solo = cred({ id: "flaky-cred", maxConcurrency: 1 });
+
+    let lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    let result = await scheduler.release(lease!, "FAILURE");
+    expect(result.status).toBe("HEALTHY");
+    expect(result.consecutiveFailures).toBe(1);
+
+    lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    result = await scheduler.release(lease!, "FAILURE");
+    expect(result.status).toBe("HEALTHY");
+    expect(result.consecutiveFailures).toBe(2);
+
+    lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    result = await scheduler.release(lease!, "FAILURE");
+    expect(result.status).toBe("COOLDOWN");
+    expect(result.consecutiveFailures).toBe(3);
+    expect(result.cooldownUntil).not.toBeNull();
+    const backoffSec = (result.cooldownUntil!.getTime() - Date.now()) / 1000;
+    expect(backoffSec).toBeGreaterThan(55);
+    expect(backoffSec).toBeLessThanOrEqual(60);
+  });
+
+  it("escalates backoff level on repeated circuit-breaker trips (1m then 5m)", async () => {
+    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    const solo = cred({ id: "repeat-trip-cred", maxConcurrency: 1 });
+
+    let lease: Awaited<ReturnType<CredentialScheduler["acquire"]>> = null;
+    let result: Awaited<ReturnType<CredentialScheduler["release"]>> | null = null;
+    for (let i = 0; i < 3; i += 1) {
+      lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+      result = await scheduler.release(lease!, "FAILURE");
+    }
+    expect(result!.status).toBe("COOLDOWN");
+    const firstBackoffSec = (result!.cooldownUntil!.getTime() - Date.now()) / 1000;
+    expect(firstBackoffSec).toBeGreaterThan(55);
+
+    // Cooldown lifted (simulate time passing) by forcing the credential HEALTHY again via a fresh candidate,
+    // then trip the breaker a second time: backoff should escalate to the next level (~5m).
+    for (let i = 0; i < 3; i += 1) {
+      lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+      result = await scheduler.release(lease!, "FAILURE");
+    }
+    expect(result!.status).toBe("COOLDOWN");
+    const secondBackoffSec = (result!.cooldownUntil!.getTime() - Date.now()) / 1000;
+    expect(secondBackoffSec).toBeGreaterThan(290);
+    expect(secondBackoffSec).toBeLessThanOrEqual(300);
+  });
+
+  it("moves AUTH_INVALID straight to INVALID, bypassing the failure counter", async () => {
+    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    const solo = cred({ id: "auth-invalid-cred", maxConcurrency: 1 });
+    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    const result = await scheduler.release(lease!, "AUTH_INVALID");
+    expect(result.status).toBe("INVALID");
+  });
+});
