@@ -119,16 +119,16 @@
 ### Task 7: Seed script, end-to-end M1 smoke, docs/STATUS.md
 - **Delivers:** `pnpm run seed` creates a test admin + user and seeds mock credentials; a documented smoke path that proves the whole M1 slice end to end on `MOCK_PROVIDERS=true`; `docs/STATUS.md` and `README.md` updated per KICKOFF_PROMPT.md's end-of-milestone report shape (what works, how to run locally, what's mocked, known gaps, next milestone plan).
 - **Blocked by:** Task 2, Task 5, Task 6
-- [ ] **Files:** `scripts/seed.ts`, `scripts/smoke-m1.ts`, `docs/STATUS.md`, `README.md`, `.env` (local, gitignored, from `.env.example` with `MOCK_PROVIDERS=true`)
+- [x] **Files:** `scripts/seed.ts`, `scripts/smoke-m1.ts`, `docs/STATUS.md`, `README.md`, `.env` (local, gitignored, from `.env.example` with `MOCK_PROVIDERS=true`)
 - **Read first:** KICKOFF_PROMPT.md (exact milestone-end report shape), ARCHITECTURE.md §15 M1 bullet
-- [ ] **Change:**
-  - [ ] `seed.ts`: upsert one admin user, one normal user, call `credentialSeed` from Task 6
-  - [ ] `smoke-m1.ts`: boots nothing new — calls the running stack's `POST /api/projects`, `POST /api/projects/:id/story:generate`, polls `/events` (or the DB) until `JobEvent` shows SUCCEEDED, prints PASS/FAIL
-  - [ ] `docs/STATUS.md`: what works / mocked / gaps / next milestone, written from the actual state of Tasks 1-6, not aspirationally
-  - [ ] `README.md`: `docker compose up`, `pnpm install`, `pnpm run seed`, `pnpm run smoke:m1`, URLs for web (3000) and minio console
-- [ ] **Test / evidence:** the smoke script itself is the evidence — a clean `docker compose up` + seed + smoke run with no manual steps
-- **Proof:** a fresh clone can go from `docker compose up` to a SUCCEEDED JobEvent with zero manual steps :: `pnpm run smoke:m1`
-- [ ] **Command:** `docker compose -f infra/docker-compose.yml up -d && pnpm run seed && pnpm run smoke:m1`
+- [x] **Change:**
+  - [x] `seed.ts`: upsert one admin user, one normal user, call `credentialSeed` from Task 6
+  - [x] `smoke-m1.ts`: boots nothing new — calls the running stack's `POST /api/projects`, `POST /api/projects/:id/story:generate` (built at `/story/generate`, see Task 5's note), polls the DB until `JobEvent` shows SUCCEEDED, prints PASS/FAIL
+  - [x] `docs/STATUS.md`: what works / mocked / gaps / next milestone, written from the actual state of Tasks 1-6, not aspirationally
+  - [x] `README.md`: local dev = `docker compose up` for postgres/redis/minio only + `pnpm dev` for web/worker (per user instruction, not a full-stack `docker compose up`)
+- [x] **Test / evidence:** the smoke script itself is the evidence — verified independently by the Lead on master (not just the worktree): `pnpm run seed` + `pnpm dev` (web+worker) + `pnpm run smoke:m1` → PASS
+- **Proof:** a fresh clone can go from `docker compose up` (data stores) + `pnpm dev` to a SUCCEEDED JobEvent with zero manual steps :: `pnpm run smoke:m1`
+- [x] **Command:** `docker compose -f infra/docker-compose.yml up -d postgres redis minio && pnpm run seed && pnpm dev (web+worker) && pnpm run smoke:m1`
 - **Owner:** rolepod-builder
 
 - **Done when:** `smoke:m1` prints PASS on a clean environment, and `docs/STATUS.md` reflects the true current state.
@@ -170,6 +170,9 @@ Default: a failing **Command** → debug-issue (reproduce → minimal fix → re
 - Task 4 (`6251352`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-04.md
 - Task 5 (`5d2ff18`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-05.md · flagged (not fixed, see Follow-ups): auth is a dev-stage stub (email-only, no password), and no cross-user project-ownership check exists yet
 - Task 6 (`021966b`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-06.md · flagged (not fixed, see Follow-ups): admin page has no interactive controls, `seedProviderCredentialsFromEnv` has no boot hook, new credentials default to HEALTHY instead of an unverified placeholder
+- Task 7 (`6579f04`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-07.md · cross-task fixes applied during this task (flagged, not scope creep): `apps/web/src/app/layout.tsx` added (Next.js requires a root layout; none existed, `next dev` 500'd on every request); `apps/worker/src/index.ts` one-line fix (live `story` processor never seeded `MockLLMProvider`'s result, so every real job threw `OUTPUT_INVALID` — Task 4's own test built its own seeded instance and never hit this path); `apps/worker/package.json` gained a `"dev"` script (closes Task 7's own `NEEDS:`), applied by the Lead at integration
+- `.gitignore` (`6f898df`): added `.next/`, `next-env.d.ts`, `apps/web/AGENTS.md` (Next.js build artifacts were untracked clutter, discovered while spot-checking Task 7)
+- **M1 end-to-end verified independently by the Lead on master** (not just in the task worktree): `pnpm build` (4/4 workspaces), full test suite (core 36/36, worker 1/1, web 19/19 — one earlier web-test run flaked right after a fresh install+build, 4 subsequent clean runs confirmed it's not a real regression), and `pnpm run smoke:m1` → PASS against real `pnpm dev` web+worker processes and live Postgres/Redis/MinIO.
 - Note: this plan file's working-tree edits were accidentally reverted once mid-build by a stray `git checkout -- docs/rolepod` (fighting the docs-mode precommit gate) and reconstructed from the task receipts + commit log immediately after; no task code or commits were affected, only this tracking file's checkboxes/log between Task 1 and Task 4.
 
 ## Follow-ups
