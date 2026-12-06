@@ -1,0 +1,460 @@
+diff --git a/apps/worker/package.json b/apps/worker/package.json
+new file mode 100644
+index 0000000..b096b12
+--- /dev/null
++++ b/apps/worker/package.json
+@@ -0,0 +1,23 @@
++{
++  "name": "@storyreel/worker",
++  "version": "0.0.0",
++  "private": true,
++  "main": "./src/index.ts",
++  "scripts": {
++    "build": "tsc -p tsconfig.json",
++    "test": "vitest run",
++    "lint": "tsc -p tsconfig.json --noEmit"
++  },
++  "dependencies": {
++    "@storyreel/core": "workspace:*",
++    "@storyreel/db": "workspace:*",
++    "bullmq": "^5.34.4",
++    "ioredis": "^5.4.1",
++    "zod": "^3.23.8"
++  },
++  "devDependencies": {
++    "@types/node": "^20.14.9",
++    "typescript": "^5.6.3",
++    "vitest": "^2.1.4"
++  }
++}
+diff --git a/apps/worker/src/index.ts b/apps/worker/src/index.ts
+new file mode 100644
+index 0000000..4c5c4a4
+--- /dev/null
++++ b/apps/worker/src/index.ts
+@@ -0,0 +1,59 @@
++import { Worker } from "bullmq";
++import { MockLLMProvider } from "@storyreel/core";
++import { prisma } from "@storyreel/db";
++import { QUEUE_NAMES, createConnection, type QueueName } from "./queues";
++import { RedisPublisher } from "./lib/redisPubSub";
++import { mockStoryPlanPayloadSchema, processMockStoryPlan } from "./processors/mockStoryPlan";
++
++/**
++ * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). Only the
++ * `story` queue has a real processor for M1 (the placeholder STORY_PLAN
++ * job); the rest get a no-op processor so the queue exists and is
++ * observable, pending their own tasks.
++ */
++export function startWorkers(connection = createConnection()) {
++  const publisher = new RedisPublisher(connection.duplicate());
++  const llm = new MockLLMProvider();
++
++  const workers: Record<QueueName, Worker> = {} as Record<QueueName, Worker>;
++
++  for (const name of QUEUE_NAMES) {
++    if (name === "story") {
++      workers[name] = new Worker(
++        name,
++        async (job) => {
++          const payload = mockStoryPlanPayloadSchema.parse(job.data);
++          return processMockStoryPlan(payload, { prisma, llm, publisher });
++        },
++        { connection },
++      );
++    } else {
++      workers[name] = new Worker(name, async () => undefined, { connection });
++    }
++  }
++
++  return workers;
++}
++
++async function shutdown(workers: Record<QueueName, Worker>, connection: ReturnType<typeof createConnection>) {
++  await Promise.all(Object.values(workers).map((w) => w.close()));
++  await prisma.$disconnect();
++  connection.disconnect();
++}
++
++/* c8 ignore start -- process bootstrap, exercised by running the service, not unit tests */
++const isEntryPoint = process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`;
++if (isEntryPoint) {
++  const connection = createConnection();
++  const workers = startWorkers(connection);
++
++  process.on("SIGTERM", () => {
++    shutdown(workers, connection)
++      .then(() => process.exit(0))
++      .catch((err) => {
++        console.error("error during shutdown", err);
++        process.exit(1);
++      });
++  });
++}
++/* c8 ignore stop */
+diff --git a/apps/worker/src/lib/jobEvents.ts b/apps/worker/src/lib/jobEvents.ts
+new file mode 100644
+index 0000000..53f3f76
+--- /dev/null
++++ b/apps/worker/src/lib/jobEvents.ts
+@@ -0,0 +1,21 @@
++import { randomUUID } from "node:crypto";
++import type { PrismaClient } from "@storyreel/db";
++
++/**
++ * Thin Prisma-backed helper to append a JobEvent row (schema.prisma
++ * `model JobEvent { id; jobId; at; level; message; data }`).
++ */
++export async function appendJobEvent(
++  prisma: PrismaClient,
++  params: { jobId: string; level: string; message: string; data?: unknown },
++): Promise<void> {
++  await prisma.jobEvent.create({
++    data: {
++      id: randomUUID(),
++      jobId: params.jobId,
++      level: params.level,
++      message: params.message,
++      data: params.data === undefined ? undefined : (params.data as object),
++    },
++  });
++}
+diff --git a/apps/worker/src/lib/redisPubSub.ts b/apps/worker/src/lib/redisPubSub.ts
+new file mode 100644
+index 0000000..ddaca60
+--- /dev/null
++++ b/apps/worker/src/lib/redisPubSub.ts
+@@ -0,0 +1,28 @@
++import IORedis from "ioredis";
++
++/**
++ * Channel naming convention (ARCHITECTURE.md §1 "Realtime" + §2 "SSE
++ * progress"): one channel per project, `project:{projectId}:events`.
++ * apps/web (Task 5) subscribes to this exact channel name to feed its
++ * SSE stream — keep both sides in sync if this ever changes.
++ */
++export function projectEventsChannel(projectId: string): string {
++  return `project:${projectId}:events`;
++}
++
++export interface JobProgressMessage {
++  projectId: string;
++  type: string;
++  status: string;
++  [key: string]: unknown;
++}
++
++/** Thin publish helper over ioredis `PUBLISH`. */
++export class RedisPublisher {
++  constructor(private readonly redis: IORedis) {}
++
++  async publishJobProgress(message: JobProgressMessage): Promise<number> {
++    const channel = projectEventsChannel(message.projectId);
++    return this.redis.publish(channel, JSON.stringify(message));
++  }
++}
+diff --git a/apps/worker/src/processors/mockStoryPlan.test.ts b/apps/worker/src/processors/mockStoryPlan.test.ts
+new file mode 100644
+index 0000000..e2bda3f
+--- /dev/null
++++ b/apps/worker/src/processors/mockStoryPlan.test.ts
+@@ -0,0 +1,116 @@
++import { randomUUID } from "node:crypto";
++import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import { Queue, QueueEvents, Worker } from "bullmq";
++import { MockLLMProvider } from "@storyreel/core";
++import { prisma } from "@storyreel/db";
++import { createConnection } from "../queues";
++import { RedisPublisher, projectEventsChannel } from "../lib/redisPubSub";
++import { mockStoryPlanPayloadSchema, processMockStoryPlan } from "./mockStoryPlan";
++
++const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
++
++/**
++ * Integration test against live Postgres + Redis (per the task-04 brief's
++ * Command: `docker compose -f infra/docker-compose.yml up -d postgres
++ * redis && pnpm --filter @storyreel/worker test`).
++ */
++describe("story queue worker (mockStoryPlan)", () => {
++  const connection = createConnection(REDIS_URL);
++  let userId: string;
++  let projectId: string;
++  let jobId: string;
++  let queue: Queue;
++  let worker: Worker;
++  let queueEvents: QueueEvents;
++
++  beforeAll(async () => {
++    userId = randomUUID();
++    projectId = randomUUID();
++    jobId = randomUUID();
++
++    await prisma.user.create({
++      data: { id: userId, email: `${userId}@example.test` },
++    });
++    await prisma.project.create({
++      data: {
++        id: projectId,
++        userId,
++        title: "Task 4 integration test project",
++        status: "DRAFT",
++        layout: "LANDSCAPE",
++        style: "2D cartoon",
++        targetSeconds: 30,
++        genre: "folk tale",
++        audience: "kids",
++        brief: "placeholder brief",
++      },
++    });
++    await prisma.job.create({
++      data: {
++        id: jobId,
++        projectId,
++        type: "STORY_PLAN",
++        status: "QUEUED",
++        maxAttempts: 3,
++        idempotencyKey: `test-${jobId}`,
++      },
++    });
++
++    queue = new Queue("story", { connection });
++    queueEvents = new QueueEvents("story", { connection: createConnection(REDIS_URL) });
++    await queueEvents.waitUntilReady();
++  });
++
++  afterAll(async () => {
++    await worker?.close();
++    await queueEvents.close();
++    await queue.obliterate({ force: true }).catch(() => {});
++    await queue.close();
++    await prisma.jobEvent.deleteMany({ where: { jobId } });
++    await prisma.job.deleteMany({ where: { id: jobId } });
++    await prisma.project.deleteMany({ where: { id: projectId } });
++    await prisma.user.deleteMany({ where: { id: userId } });
++    await prisma.$disconnect();
++    connection.disconnect();
++  });
++
++  it("writes RUNNING then SUCCEEDED JobEvents and publishes a progress message", async () => {
++    const publisher = new RedisPublisher(connection.duplicate());
++    const llm = new MockLLMProvider();
++    llm.queueResult({ title: "The Placeholder Tale" });
++
++    const subscriber = connection.duplicate();
++    await subscriber.subscribe(projectEventsChannel(projectId));
++    const received: unknown[] = [];
++    const gotMessage = new Promise<void>((resolve) => {
++      subscriber.on("message", (_channel, message) => {
++        received.push(JSON.parse(message));
++        resolve();
++      });
++    });
++
++    worker = new Worker(
++      "story",
++      async (job) => {
++        const payload = mockStoryPlanPayloadSchema.parse(job.data);
++        return processMockStoryPlan(payload, { prisma, llm, publisher });
++      },
++      { connection },
++    );
++
++    const job = await queue.add("story-job", { jobId, projectId });
++    await job.waitUntilFinished(queueEvents, 10_000);
++    await gotMessage;
++
++    const events = await prisma.jobEvent.findMany({
++      where: { jobId },
++      orderBy: { at: "asc" },
++    });
++    expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
++
++    expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "SUCCEEDED" }]);
++
++    await subscriber.unsubscribe();
++    await subscriber.quit();
++  }, 15_000);
++});
+diff --git a/apps/worker/src/processors/mockStoryPlan.ts b/apps/worker/src/processors/mockStoryPlan.ts
+new file mode 100644
+index 0000000..f5c298d
+--- /dev/null
++++ b/apps/worker/src/processors/mockStoryPlan.ts
+@@ -0,0 +1,103 @@
++import { z } from "zod";
++import type { PrismaClient } from "@storyreel/db";
++import type { LLMProvider, ProviderContext } from "@storyreel/core";
++import { ProviderError } from "@storyreel/core";
++import { appendJobEvent } from "../lib/jobEvents";
++import { RedisPublisher } from "../lib/redisPubSub";
++
++/**
++ * Placeholder STORY_PLAN payload the `story` queue processes end to end
++ * for M1 (ARCHITECTURE.md §4.1 defines the real, much larger shape —
++ * schema validation/repair for the full contract lands with the actual
++ * STORY_PLAN task). Here we only prove the worker skeleton: write a
++ * JobEvent per state transition, call the LLMProvider, publish progress.
++ */
++export const mockStoryPlanPayloadSchema = z.object({
++  jobId: z.string(),
++  projectId: z.string(),
++});
++export type MockStoryPlanPayload = z.infer<typeof mockStoryPlanPayloadSchema>;
++
++const placeholderResultSchema = z.object({
++  title: z.string(),
++});
++
++function placeholderContext(): ProviderContext {
++  return {
++    credential: {
++      id: "mock-credential",
++      provider: "mock",
++      label: "mock",
++      enabled: true,
++      status: "HEALTHY",
++      cooldownUntil: null,
++      quotaResetAt: null,
++      maxConcurrency: 1,
++      inFlight: 0,
++      dailyLimit: null,
++      usedToday: 0,
++      priority: 100,
++      lastError: null,
++      lastCheckedAt: null,
++      meta: null,
++      secret: "mock-secret",
++    },
++    signal: new AbortController().signal,
++    log: {
++      debug: () => {},
++      info: () => {},
++      warn: () => {},
++      error: () => {},
++    },
++  };
++}
++
++export interface MockStoryPlanDeps {
++  prisma: PrismaClient;
++  llm: LLMProvider;
++  publisher: RedisPublisher;
++}
++
++/**
++ * Processes one `story` queue job: RUNNING JobEvent -> LLMProvider.json ->
++ * SUCCEEDED JobEvent + pub/sub progress, or FAILED JobEvent on a thrown
++ * ProviderError (rethrown so BullMQ records the job as failed).
++ */
++export async function processMockStoryPlan(
++  payload: MockStoryPlanPayload,
++  deps: MockStoryPlanDeps,
++): Promise<{ title: string }> {
++  const { jobId, projectId } = payload;
++  const { prisma, llm, publisher } = deps;
++
++  await appendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
++
++  try {
++    const result = await llm.json<{ title: string }>(
++      {
++        system: "Return a placeholder story title.",
++        input: [],
++        schemaName: "MockStoryPlan",
++        schema: { type: "object", properties: { title: { type: "string" } } },
++        zod: placeholderResultSchema,
++      },
++      placeholderContext(),
++    );
++
++    await appendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED" });
++    await publisher.publishJobProgress({ projectId, type: "STORY_PLAN", status: "SUCCEEDED" });
++
++    return result;
++  } catch (err) {
++    if (err instanceof ProviderError) {
++      await appendJobEvent(prisma, {
++        jobId,
++        level: "error",
++        message: "FAILED",
++        data: { errorCode: err.code },
++      });
++      await publisher.publishJobProgress({ projectId, type: "STORY_PLAN", status: "FAILED" });
++    }
++    throw err;
++  }
++}
+diff --git a/apps/worker/src/queues.ts b/apps/worker/src/queues.ts
+new file mode 100644
+index 0000000..d619f58
+--- /dev/null
++++ b/apps/worker/src/queues.ts
+@@ -0,0 +1,35 @@
++import { Queue } from "bullmq";
++import IORedis from "ioredis";
++
++/**
++ * Named queues, one per pipeline stage, transcribed verbatim from
++ * ARCHITECTURE.md §2's worker diagram:
++ *   "Queues: story · character-image · scene-image · video · tts
++ *            · fit-check · render · zip"
++ */
++export const QUEUE_NAMES = [
++  "story",
++  "character-image",
++  "scene-image",
++  "video",
++  "tts",
++  "fit-check",
++  "render",
++  "zip",
++] as const;
++
++export type QueueName = (typeof QUEUE_NAMES)[number];
++
++/** Shared ioredis connection, built from REDIS_URL (BullMQ requires maxRetriesPerRequest: null). */
++export function createConnection(redisUrl = process.env.REDIS_URL ?? "redis://127.0.0.1:6379"): IORedis {
++  return new IORedis(redisUrl, { maxRetriesPerRequest: null });
++}
++
++/** One BullMQ Queue per stage, sharing a single Redis connection. */
++export function createQueues(connection: IORedis = createConnection()): Record<QueueName, Queue> {
++  const queues = {} as Record<QueueName, Queue>;
++  for (const name of QUEUE_NAMES) {
++    queues[name] = new Queue(name, { connection });
++  }
++  return queues;
++}
+diff --git a/apps/worker/tsconfig.json b/apps/worker/tsconfig.json
+new file mode 100644
+index 0000000..5a24989
+--- /dev/null
++++ b/apps/worker/tsconfig.json
+@@ -0,0 +1,8 @@
++{
++  "extends": "../../tsconfig.base.json",
++  "compilerOptions": {
++    "outDir": "dist",
++    "rootDir": "src"
++  },
++  "include": ["src"]
++}
+diff --git a/packages/core/src/types/index.ts b/packages/core/src/types/index.ts
+index 79a2117..1dd264f 100644
+--- a/packages/core/src/types/index.ts
++++ b/packages/core/src/types/index.ts
+@@ -1,5 +1,14 @@
+ // Public entry point for @storyreel/core's domain types.
+ // Each type here is `z.infer` of its matching Zod schema in ../schemas,
+ // which mirrors the Prisma models in packages/db/prisma/schema.prisma
+ // (transcribed from ARCHITECTURE.md §5).
+ export * from "../schemas";
++
++// Provider interfaces + mock implementations (Task 3), re-exported here so
++// apps/worker (Task 4) and apps/web can import them from the package root
++// instead of reaching into @storyreel/core's internal src paths.
++export * from "../providers/types";
++export { MockLLMProvider } from "../providers/mock/mockLLMProvider";
++export { MockImageProvider } from "../providers/mock/mockImageProvider";
++export { MockVideoProvider } from "../providers/mock/mockVideoProvider";
++export { MockTTSProvider } from "../providers/mock/mockTTSProvider";

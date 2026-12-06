@@ -1,0 +1,614 @@
+diff --git a/apps/web/src/app/admin/credentials/page.tsx b/apps/web/src/app/admin/credentials/page.tsx
+index 3729a0b..924d665 100644
+--- a/apps/web/src/app/admin/credentials/page.tsx
++++ b/apps/web/src/app/admin/credentials/page.tsx
+@@ -1,31 +1,30 @@
+ import { prisma } from "@storyreel/db";
+-import { auth } from "../../../auth";
++import { requireAdmin } from "../../../lib/requireAdmin";
+ 
+ /**
+  * Admin credentials table (ARCHITECTURE.md §8.1 "Admin UI: table of
+  * credentials per provider — label, status chip, in-flight, used today,
+  * quota resets in, last error, priority, max concurrency; actions: add,
+  * edit, test now, enable/disable, delete. Secrets are write-only (never
+  * shown back)."). Server component: reads the list straight from Prisma
+  * (never via a client-side fetch of the admin API) so a non-admin visitor
+  * never receives credential data in the response at all — the 403 the API
+  * route would return is moot here because this page never issues the
+  * request for a non-admin session.
+  */
+ export default async function AdminCredentialsPage() {
+-  const session = await auth();
+-
+-  if (!session?.user?.id) {
+-    return <main><p>Sign in required.</p></main>;
+-  }
+-  if ((session.user as { role?: string }).role !== "ADMIN") {
++  const admin = await requireAdmin();
++  if (admin.error) {
++    if (admin.error.status === 401) {
++      return <main><p>Sign in required.</p></main>;
++    }
+     return <main><p>Forbidden: admin role required.</p></main>;
+   }
+ 
+   const credentials = await prisma.providerCredential.findMany({
+     select: {
+       id: true,
+       provider: true,
+       label: true,
+       status: true,
+       inFlight: true,
+diff --git a/apps/web/src/app/api/admin/credentials/[id]/route.ts b/apps/web/src/app/api/admin/credentials/[id]/route.ts
+index 964d21b..a089cf0 100644
+--- a/apps/web/src/app/api/admin/credentials/[id]/route.ts
++++ b/apps/web/src/app/api/admin/credentials/[id]/route.ts
+@@ -1,45 +1,34 @@
+ import { NextRequest, NextResponse } from "next/server";
+ import { z } from "zod";
+ import { Prisma, prisma } from "@storyreel/db";
+ import { encrypt } from "@storyreel/core/src/crypto";
+-import { auth } from "../../../../../auth";
++import { requireAdmin } from "../../../../../lib/requireAdmin";
+ 
+ const CREDENTIAL_SELECT = {
+   id: true,
+   provider: true,
+   label: true,
+   enabled: true,
+   status: true,
+   cooldownUntil: true,
+   quotaResetAt: true,
+   maxConcurrency: true,
+   inFlight: true,
+   dailyLimit: true,
+   usedToday: true,
+   priority: true,
+   lastError: true,
+   lastCheckedAt: true,
+   meta: true,
+ } as const;
+ 
+-async function requireAdmin() {
+-  const session = await auth();
+-  if (!session?.user?.id) {
+-    return { error: NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 }) } as const;
+-  }
+-  if ((session.user as { role?: string }).role !== "ADMIN") {
+-    return { error: NextResponse.json({ error: "FORBIDDEN" }, { status: 403 }) } as const;
+-  }
+-  return { session } as const;
+-}
+-
+ const updateCredentialSchema = z.object({
+   label: z.string().min(1).optional(),
+   secret: z.string().min(1).optional(),
+   enabled: z.boolean().optional(),
+   maxConcurrency: z.number().int().positive().optional(),
+   dailyLimit: z.number().int().positive().nullable().optional(),
+   priority: z.number().int().optional(),
+   meta: z.unknown().optional(),
+ });
+ 
+diff --git a/apps/web/src/app/api/admin/credentials/[id]/test/route.ts b/apps/web/src/app/api/admin/credentials/[id]/test/route.ts
+index 611873e..1db8efd 100644
+--- a/apps/web/src/app/api/admin/credentials/[id]/test/route.ts
++++ b/apps/web/src/app/api/admin/credentials/[id]/test/route.ts
+@@ -5,32 +5,21 @@ import {
+   MockImageProvider,
+   MockLLMProvider,
+   MockTTSProvider,
+   MockVideoProvider,
+   ProviderError,
+   type CredStatus,
+   type DecryptedCredential,
+   type ProviderContext,
+ } from "@storyreel/core";
+ import { decrypt } from "@storyreel/core/src/crypto";
+-import { auth } from "../../../../../../auth";
+-
+-async function requireAdmin() {
+-  const session = await auth();
+-  if (!session?.user?.id) {
+-    return { error: NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 }) } as const;
+-  }
+-  if ((session.user as { role?: string }).role !== "ADMIN") {
+-    return { error: NextResponse.json({ error: "FORBIDDEN" }, { status: 403 }) } as const;
+-  }
+-  return { session } as const;
+-}
++import { requireAdmin } from "../../../../../../lib/requireAdmin";
+ 
+ const noopLog = { debug() {}, info() {}, warn() {}, error() {} };
+ 
+ /**
+  * Cheapest ping per provider family (ARCHITECTURE.md §8.1 "Health check
+  * cron every 10 min: cheap ping per credential"). "test now" reuses the
+  * Task 3 mock providers rather than calling a real paid API — this task's
+  * brief says "runs a cheap mock-provider ping", not a live provider call,
+  * and a real call is a paid-provider surface this brief does not name.
+  */
+@@ -87,48 +76,61 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
+   const credential = await prisma.providerCredential.findUnique({ where: { id } });
+   if (!credential) {
+     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+   }
+ 
+   const masterKey = process.env.MASTER_KEY;
+   if (!masterKey) {
+     return NextResponse.json({ error: "SERVER_MISCONFIGURED" }, { status: 500 });
+   }
+ 
+-  const secret = decrypt(credential.secretEnc, masterKey);
+-  const ctx: ProviderContext = {
+-    credential: {
+-      id: credential.id,
+-      provider: credential.provider,
+-      label: credential.label,
+-      secret,
+-      enabled: credential.enabled,
+-      status: credential.status as CredStatus,
+-      cooldownUntil: credential.cooldownUntil,
+-      quotaResetAt: credential.quotaResetAt,
+-      maxConcurrency: credential.maxConcurrency,
+-      inFlight: credential.inFlight,
+-      dailyLimit: credential.dailyLimit,
+-      usedToday: credential.usedToday,
+-      priority: credential.priority,
+-      lastError: credential.lastError,
+-      lastCheckedAt: credential.lastCheckedAt,
+-      meta: credential.meta as DecryptedCredential["meta"],
+-    },
+-    signal: new AbortController().signal,
+-    log: noopLog,
+-  };
+-
+   const lastCheckedAt = new Date();
+   let status: CredStatus;
+   let lastError: string | null;
+   try {
++    // decrypt() lives inside this try (not before it) so a corrupted or
++    // tampered secretEnc row is recorded as a credential failure the same
++    // way a provider-ping failure is, instead of throwing an uncaught
++    // Error out of the route handler. Its failure is distinguished from a
++    // ping failure and mapped to a safe, generic message — never the raw
++    // decrypt error, which could otherwise include partial plaintext in
++    // exotic Node error formatting.
++    let secret: string;
++    try {
++      secret = decrypt(credential.secretEnc, masterKey);
++    } catch {
++      throw new ProviderError("AUTH_INVALID", "Failed to decrypt stored credential");
++    }
++
++    const ctx: ProviderContext = {
++      credential: {
++        id: credential.id,
++        provider: credential.provider,
++        label: credential.label,
++        secret,
++        enabled: credential.enabled,
++        status: credential.status as CredStatus,
++        cooldownUntil: credential.cooldownUntil,
++        quotaResetAt: credential.quotaResetAt,
++        maxConcurrency: credential.maxConcurrency,
++        inFlight: credential.inFlight,
++        dailyLimit: credential.dailyLimit,
++        usedToday: credential.usedToday,
++        priority: credential.priority,
++        lastError: credential.lastError,
++        lastCheckedAt: credential.lastCheckedAt,
++        meta: credential.meta as DecryptedCredential["meta"],
++      },
++      signal: new AbortController().signal,
++      log: noopLog,
++    };
++
+     await ping(credential.provider, ctx);
+     status = "HEALTHY";
+     lastError = null;
+   } catch (err) {
+     const mapped = statusForError(err);
+     status = mapped.status;
+     lastError = mapped.message;
+   }
+ 
+   const updated = await prisma.providerCredential.update({
+diff --git a/apps/web/src/app/api/admin/credentials/route.ts b/apps/web/src/app/api/admin/credentials/route.ts
+index 768a85d..f5836fc 100644
+--- a/apps/web/src/app/api/admin/credentials/route.ts
++++ b/apps/web/src/app/api/admin/credentials/route.ts
+@@ -1,25 +1,25 @@
+ import { randomUUID } from "node:crypto";
+ import { NextRequest, NextResponse } from "next/server";
+ import { z } from "zod";
+ import { prisma } from "@storyreel/db";
+ import { encrypt } from "@storyreel/core/src/crypto";
+-import { auth } from "../../../../auth";
++import { requireAdmin } from "../../../../lib/requireAdmin";
+ 
+ /**
+  * Admin-only ProviderCredential CRUD (ARCHITECTURE.md §8.1 "Admin UI:
+  * table of credentials ... actions: add, edit, test now, enable/disable,
+  * delete. Secrets are write-only (never shown back)."; §12 "decrypted
+  * only inside workers; never sent to the browser"). Every handler in this
+- * route tree checks `session.user.role === "ADMIN"` (401 if no session,
+- * 403 if not an admin) and every response is built with `select` that
+- * omits `secretEnc` entirely — unlike Task 5's routes, which only check
++ * route tree calls the shared `requireAdmin()` (401 if no session, 403 if
++ * not an admin) and every response is built with `select` that omits
++ * `secretEnc` entirely — unlike Task 5's routes, which only check
+  * session-exists (see this task's brief).
+  */
+ 
+ const CREDENTIAL_SELECT = {
+   id: true,
+   provider: true,
+   label: true,
+   enabled: true,
+   status: true,
+   cooldownUntil: true,
+@@ -27,31 +27,20 @@ const CREDENTIAL_SELECT = {
+   maxConcurrency: true,
+   inFlight: true,
+   dailyLimit: true,
+   usedToday: true,
+   priority: true,
+   lastError: true,
+   lastCheckedAt: true,
+   meta: true,
+ } as const;
+ 
+-async function requireAdmin() {
+-  const session = await auth();
+-  if (!session?.user?.id) {
+-    return { error: NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 }) } as const;
+-  }
+-  if ((session.user as { role?: string }).role !== "ADMIN") {
+-    return { error: NextResponse.json({ error: "FORBIDDEN" }, { status: 403 }) } as const;
+-  }
+-  return { session } as const;
+-}
+-
+ const createCredentialSchema = z.object({
+   provider: z.string().min(1),
+   label: z.string().min(1),
+   secret: z.string().min(1),
+   enabled: z.boolean().optional(),
+   maxConcurrency: z.number().int().positive().optional(),
+   dailyLimit: z.number().int().positive().nullable().optional(),
+   priority: z.number().int().optional(),
+   meta: z.unknown().optional(),
+ });
+diff --git a/apps/web/src/app/api/projects/[id]/events/route.ts b/apps/web/src/app/api/projects/[id]/events/route.ts
+index 4ebbf28..b5e1944 100644
+--- a/apps/web/src/app/api/projects/[id]/events/route.ts
++++ b/apps/web/src/app/api/projects/[id]/events/route.ts
+@@ -1,14 +1,14 @@
+ import { NextRequest } from "next/server";
+-import { prisma } from "@storyreel/db";
+ import { auth } from "../../../../../auth";
+ import { createConnection } from "../../../../../lib/queueClient";
++import { requireProjectOwner } from "../../../../../lib/requireProjectAccess";
+ 
+ export const runtime = "nodejs";
+ 
+ /**
+  * GET /api/projects/:id/events — SSE stream (ARCHITECTURE.md §2 "Realtime:
+  * Server-Sent Events from Next.js, fed by Redis pub/sub"). Subscribes to
+  * the exact channel apps/worker publishes to:
+  * `apps/worker/src/lib/redisPubSub.ts`'s `projectEventsChannel(projectId)`
+  * -> `project:{projectId}:events`.
+  *
+@@ -25,42 +25,59 @@ function projectEventsChannel(projectId: string): string {
+ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+   const session = await auth();
+   if (!session?.user?.id) {
+     return new Response(JSON.stringify({ error: "UNAUTHENTICATED" }), {
+       status: 401,
+       headers: { "content-type": "application/json" },
+     });
+   }
+ 
+   const { id: projectId } = await params;
+-  const project = await prisma.project.findUnique({ where: { id: projectId } });
+-  if (!project) {
++  const access = await requireProjectOwner(projectId, session.user.id);
++  if (!access.ok) {
+     return new Response(JSON.stringify({ error: "NOT_FOUND" }), {
+-      status: 404,
++      status: access.status,
+       headers: { "content-type": "application/json" },
+     });
+   }
+ 
+   const lastEventId = req.headers.get("last-event-id");
+   const subscriber = createConnection();
+   const channel = projectEventsChannel(projectId);
+ 
+   const stream = new ReadableStream<Uint8Array>({
+     async start(controller) {
+       const encoder = new TextEncoder();
+-      if (lastEventId) {
+-        controller.enqueue(encoder.encode(`: resuming after ${lastEventId} (replay not implemented)\n\n`));
+-      }
+-      await subscriber.subscribe(channel);
+-      subscriber.on("message", (_channel, message) => {
+-        controller.enqueue(encoder.encode(`data: ${message}\n\n`));
++      // ioredis's default behavior on an unhandled "error" event is to
++      // throw and can crash the process on a Redis blip — log it instead
++      // and close the stream gracefully rather than let it propagate.
++      subscriber.on("error", (err) => {
++        console.error(`SSE subscriber error for ${channel}:`, err);
++        try {
++          controller.close();
++        } catch {
++          // already closed/errored; nothing more to do.
++        }
+       });
++
++      try {
++        if (lastEventId) {
++          controller.enqueue(encoder.encode(`: resuming after ${lastEventId} (replay not implemented)\n\n`));
++        }
++        await subscriber.subscribe(channel);
++        subscriber.on("message", (_channel, message) => {
++          controller.enqueue(encoder.encode(`data: ${message}\n\n`));
++        });
++      } catch (err) {
++        await subscriber.quit().catch(() => {});
++        controller.error(err);
++      }
+     },
+     async cancel() {
+       await subscriber.unsubscribe(channel).catch(() => {});
+       await subscriber.quit().catch(() => {});
+     },
+   });
+ 
+   return new Response(stream, {
+     status: 200,
+     headers: {
+diff --git a/apps/web/src/app/api/projects/[id]/references/route.ts b/apps/web/src/app/api/projects/[id]/references/route.ts
+index 65342bd..ca9bfba 100644
+--- a/apps/web/src/app/api/projects/[id]/references/route.ts
++++ b/apps/web/src/app/api/projects/[id]/references/route.ts
+@@ -1,39 +1,48 @@
+ import { randomUUID } from "node:crypto";
+ import { NextRequest, NextResponse } from "next/server";
+ import { z } from "zod";
+-import { prisma } from "@storyreel/db";
+ import { auth } from "../../../../../auth";
+ import { presignPutUrl } from "../../../../../lib/s3";
++import { requireProjectOwner } from "../../../../../lib/requireProjectAccess";
+ 
+ /**
+  * POST /api/projects/:id/references (ARCHITECTURE.md §11 "presign upload
+  * -> returns PUT URL"; §12 "Uploads go directly to S3 with presigned URLs
+  * scoped to projects/{id}/uploads/" — this route's scope is specifically
+  * `projects/{id}/refs/` per the Goal line, since reference images are a
+  * distinct upload kind from the generic uploads bucket path).
++ *
++ * `filename` is restricted to a single path segment (no `/`, `\`, or `..`)
++ * so it cannot escape the `projects/{id}/refs/` prefix once interpolated
++ * into the S3 key below — a malformed value is rejected (400), not
++ * silently stripped.
+  */
+ const bodySchema = z.object({
+-  filename: z.string().min(1),
++  filename: z
++    .string()
++    .min(1)
++    .regex(/^[^/\\]+$/, "filename must not contain path separators")
++    .refine((name) => name !== "." && name !== "..", "filename must not be a path traversal segment"),
+   mime: z.string().min(1),
+ });
+ 
+ export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+   const session = await auth();
+   if (!session?.user?.id) {
+     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+   }
+ 
+   const { id: projectId } = await params;
+-  const project = await prisma.project.findUnique({ where: { id: projectId } });
+-  if (!project) {
+-    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
++  const access = await requireProjectOwner(projectId, session.user.id);
++  if (!access.ok) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: access.status });
+   }
+ 
+   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
+   if (!parsed.success) {
+     return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
+   }
+ 
+   const key = `projects/${projectId}/refs/${randomUUID()}-${parsed.data.filename}`;
+   const url = await presignPutUrl(key, { contentType: parsed.data.mime });
+ 
+diff --git a/apps/web/src/app/api/projects/[id]/story/generate/route.ts b/apps/web/src/app/api/projects/[id]/story/generate/route.ts
+index b4924b7..3daf9fb 100644
+--- a/apps/web/src/app/api/projects/[id]/story/generate/route.ts
++++ b/apps/web/src/app/api/projects/[id]/story/generate/route.ts
+@@ -1,15 +1,16 @@
+ import { randomUUID, createHash } from "node:crypto";
+ import { NextRequest, NextResponse } from "next/server";
+ import { prisma } from "@storyreel/db";
+ import { auth } from "../../../../../../auth";
+ import { getStoryQueue } from "../../../../../../lib/queueClient";
++import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
+ 
+ /**
+  * POST /api/projects/:id/story:generate (ARCHITECTURE.md §11 "enqueue
+  * STORY_PLAN"). Stands in for the real STORY_PLAN LLM call until M2 — it
+  * enqueues onto Task 4's `story` BullMQ queue with the exact payload shape
+  * `apps/worker/src/processors/mockStoryPlan.ts`'s
+  * `mockStoryPlanPayloadSchema` expects: `{ jobId, projectId }`.
+  *
+  * Note on the file path: the Files-allowed list for this task spells the
+  * route as nested `story/generate` segments rather than ARCHITECTURE.md
+@@ -17,23 +18,23 @@ import { getStoryQueue } from "../../../../../../lib/queueClient";
+  * name is non-portable). Built to the Files-allowed path as the more
+  * specific, more recent instruction.
+  */
+ export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+   const session = await auth();
+   if (!session?.user?.id) {
+     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+   }
+ 
+   const { id: projectId } = await params;
+-  const project = await prisma.project.findUnique({ where: { id: projectId } });
+-  if (!project) {
+-    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
++  const access = await requireProjectOwner(projectId, session.user.id);
++  if (!access.ok) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: access.status });
+   }
+ 
+   const idempotencyKey = createHash("sha256").update(`STORY_PLAN:${projectId}`).digest("hex");
+ 
+   const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
+   if (existing) {
+     return NextResponse.json({ job: existing }, { status: 200 });
+   }
+ 
+   const jobId = randomUUID();
+diff --git a/apps/web/src/app/api/projects/route.test.ts b/apps/web/src/app/api/projects/route.test.ts
+index a483c98..3218efd 100644
+--- a/apps/web/src/app/api/projects/route.test.ts
++++ b/apps/web/src/app/api/projects/route.test.ts
+@@ -123,20 +123,68 @@ describe("apps/web projects API routes", () => {
+     });
+ 
+     const res = await presignReference(req, { params: Promise.resolve({ id: projectId }) });
+     expect(res.status).toBe(200);
+     const body = await res.json();
+     expect(body.key).toMatch(new RegExp(`^projects/${projectId}/refs/`));
+     expect(typeof body.url).toBe("string");
+     expect(body.url).toMatch(/^https?:\/\//);
+   });
+ 
++  it("rejects a path-traversal-style filename with 400 instead of building an unsafe S3 key", async () => {
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
++      method: "POST",
++      body: JSON.stringify({ filename: "../../etc/passwd", mime: "image/png" }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await presignReference(req, { params: Promise.resolve({ id: projectId }) });
++    expect(res.status).toBe(400);
++    const body = await res.json();
++    expect(body.error).toBe("VALIDATION_ERROR");
++  });
++
++  it("rejects a filename containing a forward slash with 400", async () => {
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
++      method: "POST",
++      body: JSON.stringify({ filename: "sub/dir/evil.png", mime: "image/png" }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await presignReference(req, { params: Promise.resolve({ id: projectId }) });
++    expect(res.status).toBe(400);
++    const body = await res.json();
++    expect(body.error).toBe("VALIDATION_ERROR");
++  });
++
++  it("returns 404 (not 403) when a second user requests another user's project's references", async () => {
++    const otherUserId = randomUUID();
++    await prisma.user.create({
++      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
++    });
++    try {
++      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
++      const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
++        method: "POST",
++        body: JSON.stringify({ filename: "ref.png", mime: "image/png" }),
++        headers: { "content-type": "application/json" },
++      });
++
++      const res = await presignReference(req, { params: Promise.resolve({ id: projectId }) });
++      expect(res.status).toBe(404);
++      const body = await res.json();
++      expect(body.error).toBe("NOT_FOUND");
++    } finally {
++      await prisma.user.deleteMany({ where: { id: otherUserId } });
++    }
++  });
++
+   it(
+     "enqueues story:generate, the real worker processes it, and SSE observes the progress message",
+     async () => {
+       const subscriberReq = new NextRequest(`http://localhost/api/projects/${projectId}/events`, {
+         method: "GET",
+       });
+       const sseRes = await subscribeEvents(subscriberReq, { params: Promise.resolve({ id: projectId }) });
+       expect(sseRes.status).toBe(200);
+       const reader = sseRes.body!.getReader();
+       const decoder = new TextDecoder();
+diff --git a/apps/web/src/lib/requireAdmin.ts b/apps/web/src/lib/requireAdmin.ts
+new file mode 100644
+index 0000000..275c504
+--- /dev/null
++++ b/apps/web/src/lib/requireAdmin.ts
+@@ -0,0 +1,21 @@
++import { NextResponse } from "next/server";
++import { auth } from "../auth";
++
++/**
++ * Shared admin-role gate (ARCHITECTURE.md §8.1 admin actions). Extracted
++ * from four previously-duplicated copies (`admin/credentials/route.ts`,
++ * `[id]/route.ts`, `[id]/test/route.ts`, and `admin/credentials/page.tsx`)
++ * so a future change to the admin rule only needs one edit. Behavior is
++ * unchanged: 401 when there is no session, 403 when the session's role is
++ * not ADMIN.
++ */
++export async function requireAdmin() {
++  const session = await auth();
++  if (!session?.user?.id) {
++    return { error: NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 }) } as const;
++  }
++  if ((session.user as { role?: string }).role !== "ADMIN") {
++    return { error: NextResponse.json({ error: "FORBIDDEN" }, { status: 403 }) } as const;
++  }
++  return { session } as const;
++}
+diff --git a/apps/web/src/lib/requireProjectAccess.ts b/apps/web/src/lib/requireProjectAccess.ts
+new file mode 100644
+index 0000000..aadfe86
+--- /dev/null
++++ b/apps/web/src/lib/requireProjectAccess.ts
+@@ -0,0 +1,30 @@
++import { prisma, type Project } from "@storyreel/db";
++
++/**
++ * Shared project-ownership check for the per-project routes
++ * (`references`, `story/generate`, `events`). Each of those routes
++ * previously only checked that a session existed and that the project row
++ * existed by id, never that the project belonged to the caller — any
++ * authenticated user could act on any other user's project by knowing its
++ * id. This centralizes the Prisma lookup + ownership check in one place so
++ * all three routes return the same, correct result.
++ *
++ * Returns 404 (never 403) both when the project does not exist and when it
++ * belongs to a different user, so a caller cannot distinguish "not found"
++ * from "not yours" and cannot probe for the existence of other users'
++ * projects.
++ */
++export type ProjectAccessResult =
++  | { ok: true; project: Project }
++  | { ok: false; status: 404 };
++
++export async function requireProjectOwner(
++  projectId: string,
++  userId: string,
++): Promise<ProjectAccessResult> {
++  const project = await prisma.project.findUnique({ where: { id: projectId } });
++  if (!project || project.userId !== userId) {
++    return { ok: false, status: 404 };
++  }
++  return { ok: true, project };
++}

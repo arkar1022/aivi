@@ -1,0 +1,167 @@
+diff --git a/.dockerignore b/.dockerignore
+new file mode 100644
+index 0000000..e492967
+--- /dev/null
++++ b/.dockerignore
+@@ -0,0 +1,12 @@
++node_modules
++**/node_modules
++dist
++**/dist
++.turbo
++**/.turbo
++*.tsbuildinfo
++.git
++.worktrees
++docs/rolepod
++packages/db/src/generated
++.DS_Store
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..7187577
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,18 @@
++# Transcribed verbatim from SKILL.md's Environment variables block.
++# Copy to .env and fill in real values; never commit .env.
++
++DATABASE_URL=            REDIS_URL=            MASTER_KEY=            # 32-byte base64 for AES-GCM
++S3_ENDPOINT=  S3_BUCKET=  S3_ACCESS_KEY=  S3_SECRET_KEY=  S3_PUBLIC_BASE=
++AUTH_SECRET=  AUTH_URL=
++OPENAI_API_KEY=  OPENAI_MODEL=  OPENAI_MODEL_FALLBACK=  OPENAI_QA_MODEL=
++GEMINI_API_KEYS=key1,key2           GEMINI_IMAGE_MODEL=gemini-3.1-flash-image   GEMINI_IMAGE_MODEL_PRO=gemini-3-pro-image
++VIDEO_PROVIDER_ORDER=fal,replicate,hf_space
++FAL_KEYS=  REPLICATE_TOKENS=
++HF_TOKENS=tok1,tok2                 HF_SPACE_ID=zerogpu-aoti/wan2-2-fp8da-aoti-faster   # prefer your own duplicate
++TTS_PROVIDER_ORDER=azure,edge       AZURE_SPEECH_KEYS=  AZURE_SPEECH_REGION=
++DEFAULT_VOICE=my-MM-NilarNeural
++SCENE_SECONDS=5  SCENE_CHUNK=15  MAX_CHARACTERS=10  MAX_VIDEO_SECONDS=600
++VO_MAX_UNITS=14  VO_PADDING_SEC=0.3  ALLOW_SCENE_EXTEND=true  AUTO_QA_RETRY=false
++DEFAULT_BUDGET_CAP_USD=20
++SENTRY_DSN=
++MOCK_PROVIDERS=false               # true = fixture providers for dev/tests
+diff --git a/infra/docker-compose.yml b/infra/docker-compose.yml
+new file mode 100644
+index 0000000..cf46630
+--- /dev/null
++++ b/infra/docker-compose.yml
+@@ -0,0 +1,87 @@
++name: storyreel
++
++# Local dev stack: PostgreSQL, Redis, MinIO (S3-compatible storage) per
++# ARCHITECTURE.md §1. The worker/web apps run outside compose for now
++# (apps/worker lands in a later task) and connect to these services via
++# the ports below; see ../.env.example for the matching connection vars.
++
++services:
++  postgres:
++    image: postgres:16-alpine
++    restart: unless-stopped
++    environment:
++      POSTGRES_USER: storyreel
++      POSTGRES_PASSWORD: storyreel
++      POSTGRES_DB: storyreel
++    ports:
++      - "5432:5432"
++    volumes:
++      - postgres_data:/var/lib/postgresql/data
++    healthcheck:
++      test: ["CMD-SHELL", "pg_isready -U storyreel -d storyreel"]
++      interval: 5s
++      timeout: 5s
++      retries: 10
++
++  redis:
++    image: redis:7-alpine
++    restart: unless-stopped
++    ports:
++      - "6379:6379"
++    volumes:
++      - redis_data:/data
++    healthcheck:
++      test: ["CMD", "redis-cli", "ping"]
++      interval: 5s
++      timeout: 5s
++      retries: 10
++
++  # NOTE: minio/minio and minio/mc were pulled from Docker Hub/Quay in 2026
++  # (pull access denied for every tag we tried, including :latest). We use
++  # Chainguard's community MinIO image (actively published, no login) and
++  # the AWS CLI for the one-shot bucket job instead of `mc`, which has no
++  # equivalent unauthenticated image. Assuming: Chainguard's free `minio`
++  # image is an acceptable substitute for the official one — Risk: it may
++  # track MinIO releases on a different cadence or drop free access later
++  # — Verify by: `docker pull cgr.dev/chainguard/minio:latest` still works
++  # and `docker run --rm cgr.dev/chainguard/minio:latest minio --version`
++  # before relying on it in CI/prod.
++  minio:
++    image: cgr.dev/chainguard/minio:latest
++    restart: unless-stopped
++    command: ["server", "/data", "--console-address", ":9001"]
++    environment:
++      MINIO_ROOT_USER: storyreel
++      MINIO_ROOT_PASSWORD: storyreel123
++    ports:
++      - "9000:9000"
++      - "9001:9001"
++    volumes:
++      - minio_data:/data
++    # Chainguard's minio image ships no shell utilities to probe with (no
++    # curl/wget/nc, no `minio` healthcheck subcommand), so there's no
++    # in-container healthcheck here; minio-create-bucket below polls the
++    # HTTP health endpoint itself before creating the bucket.
++
++  # One-shot job: waits for MinIO's HTTP health endpoint, then creates the
++  # app bucket (idempotent) and exits.
++  minio-create-bucket:
++    image: amazon/aws-cli:2.17.0
++    depends_on:
++      minio:
++        condition: service_started
++    restart: "no"
++    environment:
++      AWS_ACCESS_KEY_ID: storyreel
++      AWS_SECRET_ACCESS_KEY: storyreel123
++      AWS_DEFAULT_REGION: us-east-1
++    entrypoint: >
++      sh -c "
++      until curl -fs http://minio:9000/minio/health/ready; do sleep 2; done &&
++      aws --endpoint-url http://minio:9000 s3 mb s3://storyreel || true
++      "
++
++volumes:
++  postgres_data:
++  redis_data:
++  minio_data:
+diff --git a/infra/worker.Dockerfile b/infra/worker.Dockerfile
+new file mode 100644
+index 0000000..c178a4d
+--- /dev/null
++++ b/infra/worker.Dockerfile
+@@ -0,0 +1,26 @@
++# StoryReel worker image (ARCHITECTURE.md §1): Node.js + FFmpeg + Noto Sans
++# Myanmar, for apps/worker (BullMQ jobs, FFmpeg render, provider calls).
++#
++# apps/worker does not exist yet at this task's build time (Task 4 adds it).
++# This image copies the whole monorepo build context (COPY . .) instead of
++# naming apps/worker directly, so the same Dockerfile builds standalone now
++# and keeps working unchanged once apps/worker lands — no COPY line to add
++# later. See ../.dockerignore for what is excluded from that context.
++FROM node:20-bookworm-slim
++
++# ffmpeg: export/render (§1). fonts-noto-core: ships Noto Sans Myanmar for
++# Burmese subtitle/text shaping (SKILL.md non-negotiable #7).
++RUN apt-get update \
++    && apt-get install -y --no-install-recommends \
++        ffmpeg \
++        fontconfig \
++        fonts-noto-core \
++    && fc-cache -f \
++    && rm -rf /var/lib/apt/lists/*
++
++WORKDIR /app
++COPY . .
++
++# Placeholder until apps/worker exists: Task 4/7 replaces this with the
++# real worker start command (e.g. `pnpm --filter @storyreel/worker start`).
++CMD ["sh", "-c", "echo 'apps/worker not built yet - see Task 4/7' && sleep infinity"]

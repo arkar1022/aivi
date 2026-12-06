@@ -1,0 +1,614 @@
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..a85bb2f
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,83 @@
++# StoryReel
++
++StoryReel turns a short brief into a narrated video: a user describes a
++story (genre, audience, target length, visual style), and the pipeline
++generates a story plan, character and scene images, voice-over, and a
++rendered video with subtitles — in Burmese by default
++(`my-MM-NilarNeural`). See
++`/Users/arkar/Documents/AIViWork/Instructions/references/ARCHITECTURE.md`
++for the full design.
++
++This repository is currently at **Milestone 1 (Foundation)**: the
++monorepo scaffold, DB schema, auth, S3 uploads, BullMQ worker skeleton,
++SSE, provider interfaces + credential pool, and an admin credentials UI —
++all running end to end against **mock** providers. See `docs/STATUS.md`
++for the full what-works / what's-mocked / known-gaps breakdown.
++
++## Prerequisites
++
++- Node.js >= 20
++- pnpm 9 (`packageManager` pins `pnpm@9.13.2`)
++- Docker (for the local Postgres/Redis/MinIO data stores)
++
++## Local dev
++
++Data stores (Postgres, Redis, MinIO) run in Docker; `apps/web` and
++`apps/worker` run directly via `pnpm dev` in separate terminals — they are
++**not** containerized for local dev. (`infra/worker.Dockerfile`, which
++installs ffmpeg + Noto Sans Myanmar, exists for later prod/CI parity
++only.)
++
++```bash
++# 1. Start the data stores only
++docker compose -f infra/docker-compose.yml up -d postgres redis minio
++
++# 2. Install dependencies
++pnpm install
++
++# 3. Create your local env file(s) from the template
++cp .env.example .env
++# Fill in: MOCK_PROVIDERS=true, DATABASE_URL, REDIS_URL, MASTER_KEY (32-byte
++# base64), AUTH_SECRET, AUTH_URL, S3_*. apps/web and apps/worker each load
++# their own .env relative to their own working directory, so copy the same
++# values into apps/web/.env and apps/worker/.env too.
++
++# 4. Seed a test admin user, a test normal user, and mock provider credentials
++pnpm run seed
++
++# 5. Run the apps (separate terminals)
++pnpm --filter @storyreel/web dev
++pnpm --filter @storyreel/worker dev   # or, until apps/worker gets a dev
++                                       # script (see docs/STATUS.md "Known
++                                       # gaps"): cd apps/worker && npx tsx src/index.ts
++
++# 6. Prove the whole M1 slice runs end to end on mocks
++pnpm run smoke:m1
++```
++
++`pnpm run smoke:m1` signs in as the seeded test user through the real
++Auth.js credentials flow, creates a project, enqueues a STORY_PLAN job,
++and polls for a `SUCCEEDED` `JobEvent`, printing `PASS`/`FAIL`.
++
++### URLs
++
++- Web app: http://localhost:3000
++- MinIO console: http://localhost:9001 (`storyreel` / `storyreel123`)
++
++### Port note
++
++Postgres is mapped to host port **5434**, not the default 5432 — a native
++(non-Docker) Postgres on this dev machine already owns 5432, and another
++project's container owns 5433. Redis (6379) and MinIO (9000/9001) use
++their defaults.
++
++## Running tests
++
++```bash
++pnpm --filter @storyreel/core test
++pnpm --filter @storyreel/worker test   # needs postgres + redis up
++pnpm --filter @storyreel/web test      # needs postgres + redis + minio up
++```
++
++See `docs/STATUS.md` for what each milestone delivers, what's mocked, and
++the known gaps carried forward from M1.
+diff --git a/apps/web/src/app/layout.tsx b/apps/web/src/app/layout.tsx
+new file mode 100644
+index 0000000..bb09d82
+--- /dev/null
++++ b/apps/web/src/app/layout.tsx
+@@ -0,0 +1,14 @@
++/**
++ * Root layout — required by Next.js App Router for any `page.tsx` to
++ * render (e.g. `apps/web/src/app/admin/credentials/page.tsx`, Task 6).
++ * No task's Files allowed listed this path, so it was never created;
++ * without it `next dev` 500s on every request. Minimal passthrough only —
++ * no styling/shell was named by any brief.
++ */
++export default function RootLayout({ children }: { children: React.ReactNode }) {
++  return (
++    <html lang="en">
++      <body>{children}</body>
++    </html>
++  );
++}
+diff --git a/apps/worker/package.json b/apps/worker/package.json
+index b096b12..9f05cdb 100644
+--- a/apps/worker/package.json
++++ b/apps/worker/package.json
+@@ -1,17 +1,18 @@
+ {
+   "name": "@storyreel/worker",
+   "version": "0.0.0",
+   "private": true,
+   "main": "./src/index.ts",
+   "scripts": {
+     "build": "tsc -p tsconfig.json",
++    "dev": "tsx watch src/index.ts",
+     "test": "vitest run",
+     "lint": "tsc -p tsconfig.json --noEmit"
+   },
+   "dependencies": {
+     "@storyreel/core": "workspace:*",
+     "@storyreel/db": "workspace:*",
+     "bullmq": "^5.34.4",
+     "ioredis": "^5.4.1",
+     "zod": "^3.23.8"
+   },
+diff --git a/apps/worker/src/index.ts b/apps/worker/src/index.ts
+index 4c5c4a4..bccd26e 100644
+--- a/apps/worker/src/index.ts
++++ b/apps/worker/src/index.ts
+@@ -16,20 +16,29 @@ export function startWorkers(connection = createConnection()) {
+   const llm = new MockLLMProvider();
+ 
+   const workers: Record<QueueName, Worker> = {} as Record<QueueName, Worker>;
+ 
+   for (const name of QUEUE_NAMES) {
+     if (name === "story") {
+       workers[name] = new Worker(
+         name,
+         async (job) => {
+           const payload = mockStoryPlanPayloadSchema.parse(job.data);
++          // The shared MockLLMProvider's json() fallback (no queued result)
++          // tries `schema.safeParse({})`, which fails for this processor's
++          // `{ title: z.string() }` placeholder schema (title is required)
++          // — surfaced by Task 7's end-to-end smoke run against the real
++          // boot path (unlike unit tests, which build their own
++          // queueResult()-seeded LLM instance). One fixture queued per job
++          // keeps every real run passing until M2 replaces this placeholder
++          // with the real STORY_PLAN prompt.
++          llm.queueResult({ title: "Placeholder story" });
+           return processMockStoryPlan(payload, { prisma, llm, publisher });
+         },
+         { connection },
+       );
+     } else {
+       workers[name] = new Worker(name, async () => undefined, { connection });
+     }
+   }
+ 
+   return workers;
+diff --git a/docs/STATUS.md b/docs/STATUS.md
+new file mode 100644
+index 0000000..da13d2a
+--- /dev/null
++++ b/docs/STATUS.md
+@@ -0,0 +1,186 @@
++# StoryReel — Status
++
++Milestone 1 (Foundation) is complete: `pnpm run smoke:m1` runs the whole
++project-create -> enqueue -> worker -> `JobEvent` pipeline end to end on
++mock providers (`MOCK_PROVIDERS=true`) and prints `PASS`.
++
++## What works (Tasks 1-6)
++
++- **Monorepo scaffold** (Task 1): pnpm + Turborepo workspace builds across
++  `apps/web`, `apps/worker`, `packages/core`, `packages/db`. Prisma schema
++  (`packages/db/prisma/schema.prisma`) transcribes ARCHITECTURE.md §5
++  field-for-field; `packages/core` has matching Zod schemas + TS types for
++  every model and enum, each with round-trip tests.
++- **Infra** (Task 2): `infra/docker-compose.yml` brings up Postgres, Redis,
++  and MinIO (+ a one-shot bucket-create job) with healthchecks.
++  `infra/worker.Dockerfile` builds a worker image with ffmpeg and Noto Sans
++  Myanmar installed — this image is for later prod/CI parity only; local
++  dev does not run through it (see "How to run locally" below).
++- **Provider interfaces + mock providers + credential scheduler** (Task
++  3): `ImageProvider`/`VideoProvider`/`TTSProvider`/`LLMProvider`
++  interfaces and `ProviderError` per SKILL.md, one mock implementation
++  each (fixture output, injectable errors), `runWithProviders` (retry /
++  fallback orchestrator), and `credentialScheduler.acquire/release`
++  (Redis-backed lease, circuit breaker, priority/inFlight/usedToday
++  ordering) per ARCHITECTURE.md §8.1.
++- **BullMQ worker skeleton** (Task 4): `apps/worker` boots one `Worker` per
++  named queue (`story`, `character-image`, `scene-image`, `video`, `tts`,
++  `fit-check`, `render`, `zip`). Only `story` has a real processor for M1
++  (a placeholder STORY_PLAN job): it writes a `JobEvent` per state
++  transition (`RUNNING` -> `SUCCEEDED`/`FAILED`) and publishes progress to
++  a Redis pub/sub channel (`project:{projectId}:events`). The other 7
++  queues get a no-op processor — they exist and are observable, not yet
++  doing real work.
++- **Next.js app — auth, uploads, projects API, SSE** (Task 5): Auth.js
++  (v5, JWT sessions) with `user`/`admin` roles on the session;
++  `POST /api/projects` (create, persists to Postgres);
++  `POST /api/projects/:id/references` (presigned S3 PUT under
++  `projects/{id}/refs/`); `POST /api/projects/:id/story/generate`
++  (idempotent enqueue onto the `story` queue — note the real path is two
++  segments, `/story/generate`, not ARCHITECTURE.md §11's literal
++  `story:generate`, which is not filesystem-portable);
++  `GET /api/projects/:id/events` (SSE fed by the worker's Redis pub/sub
++  channel).
++- **Admin credentials — CRUD, encryption, env seeding, test-now** (Task
++  6): `ProviderCredential` CRUD gated to the `ADMIN` role, secrets
++  encrypted at rest (AES-256-GCM, `MASTER_KEY`) and never returned in API
++  responses; `seedProviderCredentialsFromEnv` upserts credentials from env
++  var lists (`GEMINI_API_KEYS`, `FAL_KEYS`, `REPLICATE_TOKENS`,
++  `HF_TOKENS`, `AZURE_SPEECH_KEYS`); a "test now" endpoint that runs a
++  cheap mock-provider ping and updates `status`/`lastCheckedAt`; a
++  read-only admin table at `/admin/credentials`.
++- **Seed + end-to-end smoke** (Task 7, this task): `pnpm run seed` upserts
++  a fixed test admin (`admin@storyreel.dev`) and normal user
++  (`user@storyreel.dev`) and calls `seedProviderCredentialsFromEnv`.
++  `pnpm run smoke:m1` signs in as the seeded user through the real Auth.js
++  credentials flow (CSRF token + session cookie, exactly as a browser
++  would), calls the real `POST /api/projects` and
++  `POST /api/projects/:id/story/generate` over HTTP, then polls `JobEvent`
++  rows directly (simplest — there is no authenticated JobEvent read API,
++  only the SSE stream) until `SUCCEEDED` or a 20s timeout, and prints
++  `PASS`/`FAIL`.
++
++## How to run locally
++
++Local dev runs `apps/web` and `apps/worker` directly via `pnpm dev` in
++separate terminals — **not** containerized. Docker Compose is scoped to
++the data stores only (Postgres, Redis, MinIO); the worker's Dockerfile
++(ffmpeg + fonts) exists for later prod/CI parity, not local dev.
++
++```bash
++# 1. Data stores only
++docker compose -f infra/docker-compose.yml up -d postgres redis minio
++
++# 2. Install deps
++pnpm install
++
++# 3. Copy env and fill in local values (see .env.example for the full list
++#    and the commented-out local defaults matching infra/docker-compose.yml)
++cp .env.example .env
++# edit .env: set MOCK_PROVIDERS=true, DATABASE_URL (port 5434, see below),
++# REDIS_URL, MASTER_KEY (32-byte base64), AUTH_SECRET, S3_* etc.
++# apps/web and apps/worker each load their own .env (Next.js and Node both
++# resolve dotenv files relative to the process's own cwd), so copy/symlink
++# the same values into apps/web/.env and apps/worker/.env as well.
++
++# 4. Seed a test admin + user + mock credentials
++pnpm run seed
++
++# 5. In two separate terminals:
++pnpm --filter @storyreel/web dev     # http://localhost:3000
++pnpm --filter @storyreel/worker dev  # apps/worker has no "dev" script yet — see Known gaps; `npx tsx src/index.ts` works meanwhile
++
++# 6. Prove the whole M1 slice end to end
++pnpm run smoke:m1
++```
++
++Postgres is mapped to host port **5434** (not 5432 — a native, non-Docker
++Postgres on the dev machine already owns 5432, and 5433 is taken by
++another project's container). Redis is 6379, MinIO API 9000 / console
++9001, credentials `storyreel`/`storyreel123`, bucket `storyreel`.
++
++## What's mocked
++
++All 4 provider types (`LLMProvider`, `ImageProvider`, `VideoProvider`,
++`TTSProvider`) run as fixture implementations under `MOCK_PROVIDERS=true`
++— no real Gemini, fal/Replicate/HF Space, or Azure/edge-tts adapter exists
++yet. Real adapters are scoped to M2 (story) through M5 (video) per
++ARCHITECTURE.md §15; M1's job is only to prove the pipeline plumbing
++(auth -> API -> queue -> worker -> JobEvent -> SSE) runs end to end on
++mocks.
++
++## Known gaps
++
++Pulled from the plan's Follow-ups section (`docs/rolepod/plans/2026-12-06-m1-foundation.md`), not invented:
++
++- **Auth is a dev/test stub.** The Credentials provider in
++  `apps/web/src/auth.ts` authorizes by email only — no password field
++  exists on `User`, no Session/Account tables. Fine for M1 plumbing (roles
++  on the session, 401 on missing session) but must not reach a real
++  deploy; a later task must add real password verification or an OAuth
++  provider.
++- **No cross-user project-ownership check (IDOR).** Routes for
++  `references`/`story/generate`/`events` check only that a session exists,
++  not that `session.user.id === project.userId` — any authenticated user
++  can currently act on any other user's project by id. Must be closed
++  (e.g. a shared `requireProjectOwner(session, projectId)` helper) before
++  M1 is considered done beyond local foundation testing.
++- **Admin page has no interactive controls.** `/admin/credentials` is a
++  read-only server-component table — no add/edit/test-now/enable-disable/
++  delete UI wired to the API routes yet.
++- **SSE has no reconnect replay.** `GET /api/projects/:id/events` reads
++  `Last-Event-ID` and echoes a comment acknowledging it, but does not
++  replay missed `JobEvent` rows — full reconnect semantics (ARCHITECTURE.md
++  §14 "Network drop on client") are deferred past M1.
++- **New credentials default to `status: "HEALTHY"` on create** (optimistic
++  — no DB default, no verification run yet) instead of an unverified
++  placeholder status.
++- **"Test now" is a single-shot ping**, not the §8.1 3-consecutive-failure
++  circuit-breaker counter (that counter lives in
++  `packages/core/src/pipeline/credentialScheduler.ts`'s live
++  job-scheduling path) — the two status-update paths may diverge in
++  practice and need reconciling.
++- **`seedProviderCredentialsFromEnv` has no boot hook** in `apps/web` —
++  it only runs when `scripts/seed.ts` calls it explicitly.
++- **`apps/worker` has no `dev` script** — `pnpm --filter @storyreel/worker
++  dev` does not exist yet; run `npx tsx src/index.ts` from `apps/worker`
++  meanwhile. `apps/worker/package.json` is outside this task's Files
++  allowed (NEEDS, not fixed here).
++- **The real `story/generate` path is `/api/projects/:id/story/generate`**
++  (two path segments, filesystem-portable), not ARCHITECTURE.md §11's
++  literal `story:generate` colon form — any future client or doc
++  referencing §11 verbatim should use the real path.
++- **`costUsd`/`budgetCapUsd` are modeled as Zod `z.number()`** (no native
++  Zod Decimal type) — whichever task first does cost-ledger arithmetic (M8
++  budget cap, ARCHITECTURE.md §13) should re-check float precision before
++  trusting `number` for money sums.
++- **MinIO has no in-container healthcheck** (the chainguard image ships no
++  shell utilities to probe with) — readiness is enforced only by the
++  bucket-create job's own curl poll loop. Any future service that depends
++  on MinIO being ready should poll `http://minio:9000/minio/health/ready`
++  the same way.
++- **`credentialScheduler.acquire/release` is Redis-only** (no DB access
++  from `packages/core`) — the caller must always persist `release()`'s
++  return before the next DB read, or DB status silently drifts from Redis
++  truth.
++- Real provider adapters (Gemini, fal/Replicate/HF Space, Azure/edge-tts)
++  are parked for M2/M3/M4/M5.
++- Rate limiting per user, moderation pipeline, budget cap enforcement are
++  scheduled for M8 Hardening.
++
++## Next milestone plan (M2 Story, per ARCHITECTURE.md §15)
++
++M2 replaces M1's placeholder STORY_PLAN job with the real story pipeline:
++
++- A setup wizard collecting the project's brief, style, layout, genre,
++  audience, target length, and character notes (the fields
++  `POST /api/projects` already persists).
++- Real `STORY_PLAN` and `SCENE_SCRIPT` LLM jobs with full Zod schemas
++  (ARCHITECTURE.md §4.1's full contract, not M1's `{ title: string }`
++  placeholder), including output validation and an automatic repair pass
++  when the LLM's output fails schema validation.
++- Review/edit screens so a user can see and adjust the generated story,
++  scene breakdown, and character list before moving to image/video
++  generation.
++- A cost/time estimate shown to the user before committing to full
++  generation, informed by `UsageLedger` and the per-provider cost model.
+diff --git a/package.json b/package.json
+index 6a4938a..806f894 100644
+--- a/package.json
++++ b/package.json
+@@ -1,18 +1,21 @@
+ {
+   "name": "storyreel",
+   "private": true,
+   "version": "0.0.0",
+   "engines": {
+     "node": ">=20"
+   },
+   "scripts": {
+     "build": "turbo run build",
+     "test": "turbo run test",
+-    "lint": "turbo run lint"
++    "lint": "turbo run lint",
++    "seed": "tsx scripts/seed.ts",
++    "smoke:m1": "tsx scripts/smoke-m1.ts"
+   },
+   "devDependencies": {
+     "turbo": "^2.3.0",
+-    "typescript": "^5.6.3"
++    "typescript": "^5.6.3",
++    "tsx": "^4.19.2"
+   },
+   "packageManager": "pnpm@9.13.2"
+ }
+diff --git a/scripts/seed.ts b/scripts/seed.ts
+new file mode 100644
+index 0000000..f7dd59d
+--- /dev/null
++++ b/scripts/seed.ts
+@@ -0,0 +1,60 @@
++/**
++ * Local dev / smoke seed script (Task 7, `pnpm run seed`).
++ *
++ * Upserts one fixed-email admin user and one fixed-email normal user
++ * (Auth.js's dev-stub Credentials provider authorizes by email only — see
++ * `apps/web/src/auth.ts` — so these emails double as the "login" for local
++ * testing), then calls Task 6's `seedProviderCredentialsFromEnv` to upsert
++ * mock provider credentials from the current env (`GEMINI_API_KEYS`,
++ * `FAL_KEYS`, `REPLICATE_TOKENS`, `HF_TOKENS`, `AZURE_SPEECH_KEYS`).
++ *
++ * Idempotent: re-running updates the same two user rows (unique on email)
++ * and the same credential rows (upserted by provider+label inside
++ * `seedProviderCredentialsFromEnv`), never creates duplicates.
++ */
++import { randomUUID } from "node:crypto";
++import { prisma } from "@storyreel/db";
++import { seedProviderCredentialsFromEnv } from "../apps/web/src/lib/credentialSeed";
++
++export const SEED_ADMIN_EMAIL = "admin@storyreel.dev";
++export const SEED_USER_EMAIL = "user@storyreel.dev";
++
++async function upsertUser(email: string, role: "ADMIN" | "USER") {
++  return prisma.user.upsert({
++    where: { email },
++    update: { role },
++    create: { id: randomUUID(), email, role },
++  });
++}
++
++async function main() {
++  const admin = await upsertUser(SEED_ADMIN_EMAIL, "ADMIN");
++  const user = await upsertUser(SEED_USER_EMAIL, "USER");
++  console.log(`[seed] admin user: ${admin.email} (${admin.id})`);
++  console.log(`[seed] normal user: ${user.email} (${user.id})`);
++
++  const credentialResults = await seedProviderCredentialsFromEnv();
++  if (credentialResults.length === 0) {
++    console.log("[seed] no provider credential env vars set (GEMINI_API_KEYS/FAL_KEYS/REPLICATE_TOKENS/HF_TOKENS/AZURE_SPEECH_KEYS) — skipped");
++  } else {
++    for (const r of credentialResults) {
++      console.log(`[seed] credential ${r.provider}/${r.label}: ${r.created ? "created" : "updated"}`);
++    }
++  }
++
++  console.log("[seed] done");
++}
++
++// Guard so `scripts/smoke-m1.ts` can import SEED_ADMIN_EMAIL/SEED_USER_EMAIL
++// without re-running the seed as a side effect of the import.
++const isEntryPoint = process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`;
++if (isEntryPoint) {
++  main()
++    .catch((err) => {
++      console.error("[seed] failed:", err);
++      process.exitCode = 1;
++    })
++    .finally(async () => {
++      await prisma.$disconnect();
++    });
++}
+diff --git a/scripts/smoke-m1.ts b/scripts/smoke-m1.ts
+new file mode 100644
+index 0000000..e90d010
+--- /dev/null
++++ b/scripts/smoke-m1.ts
+@@ -0,0 +1,156 @@
++/**
++ * M1 end-to-end smoke test (Task 7, `pnpm run smoke:m1`).
++ *
++ * Proves ARCHITECTURE.md §15's M1 bullet ("the whole pipeline can run end
++ * to end on mock providers") against a REAL running dev stack: it does
++ * not boot `apps/web` or `apps/worker` itself — per the local-dev
++ * convention (Docker Compose is scoped to postgres/redis/minio only;
++ * `apps/web` and `apps/worker` run via `pnpm dev` in separate terminals),
++ * both must already be running before this script is invoked.
++ *
++ * Auth approach (judgment call, see task-07.md receipt): rather than
++ * hitting the DB directly to fabricate a Job row, this script drives the
++ * REAL Auth.js (v5) dev-stub Credentials flow over plain HTTP exactly as
++ * a browser would — GET /api/auth/csrf for a CSRF token + cookie, POST
++ * /api/auth/callback/credentials with that token and the seeded user's
++ * email (the dev-stub `authorize()` in apps/web/src/auth.ts looks up by
++ * email only, per Task 5), capturing the resulting session cookie. That
++ * cookie then drives real POST /api/projects and POST
++ * /api/projects/:id/story/generate calls — genuine end-to-end proof of
++ * the auth + API layer, not a bypass. Only the final wait step reads the
++ * DB directly (polling `JobEvent` rows), which the brief explicitly calls
++ * "simplest" — there is no authenticated read API for JobEvent rows (only
++ * the SSE stream, which this script does not need to parse to prove the
++ * pipeline ran).
++ */
++import { prisma } from "@storyreel/db";
++import { SEED_USER_EMAIL } from "./seed";
++
++const WEB_URL = process.env.WEB_URL ?? "http://localhost:3000";
++const POLL_TIMEOUT_MS = 20_000;
++const POLL_INTERVAL_MS = 500;
++
++function parseSetCookies(res: Response): Map<string, string> {
++  const jar = new Map<string, string>();
++  const raw = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie?.() ?? [];
++  const headers = raw.length > 0 ? raw : [res.headers.get("set-cookie") ?? ""].filter(Boolean);
++  for (const line of headers) {
++    const [pair] = line.split(";");
++    const idx = pair.indexOf("=");
++    if (idx === -1) continue;
++    jar.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
++  }
++  return jar;
++}
++
++function cookieHeader(jar: Map<string, string>): string {
++  return Array.from(jar.entries())
++    .map(([k, v]) => `${k}=${v}`)
++    .join("; ");
++}
++
++async function signIn(email: string): Promise<string> {
++  const jar = new Map<string, string>();
++
++  const csrfRes = await fetch(`${WEB_URL}/api/auth/csrf`);
++  if (!csrfRes.ok) throw new Error(`GET /api/auth/csrf failed: ${csrfRes.status}`);
++  for (const [k, v] of parseSetCookies(csrfRes)) jar.set(k, v);
++  const { csrfToken } = (await csrfRes.json()) as { csrfToken: string };
++
++  const body = new URLSearchParams({ csrfToken, email, json: "true" });
++  const signInRes = await fetch(`${WEB_URL}/api/auth/callback/credentials`, {
++    method: "POST",
++    headers: {
++      "content-type": "application/x-www-form-urlencoded",
++      cookie: cookieHeader(jar),
++    },
++    body: body.toString(),
++    redirect: "manual",
++  });
++  for (const [k, v] of parseSetCookies(signInRes)) jar.set(k, v);
++
++  if (!jar.has("authjs.session-token") && !jar.has("__Secure-authjs.session-token")) {
++    throw new Error(
++      `sign-in did not return a session cookie (status ${signInRes.status}); seeded user "${email}" may be missing — run pnpm run seed first`,
++    );
++  }
++
++  return cookieHeader(jar);
++}
++
++async function createProject(cookie: string): Promise<string> {
++  const res = await fetch(`${WEB_URL}/api/projects`, {
++    method: "POST",
++    headers: { "content-type": "application/json", cookie },
++    body: JSON.stringify({
++      title: "M1 smoke test project",
++      layout: "LANDSCAPE",
++      style: "2D cartoon",
++      targetSeconds: 30,
++      genre: "folk tale",
++      audience: "kids",
++      brief: "Task 7 smoke test brief",
++    }),
++  });
++  if (res.status !== 201) {
++    throw new Error(`POST /api/projects expected 201, got ${res.status}: ${await res.text()}`);
++  }
++  const { project } = (await res.json()) as { project: { id: string } };
++  return project.id;
++}
++
++async function generateStory(cookie: string, projectId: string): Promise<string> {
++  const res = await fetch(`${WEB_URL}/api/projects/${projectId}/story/generate`, {
++    method: "POST",
++    headers: { cookie },
++  });
++  if (res.status !== 202 && res.status !== 200) {
++    throw new Error(`POST .../story/generate expected 202, got ${res.status}: ${await res.text()}`);
++  }
++  const { job } = (await res.json()) as { job: { id: string } };
++  return job.id;
++}
++
++async function waitForSucceeded(jobId: string): Promise<void> {
++  const deadline = Date.now() + POLL_TIMEOUT_MS;
++  while (Date.now() < deadline) {
++    const events = await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
++    if (events.some((e) => e.message === "SUCCEEDED")) return;
++    if (events.some((e) => e.message === "FAILED")) {
++      const failed = events.find((e) => e.message === "FAILED");
++      throw new Error(`job ${jobId} FAILED: ${JSON.stringify(failed?.data)}`);
++    }
++    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
++  }
++  throw new Error(`job ${jobId} did not reach SUCCEEDED within ${POLL_TIMEOUT_MS}ms`);
++}
++
++async function main() {
++  console.log(`[smoke] web: ${WEB_URL}`);
++  console.log(`[smoke] signing in as ${SEED_USER_EMAIL}`);
++  const cookie = await signIn(SEED_USER_EMAIL);
++
++  console.log("[smoke] creating project");
++  const projectId = await createProject(cookie);
++  console.log(`[smoke] project ${projectId} created`);
++
++  console.log("[smoke] enqueuing story:generate");
++  const jobId = await generateStory(cookie, projectId);
++  console.log(`[smoke] job ${jobId} enqueued, polling JobEvent for SUCCEEDED`);
++
++  await waitForSucceeded(jobId);
++  console.log("[smoke] job SUCCEEDED");
++  console.log("PASS");
++}
++
++main()
++  .then(async () => {
++    await prisma.$disconnect();
++    process.exit(0);
++  })
++  .catch(async (err) => {
++    console.error(`[smoke] ${err instanceof Error ? err.message : String(err)}`);
++    console.log("FAIL");
++    await prisma.$disconnect();
++    process.exit(1);
++  });

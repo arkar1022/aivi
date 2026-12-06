@@ -1,0 +1,296 @@
+diff --git a/apps/worker/src/index.ts b/apps/worker/src/index.ts
+index bccd26e..558f52b 100644
+--- a/apps/worker/src/index.ts
++++ b/apps/worker/src/index.ts
+@@ -4,22 +4,29 @@ import { prisma } from "@storyreel/db";
+ import { QUEUE_NAMES, createConnection, type QueueName } from "./queues";
+ import { RedisPublisher } from "./lib/redisPubSub";
+ import { mockStoryPlanPayloadSchema, processMockStoryPlan } from "./processors/mockStoryPlan";
+ 
+ /**
+  * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). Only the
+  * `story` queue has a real processor for M1 (the placeholder STORY_PLAN
+  * job); the rest get a no-op processor so the queue exists and is
+  * observable, pending their own tasks.
+  */
+-export function startWorkers(connection = createConnection()) {
+-  const publisher = new RedisPublisher(connection.duplicate());
++export interface WorkerHandle {
++  workers: Record<QueueName, Worker>;
++  /** The publisher's own duplicated connection, tracked here so `shutdown` can close it too. */
++  publisherConnection: ReturnType<typeof createConnection>;
++}
++
++export function startWorkers(connection = createConnection()): WorkerHandle {
++  const publisherConnection = connection.duplicate();
++  const publisher = new RedisPublisher(publisherConnection);
+   const llm = new MockLLMProvider();
+ 
+   const workers: Record<QueueName, Worker> = {} as Record<QueueName, Worker>;
+ 
+   for (const name of QUEUE_NAMES) {
+     if (name === "story") {
+       workers[name] = new Worker(
+         name,
+         async (job) => {
+           const payload = mockStoryPlanPayloadSchema.parse(job.data);
+@@ -34,35 +41,55 @@ export function startWorkers(connection = createConnection()) {
+           llm.queueResult({ title: "Placeholder story" });
+           return processMockStoryPlan(payload, { prisma, llm, publisher });
+         },
+         { connection },
+       );
+     } else {
+       workers[name] = new Worker(name, async () => undefined, { connection });
+     }
+   }
+ 
+-  return workers;
++  return { workers, publisherConnection };
+ }
+ 
+-async function shutdown(workers: Record<QueueName, Worker>, connection: ReturnType<typeof createConnection>) {
+-  await Promise.all(Object.values(workers).map((w) => w.close()));
++/** Bound on how long SIGTERM waits for in-flight jobs before forcing worker close. */
++const SHUTDOWN_TIMEOUT_MS = 10_000;
++
++export async function shutdown(handle: WorkerHandle, connection: ReturnType<typeof createConnection>) {
++  const { workers, publisherConnection } = handle;
++
++  const closeAll = Promise.all(Object.values(workers).map((w) => w.close())).then(() => "closed" as const);
++  const timedOut = new Promise<"timeout">((resolve) => {
++    setTimeout(() => resolve("timeout"), SHUTDOWN_TIMEOUT_MS).unref();
++  });
++
++  const outcome = await Promise.race([closeAll, timedOut]);
++  if (outcome === "timeout") {
++    console.warn(
++      `shutdown: workers did not close within ${SHUTDOWN_TIMEOUT_MS}ms (a job may be stuck); forcing close`,
++    );
++    await Promise.all(Object.values(workers).map((w) => w.close(true))).catch((err) => {
++      console.error("error force-closing workers", err);
++    });
++  }
++
+   await prisma.$disconnect();
+   connection.disconnect();
++  publisherConnection.disconnect();
+ }
+ 
+ /* c8 ignore start -- process bootstrap, exercised by running the service, not unit tests */
+ const isEntryPoint = process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`;
+ if (isEntryPoint) {
+   const connection = createConnection();
+-  const workers = startWorkers(connection);
++  const handle = startWorkers(connection);
+ 
+   process.on("SIGTERM", () => {
+-    shutdown(workers, connection)
++    shutdown(handle, connection)
+       .then(() => process.exit(0))
+       .catch((err) => {
+         console.error("error during shutdown", err);
+         process.exit(1);
+       });
+   });
+ }
+ /* c8 ignore stop */
+diff --git a/apps/worker/src/processors/mockStoryPlan.test.ts b/apps/worker/src/processors/mockStoryPlan.test.ts
+index e2bda3f..1f7202c 100644
+--- a/apps/worker/src/processors/mockStoryPlan.test.ts
++++ b/apps/worker/src/processors/mockStoryPlan.test.ts
+@@ -91,26 +91,89 @@ describe("story queue worker (mockStoryPlan)", () => {
+ 
+     worker = new Worker(
+       "story",
+       async (job) => {
+         const payload = mockStoryPlanPayloadSchema.parse(job.data);
+         return processMockStoryPlan(payload, { prisma, llm, publisher });
+       },
+       { connection },
+     );
+ 
+-    const job = await queue.add("story-job", { jobId, projectId });
+-    await job.waitUntilFinished(queueEvents, 10_000);
+-    await gotMessage;
++    try {
++      const job = await queue.add("story-job", { jobId, projectId });
++      await job.waitUntilFinished(queueEvents, 10_000);
++      await gotMessage;
+ 
+-    const events = await prisma.jobEvent.findMany({
+-      where: { jobId },
+-      orderBy: { at: "asc" },
++      const events = await prisma.jobEvent.findMany({
++        where: { jobId },
++        orderBy: { at: "asc" },
++      });
++      expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
++
++      expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "SUCCEEDED" }]);
++    } finally {
++      await subscriber.unsubscribe();
++      await subscriber.quit();
++      // Close this test's worker immediately rather than waiting for
++      // afterAll: a worker left open would otherwise race the next test's
++      // own worker for jobs added to the same "story" queue.
++      await worker.close();
++    }
++  }, 15_000);
++
++  it("writes RUNNING then FAILED JobEvents and publishes a FAILED progress message on a thrown ProviderError", async () => {
++    const failJobId = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: failJobId,
++        projectId,
++        type: "STORY_PLAN",
++        status: "QUEUED",
++        maxAttempts: 3,
++        idempotencyKey: `test-${failJobId}`,
++      },
++    });
++
++    const publisher = new RedisPublisher(connection.duplicate());
++    const llm = new MockLLMProvider();
++    llm.queueError("OUTPUT_INVALID", "mock provider failure");
++
++    const subscriber = connection.duplicate();
++    await subscriber.subscribe(projectEventsChannel(projectId));
++    const received: unknown[] = [];
++    const gotMessage = new Promise<void>((resolve) => {
++      subscriber.on("message", (_channel, message) => {
++        received.push(JSON.parse(message));
++        resolve();
++      });
+     });
+-    expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
+ 
+-    expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "SUCCEEDED" }]);
++    const failWorker = new Worker(
++      "story",
++      async (job) => {
++        const payload = mockStoryPlanPayloadSchema.parse(job.data);
++        return processMockStoryPlan(payload, { prisma, llm, publisher });
++      },
++      { connection },
++    );
++
++    try {
++      const job = await queue.add("story-job-fail", { jobId: failJobId, projectId });
++      await expect(job.waitUntilFinished(queueEvents, 10_000)).rejects.toThrow();
++      await gotMessage;
++
++      const events = await prisma.jobEvent.findMany({
++        where: { jobId: failJobId },
++        orderBy: { at: "asc" },
++      });
++      expect(events.map((e) => e.message)).toEqual(["RUNNING", "FAILED"]);
+ 
+-    await subscriber.unsubscribe();
+-    await subscriber.quit();
++      expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "FAILED" }]);
++    } finally {
++      await subscriber.unsubscribe();
++      await subscriber.quit();
++      await failWorker.close();
++      await prisma.jobEvent.deleteMany({ where: { jobId: failJobId } });
++      await prisma.job.deleteMany({ where: { id: failJobId } });
++    }
+   }, 15_000);
+ });
+diff --git a/apps/worker/src/processors/mockStoryPlan.ts b/apps/worker/src/processors/mockStoryPlan.ts
+index f5c298d..2650ef5 100644
+--- a/apps/worker/src/processors/mockStoryPlan.ts
++++ b/apps/worker/src/processors/mockStoryPlan.ts
+@@ -51,53 +51,79 @@ function placeholderContext(): ProviderContext {
+     },
+   };
+ }
+ 
+ export interface MockStoryPlanDeps {
+   prisma: PrismaClient;
+   llm: LLMProvider;
+   publisher: RedisPublisher;
+ }
+ 
++/**
++ * Appends a JobEvent, but never lets a write failure (DB down, constraint
++ * error) escape and mask whatever error the caller is already handling —
++ * logs and swallows instead (console.error is fine for M1; see Task 4
++ * fix-worker review round 2).
++ */
++async function safeAppendJobEvent(
++  prisma: PrismaClient,
++  params: { jobId: string; level: string; message: string; data?: unknown },
++): Promise<void> {
++  try {
++    await appendJobEvent(prisma, params);
++  } catch (writeErr) {
++    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
++  }
++}
++
+ /**
+  * Processes one `story` queue job: RUNNING JobEvent -> LLMProvider.json ->
+- * SUCCEEDED JobEvent + pub/sub progress, or FAILED JobEvent on a thrown
+- * ProviderError (rethrown so BullMQ records the job as failed).
++ * SUCCEEDED JobEvent + pub/sub progress, or FAILED JobEvent + pub/sub
++ * progress on ANY thrown error (ProviderError's own `code`, else
++ * "UNKNOWN"), always rethrown so BullMQ records the job as failed with the
++ * original error — a FAILED-path write/publish failure is logged and
++ * swallowed rather than replacing that original error.
+  */
+ export async function processMockStoryPlan(
+   payload: MockStoryPlanPayload,
+   deps: MockStoryPlanDeps,
+ ): Promise<{ title: string }> {
+   const { jobId, projectId } = payload;
+   const { prisma, llm, publisher } = deps;
+ 
+-  await appendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
++  await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
+ 
+   try {
+     const result = await llm.json<{ title: string }>(
+       {
+         system: "Return a placeholder story title.",
+         input: [],
+         schemaName: "MockStoryPlan",
+         schema: { type: "object", properties: { title: { type: "string" } } },
+         zod: placeholderResultSchema,
+       },
+       placeholderContext(),
+     );
+ 
+-    await appendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED" });
++    await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED" });
+     await publisher.publishJobProgress({ projectId, type: "STORY_PLAN", status: "SUCCEEDED" });
+ 
+     return result;
+   } catch (err) {
+-    if (err instanceof ProviderError) {
+-      await appendJobEvent(prisma, {
+-        jobId,
+-        level: "error",
+-        message: "FAILED",
+-        data: { errorCode: err.code },
+-      });
++    const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
++
++    await safeAppendJobEvent(prisma, {
++      jobId,
++      level: "error",
++      message: "FAILED",
++      data: { errorCode },
++    });
++
++    try {
+       await publisher.publishJobProgress({ projectId, type: "STORY_PLAN", status: "FAILED" });
++    } catch (publishErr) {
++      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
+     }
++
+     throw err;
+   }
+ }

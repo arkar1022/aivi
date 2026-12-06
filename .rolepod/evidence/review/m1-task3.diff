@@ -1,0 +1,940 @@
+diff --git a/packages/core/package.json b/packages/core/package.json
+index 99318cd..12e68cf 100644
+--- a/packages/core/package.json
++++ b/packages/core/package.json
+@@ -3,18 +3,19 @@
+   "version": "0.0.0",
+   "private": true,
+   "main": "./src/types/index.ts",
+   "types": "./src/types/index.ts",
+   "scripts": {
+     "build": "tsc -p tsconfig.json",
+     "test": "vitest run",
+     "lint": "tsc -p tsconfig.json --noEmit"
+   },
+   "dependencies": {
++    "ioredis": "^5.4.1",
+     "zod": "^3.23.8"
+   },
+   "devDependencies": {
+     "@types/node": "^20.14.9",
+     "typescript": "^5.6.3",
+     "vitest": "^2.1.4"
+   }
+ }
+diff --git a/packages/core/src/pipeline/credentialScheduler.test.ts b/packages/core/src/pipeline/credentialScheduler.test.ts
+new file mode 100644
+index 0000000..2aaa4c1
+--- /dev/null
++++ b/packages/core/src/pipeline/credentialScheduler.test.ts
+@@ -0,0 +1,175 @@
++import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
++import { Redis } from "ioredis";
++import { CredentialScheduler, type CandidateCredential } from "./credentialScheduler";
++
++const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
++
++function cred(overrides: Partial<CandidateCredential> & { id: string }): CandidateCredential {
++  return {
++    provider: "gemini",
++    enabled: true,
++    status: "HEALTHY",
++    cooldownUntil: null,
++    quotaResetAt: null,
++    maxConcurrency: 1,
++    dailyLimit: null,
++    usedToday: 0,
++    priority: 100,
++    ...overrides,
++  };
++}
++
++describe("CredentialScheduler", () => {
++  const redis = new Redis(REDIS_URL);
++  let scheduler: CredentialScheduler;
++
++  beforeAll(async () => {
++    await redis.flushdb();
++  });
++
++  afterEach(async () => {
++    await redis.flushdb();
++  });
++
++  afterAll(async () => {
++    await scheduler?.close();
++    await redis.quit();
++  });
++
++  it("orders candidates by priority asc, inFlight asc, usedToday asc", async () => {
++    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    const low = cred({ id: "low-priority", priority: 200 });
++    const highButBusier = cred({ id: "high-busier", priority: 10, usedToday: 50 });
++    const highLessUsed = cred({ id: "high-less-used", priority: 10, usedToday: 5 });
++
++    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [low, highButBusier, highLessUsed]);
++    expect(lease?.credentialId).toBe("high-less-used");
++  });
++
++  it("filters out candidates at maxConcurrency, over dailyLimit, disabled, or in active COOLDOWN", async () => {
++    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    const disabled = cred({ id: "disabled", enabled: false, priority: 1 });
++    const overDailyLimit = cred({ id: "over-daily", dailyLimit: 10, usedToday: 10, priority: 2 });
++    const stillCoolingDown = cred({
++      id: "cooling-down",
++      status: "COOLDOWN",
++      cooldownUntil: new Date(Date.now() + 60_000),
++      priority: 3,
++    });
++    const healthy = cred({ id: "healthy", priority: 4 });
++
++    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [
++      disabled,
++      overDailyLimit,
++      stillCoolingDown,
++      healthy,
++    ]);
++    expect(lease?.credentialId).toBe("healthy");
++  });
++
++  it("admits a COOLDOWN credential whose cooldownUntil has already passed", async () => {
++    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    const expiredCooldown = cred({
++      id: "expired-cooldown",
++      status: "COOLDOWN",
++      cooldownUntil: new Date(Date.now() - 1000),
++    });
++
++    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [expiredCooldown]);
++    expect(lease?.credentialId).toBe("expired-cooldown");
++  });
++
++  it("returns null when every candidate is at capacity", async () => {
++    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    const solo = cred({ id: "solo", maxConcurrency: 1 });
++    const first = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    expect(first).not.toBeNull();
++
++    const second = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    expect(second).toBeNull();
++  });
++
++  it("releases a lease so the credential is acquirable again", async () => {
++    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    const solo = cred({ id: "solo-release", maxConcurrency: 1 });
++    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    expect(lease).not.toBeNull();
++
++    await scheduler.release(lease!, "SUCCESS");
++    const second = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    expect(second).not.toBeNull();
++  });
++
++  it("frees a lease once its TTL elapses, simulating a worker crash", async () => {
++    scheduler = new CredentialScheduler(new Redis(REDIS_URL), { leaseTtlMs: 50 });
++    const solo = cred({ id: "ttl-cred", maxConcurrency: 1 });
++    const first = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    expect(first).not.toBeNull();
++
++    // No release() call: the worker "crashed" holding the lease.
++    const whileLeased = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    expect(whileLeased).toBeNull();
++
++    await new Promise((resolve) => setTimeout(resolve, 80));
++    const afterTtl = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    expect(afterTtl).not.toBeNull();
++  });
++
++  it("moves a credential to COOLDOWN after 3 consecutive failures, with exponential backoff", async () => {
++    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    const solo = cred({ id: "flaky-cred", maxConcurrency: 1 });
++
++    let lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    let result = await scheduler.release(lease!, "FAILURE");
++    expect(result.status).toBe("HEALTHY");
++    expect(result.consecutiveFailures).toBe(1);
++
++    lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    result = await scheduler.release(lease!, "FAILURE");
++    expect(result.status).toBe("HEALTHY");
++    expect(result.consecutiveFailures).toBe(2);
++
++    lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    result = await scheduler.release(lease!, "FAILURE");
++    expect(result.status).toBe("COOLDOWN");
++    expect(result.consecutiveFailures).toBe(3);
++    expect(result.cooldownUntil).not.toBeNull();
++    const backoffSec = (result.cooldownUntil!.getTime() - Date.now()) / 1000;
++    expect(backoffSec).toBeGreaterThan(55);
++    expect(backoffSec).toBeLessThanOrEqual(60);
++  });
++
++  it("escalates backoff level on repeated circuit-breaker trips (1m then 5m)", async () => {
++    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    const solo = cred({ id: "repeat-trip-cred", maxConcurrency: 1 });
++
++    let lease: Awaited<ReturnType<CredentialScheduler["acquire"]>> = null;
++    let result: Awaited<ReturnType<CredentialScheduler["release"]>> | null = null;
++    for (let i = 0; i < 3; i += 1) {
++      lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++      result = await scheduler.release(lease!, "FAILURE");
++    }
++    expect(result!.status).toBe("COOLDOWN");
++    const firstBackoffSec = (result!.cooldownUntil!.getTime() - Date.now()) / 1000;
++    expect(firstBackoffSec).toBeGreaterThan(55);
++
++    // Cooldown lifted (simulate time passing) by forcing the credential HEALTHY again via a fresh candidate,
++    // then trip the breaker a second time: backoff should escalate to the next level (~5m).
++    for (let i = 0; i < 3; i += 1) {
++      lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++      result = await scheduler.release(lease!, "FAILURE");
++    }
++    expect(result!.status).toBe("COOLDOWN");
++    const secondBackoffSec = (result!.cooldownUntil!.getTime() - Date.now()) / 1000;
++    expect(secondBackoffSec).toBeGreaterThan(290);
++    expect(secondBackoffSec).toBeLessThanOrEqual(300);
++  });
++
++  it("moves AUTH_INVALID straight to INVALID, bypassing the failure counter", async () => {
++    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    const solo = cred({ id: "auth-invalid-cred", maxConcurrency: 1 });
++    const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
++    const result = await scheduler.release(lease!, "AUTH_INVALID");
++    expect(result.status).toBe("INVALID");
++  });
++});
+diff --git a/packages/core/src/pipeline/credentialScheduler.ts b/packages/core/src/pipeline/credentialScheduler.ts
+new file mode 100644
+index 0000000..03def12
+--- /dev/null
++++ b/packages/core/src/pipeline/credentialScheduler.ts
+@@ -0,0 +1,183 @@
++import { Redis } from "ioredis";
++import type { CredStatus } from "../schemas";
++
++/**
++ * The DB-mirrored view of a credential the scheduler chooses between.
++ * packages/core has no Prisma access; the caller (apps/worker) queries
++ * `ProviderCredential` rows and passes the relevant fields in. The
++ * scheduler itself only owns the live, atomic Redis state (lease counts,
++ * consecutive-failure counter, backoff level) per ARCHITECTURE.md §8.1.
++ */
++export interface CandidateCredential {
++  id: string;
++  provider: string;
++  enabled: boolean;
++  status: CredStatus;
++  cooldownUntil: Date | null;
++  quotaResetAt: Date | null;
++  maxConcurrency: number;
++  dailyLimit: number | null;
++  usedToday: number;
++  priority: number;
++}
++
++export interface AcquireLease {
++  credentialId: string;
++  leaseId: string;
++  /** ms since epoch the lease expires if never released (worker-crash safety). */
++  expiresAt: number;
++}
++
++export type AcquireOutcome = "SUCCESS" | "AUTH_INVALID" | "FAILURE" | "CANCELLED";
++
++export interface ReleaseResult {
++  credentialId: string;
++  /** status the caller should persist back onto the ProviderCredential row. */
++  status: CredStatus;
++  cooldownUntil: Date | null;
++  consecutiveFailures: number;
++}
++
++const BACKOFF_SEC_BY_LEVEL = [60, 300, 900, 3600]; // 1m, 5m, 15m, 1h (last repeats)
++const CONSECUTIVE_FAILURE_THRESHOLD = 3;
++
++function backoffSecForLevel(level: number): number {
++  const idx = Math.min(level, BACKOFF_SEC_BY_LEVEL.length - 1);
++  return BACKOFF_SEC_BY_LEVEL[idx]!;
++}
++
++// KEYS[1] = leases zset for this credential, ARGV[1] = now ms, ARGV[2] = lease TTL ms,
++// ARGV[3] = maxConcurrency, ARGV[4] = leaseId.
++// Atomically drops expired leases, and if under maxConcurrency adds the new lease.
++// Returns 1 on success, 0 if at capacity.
++const ACQUIRE_LUA = `
++local leasesKey = KEYS[1]
++local now = tonumber(ARGV[1])
++local ttlMs = tonumber(ARGV[2])
++local maxConcurrency = tonumber(ARGV[3])
++local leaseId = ARGV[4]
++
++redis.call("ZREMRANGEBYSCORE", leasesKey, "-inf", now)
++local current = redis.call("ZCARD", leasesKey)
++if current >= maxConcurrency then
++  return 0
++end
++redis.call("ZADD", leasesKey, now + ttlMs, leaseId)
++return 1
++`;
++
++export class CredentialScheduler {
++  constructor(
++    private redis: Redis,
++    private opts: { leaseTtlMs?: number } = {},
++  ) {}
++
++  static fromUrl(redisUrl: string, opts: { leaseTtlMs?: number } = {}): CredentialScheduler {
++    return new CredentialScheduler(new Redis(redisUrl), opts);
++  }
++
++  private leasesKey(credentialId: string): string {
++    return `storyreel:cred:${credentialId}:leases`;
++  }
++
++  private failuresKey(credentialId: string): string {
++    return `storyreel:cred:${credentialId}:failures`;
++  }
++
++  private backoffLevelKey(credentialId: string): string {
++    return `storyreel:cred:${credentialId}:backoffLevel`;
++  }
++
++  /** Current count of live (non-expired) leases for a credential, for ordering/tests. */
++  async liveInFlight(credentialId: string, now = Date.now()): Promise<number> {
++    const key = this.leasesKey(credentialId);
++    await this.redis.zremrangebyscore(key, "-inf", now);
++    return this.redis.zcard(key);
++  }
++
++  /**
++   * acquire(provider, jobType): filters candidates per ARCHITECTURE.md §8.1,
++   * orders by priority asc / inFlight asc / usedToday asc, then atomically
++   * leases the first that still has capacity (Lua script, race-safe).
++   */
++  async acquire(
++    _provider: string,
++    _jobType: string,
++    candidates: CandidateCredential[],
++    now: Date = new Date(),
++  ): Promise<AcquireLease | null> {
++    const nowMs = now.getTime();
++    const leaseTtlMs = this.opts.leaseTtlMs ?? 5 * 60_000;
++
++    const eligible = candidates.filter((c) => {
++      if (!c.enabled) return false;
++      const statusOk = c.status === "HEALTHY" || (c.status === "COOLDOWN" && !!c.cooldownUntil && c.cooldownUntil.getTime() < nowMs);
++      if (!statusOk) return false;
++      if (c.dailyLimit != null && c.usedToday >= c.dailyLimit) return false;
++      return true;
++    });
++
++    const withLiveInFlight = await Promise.all(
++      eligible.map(async (c) => ({ cred: c, inFlight: await this.liveInFlight(c.id, nowMs) })),
++    );
++
++    const ordered = withLiveInFlight
++      .filter(({ cred, inFlight }) => inFlight < cred.maxConcurrency)
++      .sort((a, b) => a.cred.priority - b.cred.priority || a.inFlight - b.inFlight || a.cred.usedToday - b.cred.usedToday);
++
++    for (const { cred } of ordered) {
++      const leaseId = `${cred.id}:${nowMs}:${Math.random().toString(36).slice(2)}`;
++      const result = await this.redis.eval(
++        ACQUIRE_LUA,
++        1,
++        this.leasesKey(cred.id),
++        nowMs,
++        leaseTtlMs,
++        cred.maxConcurrency,
++        leaseId,
++      );
++      if (result === 1) {
++        return { credentialId: cred.id, leaseId, expiresAt: nowMs + leaseTtlMs };
++      }
++      // Lost the race (another worker leased it between our read and our Lua call); try the next candidate.
++    }
++    return null;
++  }
++
++  /**
++   * release(cred, outcome): decrements inFlight (drops the lease), and
++   * applies the circuit breaker: 3 consecutive failures → COOLDOWN with
++   * exponential backoff (1m/5m/15m/1h); AUTH_INVALID → INVALID immediately.
++   */
++  async release(lease: AcquireLease, outcome: AcquireOutcome): Promise<ReleaseResult> {
++    await this.redis.zrem(this.leasesKey(lease.credentialId), lease.leaseId);
++
++    if (outcome === "AUTH_INVALID") {
++      await this.redis.set(this.failuresKey(lease.credentialId), 0);
++      return { credentialId: lease.credentialId, status: "INVALID", cooldownUntil: null, consecutiveFailures: 0 };
++    }
++
++    if (outcome === "SUCCESS" || outcome === "CANCELLED") {
++      await this.redis.set(this.failuresKey(lease.credentialId), 0);
++      await this.redis.set(this.backoffLevelKey(lease.credentialId), 0);
++      return { credentialId: lease.credentialId, status: "HEALTHY", cooldownUntil: null, consecutiveFailures: 0 };
++    }
++
++    // outcome === "FAILURE"
++    const consecutiveFailures = await this.redis.incr(this.failuresKey(lease.credentialId));
++    if (consecutiveFailures >= CONSECUTIVE_FAILURE_THRESHOLD) {
++      // Reset the streak so the next trip (after this cooldown lifts) counts its own
++      // 3 consecutive failures before escalating the backoff level again.
++      await this.redis.set(this.failuresKey(lease.credentialId), 0);
++      const level = await this.redis.incr(this.backoffLevelKey(lease.credentialId));
++      const backoffSec = backoffSecForLevel(level - 1);
++      const cooldownUntil = new Date(Date.now() + backoffSec * 1000);
++      return { credentialId: lease.credentialId, status: "COOLDOWN", cooldownUntil, consecutiveFailures };
++    }
++    return { credentialId: lease.credentialId, status: "HEALTHY", cooldownUntil: null, consecutiveFailures };
++  }
++
++  async close(): Promise<void> {
++    await this.redis.quit();
++  }
++}
+diff --git a/packages/core/src/pipeline/runWithProviders.test.ts b/packages/core/src/pipeline/runWithProviders.test.ts
+new file mode 100644
+index 0000000..ff273be
+--- /dev/null
++++ b/packages/core/src/pipeline/runWithProviders.test.ts
+@@ -0,0 +1,119 @@
++import { describe, expect, it, vi } from "vitest";
++import { ProviderError } from "../providers/ProviderError";
++import { runWithProviders } from "./runWithProviders";
++
++const noopSleep = async () => {};
++
++describe("runWithProviders", () => {
++  it("falls back across 2 providers when the first returns PROVIDER_UNAVAILABLE", async () => {
++    const calls: string[] = [];
++    const providers = ["provider-a", "provider-b"];
++
++    const result = await runWithProviders({
++      jobKind: "image",
++      providers,
++      maxAttemptsPerProvider: 1,
++      sleep: noopSleep,
++      call: async (provider) => {
++        calls.push(provider);
++        if (provider === "provider-a") {
++          throw new ProviderError("PROVIDER_UNAVAILABLE", "provider-a is down");
++        }
++        return `ok-from-${provider}`;
++      },
++    });
++
++    expect(result).toBe("ok-from-provider-b");
++    expect(calls).toEqual(["provider-a", "provider-b"]);
++  });
++
++  it("retries RATE_LIMITED on the same provider with backoff before falling back", async () => {
++    const attemptsByProvider: Record<string, number> = {};
++    const sleep = vi.fn(noopSleep);
++
++    const result = await runWithProviders({
++      jobKind: "image",
++      providers: ["only-provider"],
++      maxAttemptsPerProvider: 3,
++      sleep,
++      jitter: () => 0,
++      call: async (provider, attempt) => {
++        attemptsByProvider[provider] = (attemptsByProvider[provider] ?? 0) + 1;
++        if (attempt < 2) throw new ProviderError("RATE_LIMITED", "slow down");
++        return "ok";
++      },
++    });
++
++    expect(result).toBe("ok");
++    expect(attemptsByProvider["only-provider"]).toBe(3);
++    expect(sleep).toHaveBeenCalledTimes(2);
++  });
++
++  it("moves to the next credential immediately on AUTH_INVALID, with no retry on the same one", async () => {
++    const calls: string[] = [];
++
++    const result = await runWithProviders({
++      jobKind: "llm",
++      providers: ["bad-cred", "good-cred"],
++      sleep: noopSleep,
++      call: async (provider) => {
++        calls.push(provider);
++        if (provider === "bad-cred") throw new ProviderError("AUTH_INVALID", "invalid key");
++        return "ok";
++      },
++    });
++
++    expect(result).toBe("ok");
++    expect(calls).toEqual(["bad-cred", "good-cred"]);
++  });
++
++  it("repairs OUTPUT_INVALID once on the same provider, then fails the job without falling back", async () => {
++    const calls: string[] = [];
++
++    await expect(
++      runWithProviders({
++        jobKind: "llm",
++        providers: ["only-provider", "never-reached"],
++        sleep: noopSleep,
++        call: async (provider) => {
++          calls.push(provider);
++          throw new ProviderError("OUTPUT_INVALID", "schema mismatch");
++        },
++      }),
++    ).rejects.toMatchObject({ code: "OUTPUT_INVALID" });
++
++    expect(calls).toEqual(["only-provider", "only-provider"]);
++  });
++
++  it("stops immediately on a terminal code (SAFETY_BLOCKED), with no retry and no fallback", async () => {
++    const calls: string[] = [];
++
++    await expect(
++      runWithProviders({
++        jobKind: "image",
++        providers: ["provider-a", "provider-b"],
++        sleep: noopSleep,
++        call: async (provider) => {
++          calls.push(provider);
++          throw new ProviderError("SAFETY_BLOCKED", "blocked by moderation");
++        },
++      }),
++    ).rejects.toMatchObject({ code: "SAFETY_BLOCKED" });
++
++    expect(calls).toEqual(["provider-a"]);
++  });
++
++  it("throws the underlying error once every provider is exhausted", async () => {
++    await expect(
++      runWithProviders({
++        jobKind: "video",
++        providers: ["provider-a", "provider-b"],
++        maxAttemptsPerProvider: 1,
++        sleep: noopSleep,
++        call: async () => {
++          throw new ProviderError("PROVIDER_UNAVAILABLE", "down everywhere");
++        },
++      }),
++    ).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
++  });
++});
+diff --git a/packages/core/src/pipeline/runWithProviders.ts b/packages/core/src/pipeline/runWithProviders.ts
+new file mode 100644
+index 0000000..b09274e
+--- /dev/null
++++ b/packages/core/src/pipeline/runWithProviders.ts
+@@ -0,0 +1,111 @@
++import { ProviderError } from "../providers/ProviderError";
++
++export type RunWithProvidersJobKind = "llm" | "image" | "video" | "tts" | "render";
++
++/** Default maxAttempts per jobKind, ARCHITECTURE.md §8.2. */
++const DEFAULT_MAX_ATTEMPTS: Record<RunWithProvidersJobKind, number> = {
++  llm: 3,
++  image: 4,
++  video: 4,
++  tts: 4,
++  render: 2,
++};
++
++/** Backoff base seconds per jobKind: base 5s, video 20s (§8.2). */
++const DEFAULT_BASE_BACKOFF_SEC: Record<RunWithProvidersJobKind, number> = {
++  llm: 5,
++  image: 5,
++  video: 20,
++  tts: 5,
++  render: 5,
++};
++
++/** Codes retried on the same provider with backoff, falling back to the next provider after maxAttempts. */
++const BACKOFF_RETRY_CODES = new Set<ProviderError["code"]>(["RATE_LIMITED", "PROVIDER_UNAVAILABLE"]);
++
++/** Codes that move to the next provider/credential immediately, no retry on the same one. */
++const IMMEDIATE_FALLBACK_CODES = new Set<ProviderError["code"]>(["QUOTA_EXHAUSTED", "AUTH_INVALID", "CONTRACT_CHANGED"]);
++
++/** Codes that stop the job outright: no retry, no fallback (§8.2 Retry? = No, and no "other cred" note). */
++const TERMINAL_CODES = new Set<ProviderError["code"]>(["SAFETY_BLOCKED", "BAD_INPUT", "CANCELLED", "BUDGET_EXCEEDED"]);
++
++export interface RunWithProvidersOpts<P, R> {
++  jobKind: RunWithProvidersJobKind;
++  /** Providers in priority order; runWithProviders advances through them on fallback-eligible errors. */
++  providers: P[];
++  call: (provider: P, attempt: number) => Promise<R>;
++  /** Override for tests; defaults to the §8.2 table. */
++  maxAttemptsPerProvider?: number;
++  /** Override for tests; defaults to the §8.2 table (seconds). */
++  baseBackoffSec?: number;
++  /** Override for tests so backoff does not really sleep. */
++  sleep?: (ms: number) => Promise<void>;
++  /** Override for tests so jitter is deterministic. */
++  jitter?: () => number;
++}
++
++function backoffMs(baseSec: number, attempt: number, jitter: () => number): number {
++  return baseSec * 1000 * 2 ** attempt + jitter() * 1000;
++}
++
++/**
++ * runWithProviders: given a provider list ordered by priority, retries per
++ * ARCHITECTURE.md §8.2's maxAttempts/backoff table (base × 2^attempt + jitter;
++ * base 5s, video 20s), advancing to the next provider on fallback-eligible
++ * error codes (QUOTA_EXHAUSTED, AUTH_INVALID, CONTRACT_CHANGED immediately;
++ * RATE_LIMITED, PROVIDER_UNAVAILABLE after exhausting that provider's
++ * attempts). OUTPUT_INVALID is repaired once (retried on the same provider),
++ * then fails the job. Terminal codes (SAFETY_BLOCKED, BAD_INPUT, CANCELLED,
++ * BUDGET_EXCEEDED) stop immediately with no fallback.
++ */
++export async function runWithProviders<P, R>(opts: RunWithProvidersOpts<P, R>): Promise<R> {
++  const maxAttempts = opts.maxAttemptsPerProvider ?? DEFAULT_MAX_ATTEMPTS[opts.jobKind];
++  const baseBackoffSec = opts.baseBackoffSec ?? DEFAULT_BASE_BACKOFF_SEC[opts.jobKind];
++  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
++  const jitter = opts.jitter ?? (() => Math.random());
++
++  if (opts.providers.length === 0) {
++    throw new ProviderError("PROVIDER_UNAVAILABLE", "runWithProviders called with an empty provider list");
++  }
++
++  let lastError: unknown;
++  let outputInvalidRepaired = false;
++
++  for (let providerIndex = 0; providerIndex < opts.providers.length; providerIndex += 1) {
++    const provider = opts.providers[providerIndex]!;
++
++    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
++      try {
++        return await opts.call(provider, attempt);
++      } catch (err) {
++        lastError = err;
++        if (!(err instanceof ProviderError)) throw err;
++
++        if (TERMINAL_CODES.has(err.code)) throw err;
++
++        if (err.code === "OUTPUT_INVALID") {
++          if (!outputInvalidRepaired) {
++            outputInvalidRepaired = true;
++            continue; // one repair retry on the same provider, no backoff
++          }
++          throw err; // repaired once, still invalid: fail the job
++        }
++
++        if (IMMEDIATE_FALLBACK_CODES.has(err.code)) {
++          break; // move to the next provider now
++        }
++
++        if (BACKOFF_RETRY_CODES.has(err.code)) {
++          if (attempt + 1 >= maxAttempts) break; // exhausted this provider: fall back
++          await sleep(backoffMs(baseBackoffSec, attempt, jitter));
++          continue;
++        }
++
++        // Unknown-but-ProviderError code: treat as fallback-eligible rather than silently retry forever.
++        break;
++      }
++    }
++  }
++
++  throw lastError;
++}
+diff --git a/packages/core/src/providers/ProviderError.ts b/packages/core/src/providers/ProviderError.ts
+new file mode 100644
+index 0000000..80b2c1d
+--- /dev/null
++++ b/packages/core/src/providers/ProviderError.ts
+@@ -0,0 +1,20 @@
++// Transcribed verbatim from SKILL.md's "Provider interfaces" code block.
++export class ProviderError extends Error {
++  constructor(
++    public code:
++      | "RATE_LIMITED"
++      | "QUOTA_EXHAUSTED"
++      | "PROVIDER_UNAVAILABLE"
++      | "AUTH_INVALID"
++      | "SAFETY_BLOCKED"
++      | "BAD_INPUT"
++      | "CONTRACT_CHANGED"
++      | "OUTPUT_INVALID"
++      | "BUDGET_EXCEEDED"
++      | "CANCELLED",
++    message: string,
++    public retryAfterSec?: number,
++  ) {
++    super(message);
++  }
++}
+diff --git a/packages/core/src/providers/mock/mockImageProvider.ts b/packages/core/src/providers/mock/mockImageProvider.ts
+new file mode 100644
+index 0000000..2f8302e
+--- /dev/null
++++ b/packages/core/src/providers/mock/mockImageProvider.ts
+@@ -0,0 +1,39 @@
++import type { ImageProvider, ProviderContext } from "../types";
++import { ProviderError } from "../ProviderError";
++
++const FIXTURE_IMAGE = Buffer.from("storyreel-mock-image-fixture");
++
++/**
++ * Fixture ImageProvider for MOCK_PROVIDERS=true (SKILL.md Build order step 2):
++ * returns a fixture buffer after a configurable delay. Tests can queue a
++ * one-shot ProviderError via `queueError` for fault-injection.
++ */
++export class MockImageProvider implements ImageProvider {
++  id = "mock-image";
++  private delayMs: number;
++  private errorQueue: ProviderError[] = [];
++
++  constructor(opts: { delayMs?: number } = {}) {
++    this.delayMs = opts.delayMs ?? 0;
++  }
++
++  /** Test hook: next `generate()` call throws this error instead of succeeding. */
++  queueError(code: ProviderError["code"], message = `mock ${code}`, retryAfterSec?: number): void {
++    this.errorQueue.push(new ProviderError(code, message, retryAfterSec));
++  }
++
++  async generate(
++    req: Parameters<ImageProvider["generate"]>[0],
++    _ctx: ProviderContext,
++  ): ReturnType<ImageProvider["generate"]> {
++    if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
++    const nextError = this.errorQueue.shift();
++    if (nextError) throw nextError;
++    return {
++      image: FIXTURE_IMAGE,
++      mime: "image/png",
++      meta: { mock: true, prompt: req.prompt, aspectRatio: req.aspectRatio },
++      costUsd: 0,
++    };
++  }
++}
+diff --git a/packages/core/src/providers/mock/mockLLMProvider.ts b/packages/core/src/providers/mock/mockLLMProvider.ts
+new file mode 100644
+index 0000000..2fb2a33
+--- /dev/null
++++ b/packages/core/src/providers/mock/mockLLMProvider.ts
+@@ -0,0 +1,52 @@
++import type { ZodType } from "zod";
++import type { LLMProvider, ProviderContext } from "../types";
++import { ProviderError } from "../ProviderError";
++
++/**
++ * Fixture LLMProvider for MOCK_PROVIDERS=true (SKILL.md Build order step 2):
++ * returns a fixture JSON value (validated by the caller's zod schema, per
++ * SKILL.md non-negotiable #8) after a configurable delay. Tests can queue a
++ * one-shot ProviderError via `queueError` for fault-injection, or supply a
++ * `nextResult` factory so a given test can control the fixture shape.
++ */
++export class MockLLMProvider implements LLMProvider {
++  id = "mock-llm";
++  private delayMs: number;
++  private errorQueue: ProviderError[] = [];
++  private resultQueue: unknown[] = [];
++
++  constructor(opts: { delayMs?: number } = {}) {
++    this.delayMs = opts.delayMs ?? 0;
++  }
++
++  /** Test hook: next `json()` call throws this error instead of succeeding. */
++  queueError(code: ProviderError["code"], message = `mock ${code}`, retryAfterSec?: number): void {
++    this.errorQueue.push(new ProviderError(code, message, retryAfterSec));
++  }
++
++  /** Test hook: next `json()` call resolves with this value instead of the schema default. */
++  queueResult(value: unknown): void {
++    this.resultQueue.push(value);
++  }
++
++  async json<T>(
++    req: { system: string; input: unknown[]; schemaName: string; schema: object; zod: ZodType<T> },
++    _ctx: ProviderContext,
++  ): Promise<T> {
++    if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
++    const nextError = this.errorQueue.shift();
++    if (nextError) throw nextError;
++    const queued = this.resultQueue.shift();
++    if (queued !== undefined) {
++      const parsed = req.zod.safeParse(queued);
++      if (!parsed.success) throw new ProviderError("OUTPUT_INVALID", parsed.error.message);
++      return parsed.data;
++    }
++    const fallback = req.zod.safeParse({});
++    if (fallback.success) return fallback.data;
++    throw new ProviderError(
++      "OUTPUT_INVALID",
++      `mock-llm has no fixture for schema "${req.schemaName}"; call queueResult() first`,
++    );
++  }
++}
+diff --git a/packages/core/src/providers/mock/mockTTSProvider.ts b/packages/core/src/providers/mock/mockTTSProvider.ts
+new file mode 100644
+index 0000000..a422f82
+--- /dev/null
++++ b/packages/core/src/providers/mock/mockTTSProvider.ts
+@@ -0,0 +1,41 @@
++import type { ProviderContext, TTSProvider } from "../types";
++import { ProviderError } from "../ProviderError";
++
++const FIXTURE_AUDIO = Buffer.from("storyreel-mock-audio-fixture");
++
++/**
++ * Fixture TTSProvider for MOCK_PROVIDERS=true (SKILL.md Build order step 2):
++ * returns a fixture buffer after a configurable delay. Tests can queue a
++ * one-shot ProviderError via `queueError` for fault-injection.
++ */
++export class MockTTSProvider implements TTSProvider {
++  id = "mock-tts";
++  private delayMs: number;
++  private errorQueue: ProviderError[] = [];
++
++  constructor(opts: { delayMs?: number } = {}) {
++    this.delayMs = opts.delayMs ?? 0;
++  }
++
++  /** Test hook: next `synthesize()` call throws this error instead of succeeding. */
++  queueError(code: ProviderError["code"], message = `mock ${code}`, retryAfterSec?: number): void {
++    this.errorQueue.push(new ProviderError(code, message, retryAfterSec));
++  }
++
++  async synthesize(
++    req: Parameters<TTSProvider["synthesize"]>[0],
++    _ctx: ProviderContext,
++  ): ReturnType<TTSProvider["synthesize"]> {
++    if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
++    const nextError = this.errorQueue.shift();
++    if (nextError) throw nextError;
++    const words = req.text.split(/\s+/).filter(Boolean);
++    const durationSec = Math.max(1, words.length * 0.3);
++    const step = durationSec / Math.max(1, words.length);
++    return {
++      audio: FIXTURE_AUDIO,
++      durationSec,
++      words: words.map((text, i) => ({ text, start: i * step, end: (i + 1) * step })),
++    };
++  }
++}
+diff --git a/packages/core/src/providers/mock/mockVideoProvider.ts b/packages/core/src/providers/mock/mockVideoProvider.ts
+new file mode 100644
+index 0000000..91714dd
+--- /dev/null
++++ b/packages/core/src/providers/mock/mockVideoProvider.ts
+@@ -0,0 +1,44 @@
++import type { ProviderContext, VideoProvider } from "../types";
++import { ProviderError } from "../ProviderError";
++
++const FIXTURE_VIDEO = Buffer.from("storyreel-mock-video-fixture");
++
++/**
++ * Fixture VideoProvider for MOCK_PROVIDERS=true (SKILL.md Build order step 2):
++ * returns a fixture buffer after a configurable delay. Tests can queue a
++ * one-shot ProviderError via `queueError` for fault-injection.
++ */
++export class MockVideoProvider implements VideoProvider {
++  id = "mock-video";
++  sizes = {
++    landscape: { w: 832, h: 480 },
++    portrait: { w: 480, h: 832 },
++    square: { w: 640, h: 640 },
++  };
++  private delayMs: number;
++  private errorQueue: ProviderError[] = [];
++
++  constructor(opts: { delayMs?: number } = {}) {
++    this.delayMs = opts.delayMs ?? 0;
++  }
++
++  /** Test hook: next `generate()` call throws this error instead of succeeding. */
++  queueError(code: ProviderError["code"], message = `mock ${code}`, retryAfterSec?: number): void {
++    this.errorQueue.push(new ProviderError(code, message, retryAfterSec));
++  }
++
++  async generate(
++    req: Parameters<VideoProvider["generate"]>[0],
++    _ctx: ProviderContext,
++  ): ReturnType<VideoProvider["generate"]> {
++    if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
++    const nextError = this.errorQueue.shift();
++    if (nextError) throw nextError;
++    return {
++      video: FIXTURE_VIDEO,
++      seed: req.seed ?? 42,
++      meta: { mock: true, prompt: req.prompt, durationSec: req.durationSec },
++      costUsd: 0,
++    };
++  }
++}
+diff --git a/packages/core/src/providers/types.ts b/packages/core/src/providers/types.ts
+new file mode 100644
+index 0000000..d64348f
+--- /dev/null
++++ b/packages/core/src/providers/types.ts
+@@ -0,0 +1,72 @@
++import type { ZodType } from "zod";
++import type { ProviderCredential } from "../schemas";
++
++// DecryptedCredential and Logger are supporting types the SKILL.md block
++// references but does not itself define; shaped from ARCHITECTURE.md §12
++// (secrets decrypted only in workers, never returned to the browser).
++export type DecryptedCredential = Omit<ProviderCredential, "secretEnc"> & {
++  secret: string;
++};
++
++export interface Logger {
++  debug(message: string, data?: Record<string, unknown>): void;
++  info(message: string, data?: Record<string, unknown>): void;
++  warn(message: string, data?: Record<string, unknown>): void;
++  error(message: string, data?: Record<string, unknown>): void;
++}
++
++// Transcribed verbatim from SKILL.md's "Provider interfaces" code block.
++export interface ProviderContext {
++  credential: DecryptedCredential;
++  signal: AbortSignal;
++  log: Logger;
++}
++
++export interface ImageProvider {
++  id: string; // "gemini"
++  generate(
++    req: {
++      prompt: string;
++      refs: { label: string; mime: string; data: Buffer }[];
++      aspectRatio: "16:9" | "9:16" | "1:1";
++      size?: "1K" | "2K";
++      seed?: number;
++    },
++    ctx: ProviderContext,
++  ): Promise<{ image: Buffer; mime: string; meta: Record<string, unknown>; costUsd?: number }>;
++}
++
++export interface VideoProvider {
++  id: string; // "fal" | "replicate" | "hf_space"
++  sizes: Record<"landscape" | "portrait" | "square", { w: number; h: number }>;
++  generate(
++    req: {
++      image: Buffer;
++      prompt: string;
++      negativePrompt: string;
++      durationSec: number;
++      steps?: number;
++      seed?: number;
++    },
++    ctx: ProviderContext,
++  ): Promise<{ video: Buffer; seed?: number; meta: Record<string, unknown>; costUsd?: number }>;
++  checkContract?(ctx: ProviderContext): Promise<void>; // throws CONTRACT_CHANGED
++}
++
++export interface TTSProvider {
++  id: string; // "azure" | "edge"
++  synthesize(
++    req: { text: string; voice: string; ratePercent: number; format: "wav" | "mp3" },
++    ctx: ProviderContext,
++  ): Promise<{ audio: Buffer; durationSec: number; words: { text: string; start: number; end: number }[] }>;
++}
++
++export interface LLMProvider {
++  id: string; // "openai"
++  json<T>(
++    req: { system: string; input: unknown[]; schemaName: string; schema: object; zod: ZodType<T> },
++    ctx: ProviderContext,
++  ): Promise<T>;
++}
++
++export { ProviderError } from "./ProviderError";

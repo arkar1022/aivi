@@ -1,0 +1,1125 @@
+diff --git a/.gitignore b/.gitignore
+index 8a1d83f..1d9924e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1 +1,11 @@
+ docs/rolepod/
++node_modules/
++dist/
++.turbo/
++*.tsbuildinfo
++.env
++.env.*
++!.env.example
++!packages/db/.env
++packages/db/src/generated/
++.DS_Store
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000..6a4938a
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1,18 @@
++{
++  "name": "storyreel",
++  "private": true,
++  "version": "0.0.0",
++  "engines": {
++    "node": ">=20"
++  },
++  "scripts": {
++    "build": "turbo run build",
++    "test": "turbo run test",
++    "lint": "turbo run lint"
++  },
++  "devDependencies": {
++    "turbo": "^2.3.0",
++    "typescript": "^5.6.3"
++  },
++  "packageManager": "pnpm@9.13.2"
++}
+diff --git a/packages/core/package.json b/packages/core/package.json
+new file mode 100644
+index 0000000..99318cd
+--- /dev/null
++++ b/packages/core/package.json
+@@ -0,0 +1,20 @@
++{
++  "name": "@storyreel/core",
++  "version": "0.0.0",
++  "private": true,
++  "main": "./src/types/index.ts",
++  "types": "./src/types/index.ts",
++  "scripts": {
++    "build": "tsc -p tsconfig.json",
++    "test": "vitest run",
++    "lint": "tsc -p tsconfig.json --noEmit"
++  },
++  "dependencies": {
++    "zod": "^3.23.8"
++  },
++  "devDependencies": {
++    "@types/node": "^20.14.9",
++    "typescript": "^5.6.3",
++    "vitest": "^2.1.4"
++  }
++}
+diff --git a/packages/core/src/schemas/asset.test.ts b/packages/core/src/schemas/asset.test.ts
+new file mode 100644
+index 0000000..b451b49
+--- /dev/null
++++ b/packages/core/src/schemas/asset.test.ts
+@@ -0,0 +1,28 @@
++import { describe, expect, it } from "vitest";
++import { assetSchema } from "./asset";
++
++const validAsset = {
++  id: "asset_1",
++  projectId: "proj_1",
++  kind: "SCENE_IMAGE",
++  source: "GENERATED",
++  storageKey: "projects/proj_1/scenes/001/image.png",
++  mime: "image/png",
++  inputHash: "a".repeat(64),
++  params: { model: "gemini-3.1-flash-image", seed: 42 },
++  version: 1,
++  createdAt: new Date(),
++};
++
++describe("assetSchema", () => {
++  it("round-trips a valid asset", () => {
++    const parsed = assetSchema.parse(validAsset);
++    expect(parsed.kind).toBe("SCENE_IMAGE");
++    expect(parsed.params).toEqual({ model: "gemini-3.1-flash-image", seed: 42 });
++  });
++
++  it("rejects an asset missing a required field (inputHash)", () => {
++    const { inputHash: _inputHash, ...missingInputHash } = validAsset;
++    expect(() => assetSchema.parse(missingInputHash)).toThrow();
++  });
++});
+diff --git a/packages/core/src/schemas/asset.ts b/packages/core/src/schemas/asset.ts
+new file mode 100644
+index 0000000..40264f7
+--- /dev/null
++++ b/packages/core/src/schemas/asset.ts
+@@ -0,0 +1,25 @@
++import { z } from "zod";
++import { assetKindSchema, assetSourceSchema } from "./enums";
++import { jsonValueSchema } from "./json";
++
++export const assetSchema = z.object({
++  id: z.string(),
++  projectId: z.string(),
++  sceneId: z.string().nullable().optional(),
++  characterId: z.string().nullable().optional(),
++  kind: assetKindSchema,
++  source: assetSourceSchema,
++  provider: z.string().nullable().optional(),
++  credentialId: z.string().nullable().optional(),
++  storageKey: z.string(),
++  mime: z.string(),
++  width: z.number().int().positive().nullable().optional(),
++  height: z.number().int().positive().nullable().optional(),
++  durationSec: z.number().positive().nullable().optional(),
++  inputHash: z.string(), // sha256 of (provider, model, prompt, refs, params)
++  params: jsonValueSchema,
++  costUsd: z.number().nonnegative().nullable().optional(), // Decimal
++  version: z.number().int(),
++  createdAt: z.date(),
++});
++export type Asset = z.infer<typeof assetSchema>;
+diff --git a/packages/core/src/schemas/character.test.ts b/packages/core/src/schemas/character.test.ts
+new file mode 100644
+index 0000000..c830131
+--- /dev/null
++++ b/packages/core/src/schemas/character.test.ts
+@@ -0,0 +1,26 @@
++import { describe, expect, it } from "vitest";
++import { characterSchema } from "./character";
++
++const validCharacter = {
++  id: "char_1",
++  projectId: "proj_1",
++  slug: "c1",
++  name: "Min",
++  role: "protagonist",
++  description: "A brave village boy.",
++  imagePrompt: "young boy, traditional longyi, friendly smile",
++  visualAnchor: "red headband",
++  order: 0,
++};
++
++describe("characterSchema", () => {
++  it("round-trips a valid character", () => {
++    const parsed = characterSchema.parse(validCharacter);
++    expect(parsed.slug).toBe("c1");
++  });
++
++  it("rejects a character missing a required field (imagePrompt)", () => {
++    const { imagePrompt: _imagePrompt, ...missingImagePrompt } = validCharacter;
++    expect(() => characterSchema.parse(missingImagePrompt)).toThrow();
++  });
++});
+diff --git a/packages/core/src/schemas/character.ts b/packages/core/src/schemas/character.ts
+new file mode 100644
+index 0000000..89a0df5
+--- /dev/null
++++ b/packages/core/src/schemas/character.ts
+@@ -0,0 +1,15 @@
++import { z } from "zod";
++
++export const characterSchema = z.object({
++  id: z.string(),
++  projectId: z.string(),
++  slug: z.string(), // c1..c10, stable id used in scenes
++  name: z.string(),
++  role: z.string(),
++  description: z.string(),
++  imagePrompt: z.string(), // editable
++  visualAnchor: z.string(),
++  lockedAssetId: z.string().nullable().optional(),
++  order: z.number().int(),
++});
++export type Character = z.infer<typeof characterSchema>;
+diff --git a/packages/core/src/schemas/enums.ts b/packages/core/src/schemas/enums.ts
+new file mode 100644
+index 0000000..2737178
+--- /dev/null
++++ b/packages/core/src/schemas/enums.ts
+@@ -0,0 +1,87 @@
++import { z } from "zod";
++
++// Mirrors the enums in packages/db/prisma/schema.prisma, which transcribe
++// ARCHITECTURE.md §5 verbatim.
++
++export const roleSchema = z.enum(["USER", "ADMIN"]);
++export type Role = z.infer<typeof roleSchema>;
++
++export const projectStatusSchema = z.enum([
++  "DRAFT",
++  "STORY_READY",
++  "CHARACTERS_READY",
++  "SCENES_READY",
++  "GENERATING",
++  "EDITING",
++  "EXPORTED",
++  "FAILED",
++]);
++export type ProjectStatus = z.infer<typeof projectStatusSchema>;
++
++export const layoutSchema = z.enum(["LANDSCAPE", "PORTRAIT", "SQUARE"]);
++export type Layout = z.infer<typeof layoutSchema>;
++
++export const refTagSchema = z.enum(["CHARACTER", "STYLE", "SETTING", "OTHER"]);
++export type RefTag = z.infer<typeof refTagSchema>;
++
++export const assetStatusSchema = z.enum([
++  "PENDING",
++  "QUEUED",
++  "RUNNING",
++  "SUCCEEDED",
++  "FAILED",
++  "BLOCKED",
++  "STALE",
++  "MANUAL",
++]);
++export type AssetStatus = z.infer<typeof assetStatusSchema>;
++
++export const assetKindSchema = z.enum([
++  "REFERENCE",
++  "CHARACTER_IMAGE",
++  "SCENE_IMAGE",
++  "SCENE_IMAGE_PROCESSED",
++  "CLIP",
++  "AUDIO",
++  "SUBTITLE",
++  "MUSIC",
++  "UPLOAD",
++  "RENDER",
++  "ZIP",
++]);
++export type AssetKind = z.infer<typeof assetKindSchema>;
++
++export const assetSourceSchema = z.enum(["GENERATED", "MANUAL_UPLOAD", "FALLBACK"]);
++export type AssetSource = z.infer<typeof assetSourceSchema>;
++
++export const jobTypeSchema = z.enum([
++  "STORY_PLAN",
++  "CHARACTER_IMAGE",
++  "SCENE_SCRIPT",
++  "SCENE_IMAGE",
++  "VIDEO_CLIP",
++  "TTS",
++  "FIT_CHECK",
++  "RENDER",
++  "ZIP",
++]);
++export type JobType = z.infer<typeof jobTypeSchema>;
++
++export const jobStatusSchema = z.enum([
++  "QUEUED",
++  "RUNNING",
++  "SUCCEEDED",
++  "FAILED",
++  "CANCELLED",
++  "WAITING_CREDENTIAL",
++]);
++export type JobStatus = z.infer<typeof jobStatusSchema>;
++
++export const credStatusSchema = z.enum([
++  "HEALTHY",
++  "COOLDOWN",
++  "QUOTA_EXHAUSTED",
++  "INVALID",
++  "DISABLED",
++]);
++export type CredStatus = z.infer<typeof credStatusSchema>;
+diff --git a/packages/core/src/schemas/index.ts b/packages/core/src/schemas/index.ts
+new file mode 100644
+index 0000000..8547e47
+--- /dev/null
++++ b/packages/core/src/schemas/index.ts
+@@ -0,0 +1,12 @@
++export * from "./enums";
++export * from "./json";
++export * from "./user";
++export * from "./project";
++export * from "./referenceImage";
++export * from "./character";
++export * from "./scene";
++export * from "./asset";
++export * from "./job";
++export * from "./jobEvent";
++export * from "./providerCredential";
++export * from "./usageLedger";
+diff --git a/packages/core/src/schemas/job.test.ts b/packages/core/src/schemas/job.test.ts
+new file mode 100644
+index 0000000..fa56019
+--- /dev/null
++++ b/packages/core/src/schemas/job.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it } from "vitest";
++import { jobSchema } from "./job";
++
++const validJob = {
++  id: "job_1",
++  projectId: "proj_1",
++  type: "SCENE_IMAGE",
++  status: "QUEUED",
++  maxAttempts: 4,
++  idempotencyKey: "sha256:abc123",
++};
++
++describe("jobSchema", () => {
++  it("round-trips a valid job", () => {
++    const parsed = jobSchema.parse(validJob);
++    expect(parsed.attempt).toBe(0); // default applied
++    expect(parsed.idempotencyKey).toBe("sha256:abc123");
++  });
++
++  it("rejects a job missing a required field (idempotencyKey)", () => {
++    const { idempotencyKey: _idempotencyKey, ...missingIdempotencyKey } = validJob;
++    expect(() => jobSchema.parse(missingIdempotencyKey)).toThrow();
++  });
++});
+diff --git a/packages/core/src/schemas/job.ts b/packages/core/src/schemas/job.ts
+new file mode 100644
+index 0000000..06f0b0b
+--- /dev/null
++++ b/packages/core/src/schemas/job.ts
+@@ -0,0 +1,20 @@
++import { z } from "zod";
++import { jobStatusSchema, jobTypeSchema } from "./enums";
++
++export const jobSchema = z.object({
++  id: z.string(),
++  projectId: z.string(),
++  sceneId: z.string().nullable().optional(),
++  type: jobTypeSchema,
++  status: jobStatusSchema,
++  attempt: z.number().int().default(0),
++  maxAttempts: z.number().int().positive(),
++  provider: z.string().nullable().optional(),
++  credentialId: z.string().nullable().optional(),
++  idempotencyKey: z.string(),
++  errorCode: z.string().nullable().optional(), // normalized (§8.2)
++  errorMessage: z.string().nullable().optional(),
++  startedAt: z.date().nullable().optional(),
++  finishedAt: z.date().nullable().optional(),
++});
++export type Job = z.infer<typeof jobSchema>;
+diff --git a/packages/core/src/schemas/jobEvent.test.ts b/packages/core/src/schemas/jobEvent.test.ts
+new file mode 100644
+index 0000000..6ce6915
+--- /dev/null
++++ b/packages/core/src/schemas/jobEvent.test.ts
+@@ -0,0 +1,22 @@
++import { describe, expect, it } from "vitest";
++import { jobEventSchema } from "./jobEvent";
++
++const validJobEvent = {
++  id: "jobevent_1",
++  jobId: "job_1",
++  at: new Date(),
++  level: "info",
++  message: "RUNNING",
++};
++
++describe("jobEventSchema", () => {
++  it("round-trips a valid job event", () => {
++    const parsed = jobEventSchema.parse(validJobEvent);
++    expect(parsed.message).toBe("RUNNING");
++  });
++
++  it("rejects a job event missing a required field (message)", () => {
++    const { message: _message, ...missingMessage } = validJobEvent;
++    expect(() => jobEventSchema.parse(missingMessage)).toThrow();
++  });
++});
+diff --git a/packages/core/src/schemas/jobEvent.ts b/packages/core/src/schemas/jobEvent.ts
+new file mode 100644
+index 0000000..d2e5da8
+--- /dev/null
++++ b/packages/core/src/schemas/jobEvent.ts
+@@ -0,0 +1,12 @@
++import { z } from "zod";
++import { jsonValueSchema } from "./json";
++
++export const jobEventSchema = z.object({
++  id: z.string(),
++  jobId: z.string(),
++  at: z.date(),
++  level: z.string(),
++  message: z.string(),
++  data: jsonValueSchema.nullable().optional(),
++});
++export type JobEvent = z.infer<typeof jobEventSchema>;
+diff --git a/packages/core/src/schemas/json.ts b/packages/core/src/schemas/json.ts
+new file mode 100644
+index 0000000..9597793
+--- /dev/null
++++ b/packages/core/src/schemas/json.ts
+@@ -0,0 +1,22 @@
++import { z } from "zod";
++
++// Generic recursive JSON value, used for Prisma `Json?`/`Json` fields
++// (Project.story, Project.edl, Asset.params, JobEvent.data, ProviderCredential.meta).
++export type JsonValue =
++  | string
++  | number
++  | boolean
++  | null
++  | JsonValue[]
++  | { [key: string]: JsonValue };
++
++export const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
++  z.union([
++    z.string(),
++    z.number(),
++    z.boolean(),
++    z.null(),
++    z.array(jsonValueSchema),
++    z.record(jsonValueSchema),
++  ]),
++);
+diff --git a/packages/core/src/schemas/project.test.ts b/packages/core/src/schemas/project.test.ts
+new file mode 100644
+index 0000000..cccfc04
+--- /dev/null
++++ b/packages/core/src/schemas/project.test.ts
+@@ -0,0 +1,31 @@
++import { describe, expect, it } from "vitest";
++import { projectSchema } from "./project";
++
++const validProject = {
++  id: "proj_1",
++  userId: "user_1",
++  title: "My Story",
++  status: "DRAFT",
++  layout: "LANDSCAPE",
++  style: "2D cartoon",
++  targetSeconds: 60,
++  genre: "folk tale",
++  audience: "kids",
++  brief: "A tale about a village.",
++  createdAt: new Date(),
++  updatedAt: new Date(),
++};
++
++describe("projectSchema", () => {
++  it("round-trips a valid project", () => {
++    const parsed = projectSchema.parse(validProject);
++    expect(parsed.title).toBe("My Story");
++    expect(parsed.status).toBe("DRAFT");
++    expect(parsed.language).toBe("my-MM"); // default applied
++  });
++
++  it("rejects a project missing a required field (brief)", () => {
++    const { brief: _brief, ...missingBrief } = validProject;
++    expect(() => projectSchema.parse(missingBrief)).toThrow();
++  });
++});
+diff --git a/packages/core/src/schemas/project.ts b/packages/core/src/schemas/project.ts
+new file mode 100644
+index 0000000..affc4d3
+--- /dev/null
++++ b/packages/core/src/schemas/project.ts
+@@ -0,0 +1,29 @@
++import { z } from "zod";
++import { layoutSchema, projectStatusSchema } from "./enums";
++import { jsonValueSchema } from "./json";
++
++export const projectSchema = z.object({
++  id: z.string(),
++  userId: z.string(),
++  title: z.string(),
++  status: projectStatusSchema,
++  layout: layoutSchema,
++  style: z.string(),
++  stylePreset: z.string().nullable().optional(),
++  targetSeconds: z.number().int().positive(),
++  genre: z.string(),
++  audience: z.string(),
++  tone: z.string().nullable().optional(),
++  brief: z.string(),
++  characterNotes: z.string().nullable().optional(),
++  language: z.string().default("my-MM"),
++  voiceId: z.string().default("my-MM-NilarNeural"),
++  speechRate: z.number().int().default(0), // percent
++  budgetCapUsd: z.number().nonnegative().nullable().optional(), // Decimal
++  story: jsonValueSchema.nullable().optional(), // validated STORY_PLAN output
++  edl: jsonValueSchema.nullable().optional(), // current editor state
++  version: z.number().int().default(1), // optimistic locking
++  createdAt: z.date(),
++  updatedAt: z.date(),
++});
++export type Project = z.infer<typeof projectSchema>;
+diff --git a/packages/core/src/schemas/providerCredential.test.ts b/packages/core/src/schemas/providerCredential.test.ts
+new file mode 100644
+index 0000000..5a35f33
+--- /dev/null
++++ b/packages/core/src/schemas/providerCredential.test.ts
+@@ -0,0 +1,23 @@
++import { describe, expect, it } from "vitest";
++import { providerCredentialSchema } from "./providerCredential";
++
++const validCredential = {
++  id: "cred_1",
++  provider: "gemini",
++  label: "Gemini project B",
++  secretEnc: Buffer.from("encrypted-secret"),
++  status: "HEALTHY",
++};
++
++describe("providerCredentialSchema", () => {
++  it("round-trips a valid provider credential", () => {
++    const parsed = providerCredentialSchema.parse(validCredential);
++    expect(parsed.maxConcurrency).toBe(1); // default applied
++    expect(parsed.enabled).toBe(true); // default applied
++  });
++
++  it("rejects a provider credential missing a required field (secretEnc)", () => {
++    const { secretEnc: _secretEnc, ...missingSecretEnc } = validCredential;
++    expect(() => providerCredentialSchema.parse(missingSecretEnc)).toThrow();
++  });
++});
+diff --git a/packages/core/src/schemas/providerCredential.ts b/packages/core/src/schemas/providerCredential.ts
+new file mode 100644
+index 0000000..6227dbf
+--- /dev/null
++++ b/packages/core/src/schemas/providerCredential.ts
+@@ -0,0 +1,23 @@
++import { z } from "zod";
++import { credStatusSchema } from "./enums";
++import { jsonValueSchema } from "./json";
++
++export const providerCredentialSchema = z.object({
++  id: z.string(),
++  provider: z.string(), // openai, gemini, hf_space, fal, replicate, azure_tts, edge_tts
++  label: z.string(), // "HF account 3", "Gemini project B"
++  secretEnc: z.instanceof(Buffer), // AES-256-GCM, key from env MASTER_KEY / KMS
++  enabled: z.boolean().default(true),
++  status: credStatusSchema,
++  cooldownUntil: z.date().nullable().optional(),
++  quotaResetAt: z.date().nullable().optional(),
++  maxConcurrency: z.number().int().positive().default(1),
++  inFlight: z.number().int().nonnegative().default(0), // mirrored in Redis for atomic counters
++  dailyLimit: z.number().int().positive().nullable().optional(), // optional soft cap
++  usedToday: z.number().int().nonnegative().default(0),
++  priority: z.number().int().default(100),
++  lastError: z.string().nullable().optional(),
++  lastCheckedAt: z.date().nullable().optional(),
++  meta: jsonValueSchema.nullable().optional(), // e.g. { spaceId, model, tier: "pro" }
++});
++export type ProviderCredential = z.infer<typeof providerCredentialSchema>;
+diff --git a/packages/core/src/schemas/referenceImage.ts b/packages/core/src/schemas/referenceImage.ts
+new file mode 100644
+index 0000000..7939679
+--- /dev/null
++++ b/packages/core/src/schemas/referenceImage.ts
+@@ -0,0 +1,14 @@
++import { z } from "zod";
++import { refTagSchema } from "./enums";
++
++export const referenceImageSchema = z.object({
++  id: z.string(),
++  projectId: z.string(),
++  storageKey: z.string(),
++  tag: refTagSchema, // CHARACTER, STYLE, SETTING, OTHER
++  characterId: z.string().nullable().optional(),
++  width: z.number().int().positive(),
++  height: z.number().int().positive(),
++  consentRealPerson: z.boolean().default(false),
++});
++export type ReferenceImage = z.infer<typeof referenceImageSchema>;
+diff --git a/packages/core/src/schemas/scene.test.ts b/packages/core/src/schemas/scene.test.ts
+new file mode 100644
+index 0000000..b40b533
+--- /dev/null
++++ b/packages/core/src/schemas/scene.test.ts
+@@ -0,0 +1,30 @@
++import { describe, expect, it } from "vitest";
++import { sceneSchema } from "./scene";
++
++const validScene = {
++  id: "scene_1",
++  projectId: "proj_1",
++  index: 0,
++  durationSec: 5,
++  characterSlugs: ["c1"],
++  setting: "a quiet village at dawn",
++  voiceover: "တစ်ခါက ရွာလေးတစ်ရွာမှာ...",
++  imagePrompt: "a quiet village at dawn, wide shot",
++  motionPrompt: "slow pan left",
++  imageStatus: "PENDING",
++  clipStatus: "PENDING",
++  audioStatus: "PENDING",
++};
++
++describe("sceneSchema", () => {
++  it("round-trips a valid scene", () => {
++    const parsed = sceneSchema.parse(validScene);
++    expect(parsed.index).toBe(0);
++    expect(parsed.characterSlugs).toEqual(["c1"]);
++  });
++
++  it("rejects a scene missing a required field (motionPrompt)", () => {
++    const { motionPrompt: _motionPrompt, ...missingMotionPrompt } = validScene;
++    expect(() => sceneSchema.parse(missingMotionPrompt)).toThrow();
++  });
++});
+diff --git a/packages/core/src/schemas/scene.ts b/packages/core/src/schemas/scene.ts
+new file mode 100644
+index 0000000..09f3570
+--- /dev/null
++++ b/packages/core/src/schemas/scene.ts
+@@ -0,0 +1,23 @@
++import { z } from "zod";
++import { assetStatusSchema } from "./enums";
++
++export const sceneSchema = z.object({
++  id: z.string(),
++  projectId: z.string(),
++  index: z.number().int().nonnegative(),
++  durationSec: z.number().positive(),
++  characterSlugs: z.array(z.string()),
++  setting: z.string(),
++  voiceover: z.string(),
++  imagePrompt: z.string(),
++  motionPrompt: z.string(),
++  camera: z.string().nullable().optional(),
++  onScreenText: z.string().nullable().optional(),
++  imageStatus: assetStatusSchema,
++  clipStatus: assetStatusSchema,
++  audioStatus: assetStatusSchema,
++  selectedImageId: z.string().nullable().optional(),
++  selectedClipId: z.string().nullable().optional(),
++  selectedAudioId: z.string().nullable().optional(),
++});
++export type Scene = z.infer<typeof sceneSchema>;
+diff --git a/packages/core/src/schemas/usageLedger.test.ts b/packages/core/src/schemas/usageLedger.test.ts
+new file mode 100644
+index 0000000..777d662
+--- /dev/null
++++ b/packages/core/src/schemas/usageLedger.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it } from "vitest";
++import { usageLedgerSchema } from "./usageLedger";
++
++const validUsageLedger = {
++  id: "ledger_1",
++  projectId: "proj_1",
++  provider: "gemini",
++  units: 1,
++  unitType: "image",
++  costUsd: 0.07,
++  at: new Date(),
++};
++
++describe("usageLedgerSchema", () => {
++  it("round-trips a valid usage ledger entry", () => {
++    const parsed = usageLedgerSchema.parse(validUsageLedger);
++    expect(parsed.costUsd).toBe(0.07);
++  });
++
++  it("rejects a usage ledger entry missing a required field (unitType)", () => {
++    const { unitType: _unitType, ...missingUnitType } = validUsageLedger;
++    expect(() => usageLedgerSchema.parse(missingUnitType)).toThrow();
++  });
++});
+diff --git a/packages/core/src/schemas/usageLedger.ts b/packages/core/src/schemas/usageLedger.ts
+new file mode 100644
+index 0000000..dc29820
+--- /dev/null
++++ b/packages/core/src/schemas/usageLedger.ts
+@@ -0,0 +1,13 @@
++import { z } from "zod";
++
++export const usageLedgerSchema = z.object({
++  id: z.string(),
++  projectId: z.string(),
++  credentialId: z.string().nullable().optional(),
++  provider: z.string(),
++  units: z.number(),
++  unitType: z.string(),
++  costUsd: z.number().nonnegative(), // Decimal
++  at: z.date(),
++});
++export type UsageLedger = z.infer<typeof usageLedgerSchema>;
+diff --git a/packages/core/src/schemas/user.ts b/packages/core/src/schemas/user.ts
+new file mode 100644
+index 0000000..bf17b8b
+--- /dev/null
++++ b/packages/core/src/schemas/user.ts
+@@ -0,0 +1,10 @@
++import { z } from "zod";
++import { roleSchema } from "./enums";
++
++export const userSchema = z.object({
++  id: z.string(),
++  email: z.string().email(),
++  role: roleSchema.default("USER"),
++  createdAt: z.date(),
++});
++export type User = z.infer<typeof userSchema>;
+diff --git a/packages/core/src/types/index.ts b/packages/core/src/types/index.ts
+new file mode 100644
+index 0000000..79a2117
+--- /dev/null
++++ b/packages/core/src/types/index.ts
+@@ -0,0 +1,5 @@
++// Public entry point for @storyreel/core's domain types.
++// Each type here is `z.infer` of its matching Zod schema in ../schemas,
++// which mirrors the Prisma models in packages/db/prisma/schema.prisma
++// (transcribed from ARCHITECTURE.md §5).
++export * from "../schemas";
+diff --git a/packages/core/tsconfig.json b/packages/core/tsconfig.json
+new file mode 100644
+index 0000000..5a24989
+--- /dev/null
++++ b/packages/core/tsconfig.json
+@@ -0,0 +1,8 @@
++{
++  "extends": "../../tsconfig.base.json",
++  "compilerOptions": {
++    "outDir": "dist",
++    "rootDir": "src"
++  },
++  "include": ["src"]
++}
+diff --git a/packages/db/.env b/packages/db/.env
+new file mode 100644
+index 0000000..53b1265
+--- /dev/null
++++ b/packages/db/.env
+@@ -0,0 +1 @@
++DATABASE_URL="postgresql://postgres:postgres@localhost:5432/storyreel?schema=public"
+diff --git a/packages/db/package.json b/packages/db/package.json
+new file mode 100644
+index 0000000..d7b8518
+--- /dev/null
++++ b/packages/db/package.json
+@@ -0,0 +1,19 @@
++{
++  "name": "@storyreel/db",
++  "version": "0.0.0",
++  "private": true,
++  "main": "./src/client.ts",
++  "types": "./src/client.ts",
++  "scripts": {
++    "build": "prisma generate",
++    "test": "echo \"no tests in @storyreel/db\"",
++    "lint": "echo \"no lint in @storyreel/db\""
++  },
++  "dependencies": {
++    "@prisma/client": "^5.22.0"
++  },
++  "devDependencies": {
++    "prisma": "^5.22.0",
++    "typescript": "^5.6.3"
++  }
++}
+diff --git a/packages/db/prisma/schema.prisma b/packages/db/prisma/schema.prisma
+new file mode 100644
+index 0000000..3098528
+--- /dev/null
++++ b/packages/db/prisma/schema.prisma
+@@ -0,0 +1,276 @@
++// StoryReel Prisma schema
++// Transcribed field-for-field from ARCHITECTURE.md §5 (Data model).
++
++generator client {
++  provider = "prisma-client-js"
++  output   = "../src/generated"
++}
++
++datasource db {
++  provider = "postgresql"
++  url      = env("DATABASE_URL")
++}
++
++// ---------------------------------------------------------------------------
++// Enums
++// ---------------------------------------------------------------------------
++
++enum Role {
++  USER
++  ADMIN
++}
++
++enum ProjectStatus {
++  DRAFT
++  STORY_READY
++  CHARACTERS_READY
++  SCENES_READY
++  GENERATING
++  EDITING
++  EXPORTED
++  FAILED
++}
++
++enum Layout {
++  LANDSCAPE
++  PORTRAIT
++  SQUARE
++}
++
++enum RefTag {
++  CHARACTER
++  STYLE
++  SETTING
++  OTHER
++}
++
++enum AssetStatus {
++  PENDING
++  QUEUED
++  RUNNING
++  SUCCEEDED
++  FAILED
++  BLOCKED
++  STALE
++  MANUAL
++}
++
++enum AssetKind {
++  REFERENCE
++  CHARACTER_IMAGE
++  SCENE_IMAGE
++  SCENE_IMAGE_PROCESSED
++  CLIP
++  AUDIO
++  SUBTITLE
++  MUSIC
++  UPLOAD
++  RENDER
++  ZIP
++}
++
++enum AssetSource {
++  GENERATED
++  MANUAL_UPLOAD
++  FALLBACK
++}
++
++enum JobType {
++  STORY_PLAN
++  CHARACTER_IMAGE
++  SCENE_SCRIPT
++  SCENE_IMAGE
++  VIDEO_CLIP
++  TTS
++  FIT_CHECK
++  RENDER
++  ZIP
++}
++
++enum JobStatus {
++  QUEUED
++  RUNNING
++  SUCCEEDED
++  FAILED
++  CANCELLED
++  WAITING_CREDENTIAL
++}
++
++enum CredStatus {
++  HEALTHY
++  COOLDOWN
++  QUOTA_EXHAUSTED
++  INVALID
++  DISABLED
++}
++
++// ---------------------------------------------------------------------------
++// Models
++// ---------------------------------------------------------------------------
++
++model User {
++  id        String    @id
++  email     String    @unique
++  role      Role      @default(USER)
++  projects  Project[]
++  createdAt DateTime  @default(now())
++}
++
++model Project {
++  id              String           @id
++  userId          String
++  user            User             @relation(fields: [userId], references: [id])
++  title           String
++  status          ProjectStatus
++  layout          Layout
++  style           String
++  stylePreset     String?
++  targetSeconds   Int
++  genre           String
++  audience        String
++  tone            String?
++  brief           String
++  characterNotes  String?
++  language        String           @default("my-MM")
++  voiceId         String           @default("my-MM-NilarNeural")
++  speechRate      Int              @default(0) // percent
++  budgetCapUsd    Decimal?
++  story           Json?            // validated STORY_PLAN output
++  edl             Json?            // current editor state
++  version         Int              @default(1) // optimistic locking
++  references      ReferenceImage[]
++  characters      Character[]
++  scenes          Scene[]
++  jobs            Job[]
++  createdAt       DateTime         @default(now())
++  updatedAt       DateTime         @updatedAt
++}
++
++model ReferenceImage {
++  id                String   @id
++  projectId         String
++  project           Project  @relation(fields: [projectId], references: [id])
++  storageKey        String
++  tag               RefTag   // CHARACTER, STYLE, SETTING, OTHER
++  characterId       String?
++  width             Int
++  height            Int
++  consentRealPerson Boolean  @default(false)
++}
++
++model Character {
++  id             String   @id
++  projectId      String
++  project        Project  @relation(fields: [projectId], references: [id])
++  slug           String   // c1..c10, stable id used in scenes
++  name           String
++  role           String
++  description    String
++  imagePrompt    String   // editable
++  visualAnchor   String
++  lockedAssetId  String?
++  order          Int
++}
++
++model Scene {
++  id               String      @id
++  projectId        String
++  project          Project     @relation(fields: [projectId], references: [id])
++  index            Int
++  durationSec      Float
++  characterSlugs   String[]
++  setting          String
++  voiceover        String
++  imagePrompt      String
++  motionPrompt     String
++  camera           String?
++  onScreenText     String?
++  imageStatus      AssetStatus // PENDING, QUEUED, RUNNING, SUCCEEDED, FAILED, BLOCKED, STALE, MANUAL
++  clipStatus       AssetStatus
++  audioStatus      AssetStatus
++  selectedImageId  String?
++  selectedClipId   String?
++  selectedAudioId  String?
++
++  @@unique([projectId, index])
++}
++
++model Asset {
++  id            String      @id
++  projectId     String
++  sceneId       String?
++  characterId   String?
++  kind          AssetKind   // REFERENCE, CHARACTER_IMAGE, SCENE_IMAGE, SCENE_IMAGE_PROCESSED, CLIP, AUDIO, SUBTITLE, MUSIC, UPLOAD, RENDER, ZIP
++  source        AssetSource // GENERATED, MANUAL_UPLOAD, FALLBACK
++  provider      String?
++  credentialId  String?
++  storageKey    String
++  mime          String
++  width         Int?
++  height        Int?
++  durationSec   Float?
++  inputHash     String      // sha256 of (provider, model, prompt, refs, params) -> cache & dedupe
++  params        Json
++  costUsd       Decimal?
++  version       Int
++  createdAt     DateTime    @default(now())
++}
++
++model Job {
++  id             String     @id
++  projectId      String
++  project        Project    @relation(fields: [projectId], references: [id])
++  sceneId        String?
++  type           JobType    // STORY_PLAN, CHARACTER_IMAGE, SCENE_SCRIPT, SCENE_IMAGE, VIDEO_CLIP, TTS, FIT_CHECK, RENDER, ZIP
++  status         JobStatus  // QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, WAITING_CREDENTIAL
++  attempt        Int        @default(0)
++  maxAttempts    Int
++  provider       String?
++  credentialId   String?
++  idempotencyKey String     @unique
++  errorCode      String?    // normalized (§8.2)
++  errorMessage   String?
++  startedAt      DateTime?
++  finishedAt     DateTime?
++  events         JobEvent[]
++}
++
++model JobEvent {
++  id      String   @id
++  jobId   String
++  job     Job      @relation(fields: [jobId], references: [id])
++  at      DateTime @default(now())
++  level   String
++  message String
++  data    Json?
++}
++
++model ProviderCredential {
++  id              String     @id
++  provider        String     // openai, gemini, hf_space, fal, replicate, azure_tts, edge_tts
++  label           String     // "HF account 3", "Gemini project B"
++  secretEnc       Bytes      // AES-256-GCM, key from env MASTER_KEY / KMS
++  enabled         Boolean    @default(true)
++  status          CredStatus // HEALTHY, COOLDOWN, QUOTA_EXHAUSTED, INVALID, DISABLED
++  cooldownUntil   DateTime?
++  quotaResetAt    DateTime?
++  maxConcurrency  Int        @default(1)
++  inFlight        Int        @default(0) // mirrored in Redis for atomic counters
++  dailyLimit      Int?       // optional soft cap (calls or seconds)
++  usedToday       Int        @default(0)
++  priority        Int        @default(100)
++  lastError       String?
++  lastCheckedAt   DateTime?
++  meta            Json?      // e.g. { spaceId, model, tier: "pro" }
++}
++
++model UsageLedger {
++  id           String   @id
++  projectId    String
++  credentialId String?
++  provider     String
++  units        Float
++  unitType     String
++  costUsd      Decimal
++  at           DateTime @default(now())
++}
+diff --git a/packages/db/src/client.ts b/packages/db/src/client.ts
+new file mode 100644
+index 0000000..7cd623d
+--- /dev/null
++++ b/packages/db/src/client.ts
+@@ -0,0 +1,18 @@
++import { PrismaClient } from "./generated";
++
++declare global {
++  // eslint-disable-next-line no-var
++  var __storyreelPrisma: PrismaClient | undefined;
++}
++
++export const prisma: PrismaClient =
++  globalThis.__storyreelPrisma ??
++  new PrismaClient({
++    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
++  });
++
++if (process.env.NODE_ENV !== "production") {
++  globalThis.__storyreelPrisma = prisma;
++}
++
++export * from "./generated";
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+new file mode 100644
+index 0000000..3ff5faa
+--- /dev/null
++++ b/pnpm-workspace.yaml
+@@ -0,0 +1,3 @@
++packages:
++  - "apps/*"
++  - "packages/*"
+diff --git a/tsconfig.base.json b/tsconfig.base.json
+new file mode 100644
+index 0000000..546c0ce
+--- /dev/null
++++ b/tsconfig.base.json
+@@ -0,0 +1,19 @@
++{
++  "compilerOptions": {
++    "target": "ES2022",
++    "module": "ESNext",
++    "moduleResolution": "Bundler",
++    "lib": ["ES2022"],
++    "strict": true,
++    "noImplicitAny": true,
++    "noUncheckedIndexedAccess": true,
++    "esModuleInterop": true,
++    "skipLibCheck": true,
++    "forceConsistentCasingInFileNames": true,
++    "resolveJsonModule": true,
++    "declaration": true,
++    "declarationMap": true,
++    "sourceMap": true,
++    "isolatedModules": true
++  }
++}
+diff --git a/turbo.json b/turbo.json
+new file mode 100644
+index 0000000..315ba70
+--- /dev/null
++++ b/turbo.json
+@@ -0,0 +1,17 @@
++{
++  "$schema": "https://turbo.build/schema.json",
++  "tasks": {
++    "build": {
++      "dependsOn": ["^build"],
++      "outputs": ["dist/**"]
++    },
++    "test": {
++      "dependsOn": ["^build"],
++      "outputs": []
++    },
++    "lint": {
++      "dependsOn": [],
++      "outputs": []
++    }
++  }
++}

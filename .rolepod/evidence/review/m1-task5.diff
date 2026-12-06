@@ -1,0 +1,647 @@
+diff --git a/apps/web/package.json b/apps/web/package.json
+new file mode 100644
+index 0000000..c04492a
+--- /dev/null
++++ b/apps/web/package.json
+@@ -0,0 +1,31 @@
++{
++  "name": "@storyreel/web",
++  "version": "0.0.0",
++  "private": true,
++  "scripts": {
++    "dev": "next dev",
++    "build": "next build",
++    "test": "vitest run",
++    "lint": "tsc -p tsconfig.json --noEmit"
++  },
++  "dependencies": {
++    "@aws-sdk/client-s3": "^3.701.0",
++    "@aws-sdk/s3-request-presigner": "^3.701.0",
++    "@storyreel/core": "workspace:*",
++    "@storyreel/db": "workspace:*",
++    "bullmq": "^5.34.4",
++    "ioredis": "^5.4.1",
++    "next": "^16.5.0",
++    "next-auth": "^5.0.0-beta.32",
++    "react": "^19.0.0",
++    "react-dom": "^19.0.0",
++    "zod": "^3.23.8"
++  },
++  "devDependencies": {
++    "@storyreel/worker": "workspace:*",
++    "@types/node": "^20.14.9",
++    "@types/react": "^19.0.1",
++    "typescript": "^5.6.3",
++    "vitest": "^2.1.4"
++  }
++}
+diff --git a/apps/web/src/app/api/auth/[...nextauth]/route.ts b/apps/web/src/app/api/auth/[...nextauth]/route.ts
+new file mode 100644
+index 0000000..a49631a
+--- /dev/null
++++ b/apps/web/src/app/api/auth/[...nextauth]/route.ts
+@@ -0,0 +1,3 @@
++import { handlers } from "../../../../auth";
++
++export const { GET, POST } = handlers;
+diff --git a/apps/web/src/app/api/projects/[id]/events/route.ts b/apps/web/src/app/api/projects/[id]/events/route.ts
+new file mode 100644
+index 0000000..4ebbf28
+--- /dev/null
++++ b/apps/web/src/app/api/projects/[id]/events/route.ts
+@@ -0,0 +1,72 @@
++import { NextRequest } from "next/server";
++import { prisma } from "@storyreel/db";
++import { auth } from "../../../../../auth";
++import { createConnection } from "../../../../../lib/queueClient";
++
++export const runtime = "nodejs";
++
++/**
++ * GET /api/projects/:id/events — SSE stream (ARCHITECTURE.md §2 "Realtime:
++ * Server-Sent Events from Next.js, fed by Redis pub/sub"). Subscribes to
++ * the exact channel apps/worker publishes to:
++ * `apps/worker/src/lib/redisPubSub.ts`'s `projectEventsChannel(projectId)`
++ * -> `project:{projectId}:events`.
++ *
++ * `Last-Event-ID` (§14 "Network drop on client -> SSE reconnect with
++ * Last-Event-ID") is read and echoed back as a comment so a client can see
++ * the server saw it, but no event-id backlog/replay is implemented yet —
++ * full reconnect semantics (replaying missed JobEvents by id) are deferred;
++ * Task 7 should carry that gap into docs/STATUS.md.
++ */
++function projectEventsChannel(projectId: string): string {
++  return `project:${projectId}:events`;
++}
++
++export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
++  const session = await auth();
++  if (!session?.user?.id) {
++    return new Response(JSON.stringify({ error: "UNAUTHENTICATED" }), {
++      status: 401,
++      headers: { "content-type": "application/json" },
++    });
++  }
++
++  const { id: projectId } = await params;
++  const project = await prisma.project.findUnique({ where: { id: projectId } });
++  if (!project) {
++    return new Response(JSON.stringify({ error: "NOT_FOUND" }), {
++      status: 404,
++      headers: { "content-type": "application/json" },
++    });
++  }
++
++  const lastEventId = req.headers.get("last-event-id");
++  const subscriber = createConnection();
++  const channel = projectEventsChannel(projectId);
++
++  const stream = new ReadableStream<Uint8Array>({
++    async start(controller) {
++      const encoder = new TextEncoder();
++      if (lastEventId) {
++        controller.enqueue(encoder.encode(`: resuming after ${lastEventId} (replay not implemented)\n\n`));
++      }
++      await subscriber.subscribe(channel);
++      subscriber.on("message", (_channel, message) => {
++        controller.enqueue(encoder.encode(`data: ${message}\n\n`));
++      });
++    },
++    async cancel() {
++      await subscriber.unsubscribe(channel).catch(() => {});
++      await subscriber.quit().catch(() => {});
++    },
++  });
++
++  return new Response(stream, {
++    status: 200,
++    headers: {
++      "content-type": "text/event-stream",
++      "cache-control": "no-cache",
++      connection: "keep-alive",
++    },
++  });
++}
+diff --git a/apps/web/src/app/api/projects/[id]/references/route.ts b/apps/web/src/app/api/projects/[id]/references/route.ts
+new file mode 100644
+index 0000000..65342bd
+--- /dev/null
++++ b/apps/web/src/app/api/projects/[id]/references/route.ts
+@@ -0,0 +1,41 @@
++import { randomUUID } from "node:crypto";
++import { NextRequest, NextResponse } from "next/server";
++import { z } from "zod";
++import { prisma } from "@storyreel/db";
++import { auth } from "../../../../../auth";
++import { presignPutUrl } from "../../../../../lib/s3";
++
++/**
++ * POST /api/projects/:id/references (ARCHITECTURE.md §11 "presign upload
++ * -> returns PUT URL"; §12 "Uploads go directly to S3 with presigned URLs
++ * scoped to projects/{id}/uploads/" — this route's scope is specifically
++ * `projects/{id}/refs/` per the Goal line, since reference images are a
++ * distinct upload kind from the generic uploads bucket path).
++ */
++const bodySchema = z.object({
++  filename: z.string().min(1),
++  mime: z.string().min(1),
++});
++
++export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
++  const session = await auth();
++  if (!session?.user?.id) {
++    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
++  }
++
++  const { id: projectId } = await params;
++  const project = await prisma.project.findUnique({ where: { id: projectId } });
++  if (!project) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
++  }
++
++  const parsed = bodySchema.safeParse(await req.json().catch(() => null));
++  if (!parsed.success) {
++    return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
++  }
++
++  const key = `projects/${projectId}/refs/${randomUUID()}-${parsed.data.filename}`;
++  const url = await presignPutUrl(key, { contentType: parsed.data.mime });
++
++  return NextResponse.json({ url, key }, { status: 200 });
++}
+diff --git a/apps/web/src/app/api/projects/[id]/story/generate/route.ts b/apps/web/src/app/api/projects/[id]/story/generate/route.ts
+new file mode 100644
+index 0000000..b4924b7
+--- /dev/null
++++ b/apps/web/src/app/api/projects/[id]/story/generate/route.ts
+@@ -0,0 +1,55 @@
++import { randomUUID, createHash } from "node:crypto";
++import { NextRequest, NextResponse } from "next/server";
++import { prisma } from "@storyreel/db";
++import { auth } from "../../../../../../auth";
++import { getStoryQueue } from "../../../../../../lib/queueClient";
++
++/**
++ * POST /api/projects/:id/story:generate (ARCHITECTURE.md §11 "enqueue
++ * STORY_PLAN"). Stands in for the real STORY_PLAN LLM call until M2 — it
++ * enqueues onto Task 4's `story` BullMQ queue with the exact payload shape
++ * `apps/worker/src/processors/mockStoryPlan.ts`'s
++ * `mockStoryPlanPayloadSchema` expects: `{ jobId, projectId }`.
++ *
++ * Note on the file path: the Files-allowed list for this task spells the
++ * route as nested `story/generate` segments rather than ARCHITECTURE.md
++ * §11's literal `story:generate` single segment (a colon in a directory
++ * name is non-portable). Built to the Files-allowed path as the more
++ * specific, more recent instruction.
++ */
++export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
++  const session = await auth();
++  if (!session?.user?.id) {
++    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
++  }
++
++  const { id: projectId } = await params;
++  const project = await prisma.project.findUnique({ where: { id: projectId } });
++  if (!project) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
++  }
++
++  const idempotencyKey = createHash("sha256").update(`STORY_PLAN:${projectId}`).digest("hex");
++
++  const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
++  if (existing) {
++    return NextResponse.json({ job: existing }, { status: 200 });
++  }
++
++  const jobId = randomUUID();
++  const job = await prisma.job.create({
++    data: {
++      id: jobId,
++      projectId,
++      type: "STORY_PLAN",
++      status: "QUEUED",
++      maxAttempts: 3,
++      idempotencyKey,
++    },
++  });
++
++  const queue = getStoryQueue();
++  await queue.add("story-job", { jobId, projectId });
++
++  return NextResponse.json({ job }, { status: 202 });
++}
+diff --git a/apps/web/src/app/api/projects/route.test.ts b/apps/web/src/app/api/projects/route.test.ts
+new file mode 100644
+index 0000000..a483c98
+--- /dev/null
++++ b/apps/web/src/app/api/projects/route.test.ts
+@@ -0,0 +1,192 @@
++import { randomUUID } from "node:crypto";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
++import { NextRequest } from "next/server";
++import { Queue, QueueEvents, Worker } from "bullmq";
++import { MockLLMProvider } from "@storyreel/core";
++import { prisma } from "@storyreel/db";
++// Real Task 4 worker pieces — subpath imports (not the `@storyreel/worker`
++// package root, whose `main` boots process-level workers on import).
++import { createConnection } from "@storyreel/worker/src/queues";
++import { RedisPublisher, projectEventsChannel } from "@storyreel/worker/src/lib/redisPubSub";
++import { mockStoryPlanPayloadSchema, processMockStoryPlan } from "@storyreel/worker/src/processors/mockStoryPlan";
++
++import { POST as createProject } from "./route";
++import { POST as presignReference } from "./[id]/references/route";
++import { POST as generateStory } from "./[id]/story/generate/route";
++import { GET as subscribeEvents } from "./[id]/events/route";
++
++const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
++
++vi.mock("../../../auth", () => ({ auth: vi.fn() }));
++import { auth } from "../../../auth";
++const mockAuth = vi.mocked(auth);
++
++/**
++ * Route-handler integration tests against live Postgres + Redis (brief's
++ * Command: `docker compose ... up -d postgres redis minio && ...pnpm
++ * --filter @storyreel/web test`). Covers: 401 on an unauthenticated
++ * protected route, project creation persisted to Postgres, a references
++ * presign call, and the full enqueue -> real worker -> JobEvent -> SSE
++ * pub/sub round trip for story:generate.
++ */
++describe("apps/web projects API routes", () => {
++  const connection = createConnection(REDIS_URL);
++  let userId: string;
++  let projectId: string;
++  let queue: Queue;
++  let queueEvents: QueueEvents;
++  let worker: Worker;
++
++  beforeAll(async () => {
++    userId = randomUUID();
++    await prisma.user.create({
++      data: { id: userId, email: `${userId}@example.test`, role: "USER" },
++    });
++
++    queue = new Queue("story", { connection });
++    queueEvents = new QueueEvents("story", { connection: createConnection(REDIS_URL) });
++    await queueEvents.waitUntilReady();
++
++    worker = new Worker(
++      "story",
++      async (job) => {
++        const payload = mockStoryPlanPayloadSchema.parse(job.data);
++        const llm = new MockLLMProvider();
++        llm.queueResult({ title: "Task 5 integration story" });
++        const publisher = new RedisPublisher(connection.duplicate());
++        return processMockStoryPlan(payload, { prisma, llm, publisher });
++      },
++      { connection },
++    );
++  });
++
++  afterAll(async () => {
++    await worker?.close();
++    await queueEvents.close();
++    await queue.obliterate({ force: true }).catch(() => {});
++    await queue.close();
++    if (projectId) {
++      await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
++      await prisma.job.deleteMany({ where: { projectId } });
++      await prisma.project.deleteMany({ where: { id: projectId } });
++    }
++    await prisma.user.deleteMany({ where: { id: userId } });
++    await prisma.$disconnect();
++    connection.disconnect();
++  });
++
++  it("rejects an unauthenticated POST /api/projects with 401", async () => {
++    mockAuth.mockResolvedValueOnce(null as never);
++    const req = new NextRequest("http://localhost/api/projects", {
++      method: "POST",
++      body: JSON.stringify({ title: "x" }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await createProject(req);
++    expect(res.status).toBe(401);
++  });
++
++  it("creates a project row in Postgres for an authenticated request", async () => {
++    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++
++    const req = new NextRequest("http://localhost/api/projects", {
++      method: "POST",
++      body: JSON.stringify({
++        title: "Task 5 integration project",
++        layout: "LANDSCAPE",
++        style: "2D cartoon",
++        targetSeconds: 30,
++        genre: "folk tale",
++        audience: "kids",
++        brief: "A test brief",
++      }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await createProject(req);
++    expect(res.status).toBe(201);
++    const body = await res.json();
++    projectId = body.project.id;
++
++    const row = await prisma.project.findUnique({ where: { id: projectId } });
++    expect(row).not.toBeNull();
++    expect(row?.userId).toBe(userId);
++    expect(row?.status).toBe("DRAFT");
++  });
++
++  it("presigns a references PUT URL scoped under projects/{id}/refs/", async () => {
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
++      method: "POST",
++      body: JSON.stringify({ filename: "ref.png", mime: "image/png" }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await presignReference(req, { params: Promise.resolve({ id: projectId }) });
++    expect(res.status).toBe(200);
++    const body = await res.json();
++    expect(body.key).toMatch(new RegExp(`^projects/${projectId}/refs/`));
++    expect(typeof body.url).toBe("string");
++    expect(body.url).toMatch(/^https?:\/\//);
++  });
++
++  it(
++    "enqueues story:generate, the real worker processes it, and SSE observes the progress message",
++    async () => {
++      const subscriberReq = new NextRequest(`http://localhost/api/projects/${projectId}/events`, {
++        method: "GET",
++      });
++      const sseRes = await subscribeEvents(subscriberReq, { params: Promise.resolve({ id: projectId }) });
++      expect(sseRes.status).toBe(200);
++      const reader = sseRes.body!.getReader();
++      const decoder = new TextDecoder();
++
++      // Give the SSE route's async subscribe() time to attach before publishing.
++      await new Promise((resolve) => setTimeout(resolve, 200));
++
++      const genReq = new NextRequest(`http://localhost/api/projects/${projectId}/story/generate`, {
++        method: "POST",
++      });
++      const genRes = await generateStory(genReq, { params: Promise.resolve({ id: projectId }) });
++      expect(genRes.status).toBe(202);
++      const { job } = await genRes.json();
++      expect(job.type).toBe("STORY_PLAN");
++      expect(job.status).toBe("QUEUED");
++
++      const bullJob = await queue.getJob(job.id);
++      if (bullJob) {
++        await bullJob.waitUntilFinished(queueEvents, 10_000);
++      } else {
++        // job may already be picked up/removed by the time we look it up
++        await new Promise((resolve) => setTimeout(resolve, 1_000));
++      }
++
++      let received = "";
++      const deadline = Date.now() + 5_000;
++      while (!received.includes(`"status":"SUCCEEDED"`) && Date.now() < deadline) {
++        const { value, done } = await Promise.race([
++          reader.read(),
++          new Promise<{ value: undefined; done: false }>((resolve) =>
++            setTimeout(() => resolve({ value: undefined, done: false }), 300),
++          ),
++        ]);
++        if (done) break;
++        if (value) received += decoder.decode(value, { stream: true });
++      }
++      await reader.cancel();
++
++      expect(received).toContain(JSON.stringify({ projectId, type: "STORY_PLAN", status: "SUCCEEDED" }));
++
++      const events = await prisma.jobEvent.findMany({
++        where: { jobId: job.id },
++        orderBy: { at: "asc" },
++      });
++      expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
++
++      // projectEventsChannel sanity check: the channel name this route
++      // subscribed to is exactly the one apps/worker publishes to.
++      expect(projectEventsChannel(projectId)).toBe(`project:${projectId}:events`);
++    },
++    15_000,
++  );
++});
+diff --git a/apps/web/src/app/api/projects/route.ts b/apps/web/src/app/api/projects/route.ts
+new file mode 100644
+index 0000000..11bad68
+--- /dev/null
++++ b/apps/web/src/app/api/projects/route.ts
+@@ -0,0 +1,57 @@
++import { randomUUID } from "node:crypto";
++import { NextRequest, NextResponse } from "next/server";
++import { projectSchema } from "@storyreel/core";
++import { prisma } from "@storyreel/db";
++import { auth } from "../../../auth";
++
++/**
++ * POST /api/projects (ARCHITECTURE.md §11 "create (setup)"). Body is the
++ * setup-step subset of §3.1's fields; `projectSchema` (Task 1,
++ * @storyreel/core) is the full persisted-row shape, so the create input
++ * is that schema minus server-assigned fields (id/userId/status/story/edl/
++ * version/createdAt/updatedAt).
++ */
++export const createProjectInputSchema = projectSchema
++  .omit({
++    id: true,
++    userId: true,
++    status: true,
++    story: true,
++    edl: true,
++    version: true,
++    createdAt: true,
++    updatedAt: true,
++  })
++  .partial({
++    stylePreset: true,
++    tone: true,
++    characterNotes: true,
++    language: true,
++    voiceId: true,
++    speechRate: true,
++    budgetCapUsd: true,
++  });
++
++export async function POST(req: NextRequest) {
++  const session = await auth();
++  if (!session?.user?.id) {
++    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
++  }
++
++  const body = await req.json().catch(() => null);
++  const parsed = createProjectInputSchema.safeParse(body);
++  if (!parsed.success) {
++    return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
++  }
++
++  const project = await prisma.project.create({
++    data: {
++      id: randomUUID(),
++      userId: session.user.id,
++      status: "DRAFT",
++      ...parsed.data,
++    },
++  });
++
++  return NextResponse.json({ project }, { status: 201 });
++}
+diff --git a/apps/web/src/auth.ts b/apps/web/src/auth.ts
+new file mode 100644
+index 0000000..b519268
+--- /dev/null
++++ b/apps/web/src/auth.ts
+@@ -0,0 +1,51 @@
++import NextAuth from "next-auth";
++import Credentials from "next-auth/providers/credentials";
++import { prisma } from "@storyreel/db";
++
++/**
++ * Auth.js (v5) setup — ARCHITECTURE.md §1 "Auth: Auth.js (or Clerk) |
++ * Roles: user, admin". JWT session strategy (no `Session`/`Account`/
++ * `VerificationToken` tables exist in packages/db/prisma/schema.prisma —
++ * ARCHITECTURE.md §5's `User` model has no password field either), so this
++ * cannot use `@auth/prisma-adapter` or a real password check. The
++ * Credentials provider here looks the user up by email only — a dev/test
++ * stub for M1 Foundation's auth *plumbing* (roles in the session, 401 on
++ * missing session). Real credential verification (password hash or an
++ * OAuth provider) is out of this task's scope and is not named by the
++ * brief or by ARCHITECTURE.md, which only specifies "Auth.js ... roles:
++ * user, admin" with no login-flow detail.
++ */
++export const { handlers, auth, signIn, signOut } = NextAuth({
++  session: { strategy: "jwt" },
++  providers: [
++    Credentials({
++      name: "credentials",
++      credentials: {
++        email: { label: "Email", type: "email" },
++      },
++      async authorize(credentials) {
++        const email = typeof credentials?.email === "string" ? credentials.email : undefined;
++        if (!email) return null;
++        const user = await prisma.user.findUnique({ where: { email } });
++        if (!user) return null;
++        return { id: user.id, email: user.email, role: user.role };
++      },
++    }),
++  ],
++  callbacks: {
++    async jwt({ token, user }) {
++      if (user) {
++        token.role = (user as { role?: string }).role;
++        token.sub = user.id;
++      }
++      return token;
++    },
++    async session({ session, token }) {
++      if (session.user) {
++        session.user.id = token.sub as string;
++        (session.user as { role?: string }).role = token.role as string | undefined;
++      }
++      return session;
++    },
++  },
++});
+diff --git a/apps/web/src/lib/queueClient.ts b/apps/web/src/lib/queueClient.ts
+new file mode 100644
+index 0000000..866a2cb
+--- /dev/null
++++ b/apps/web/src/lib/queueClient.ts
+@@ -0,0 +1,23 @@
++import { Queue } from "bullmq";
++import IORedis from "ioredis";
++
++/**
++ * Thin BullMQ client for apps/web's own enqueue calls — same queue name
++ * ("story") and Redis connection shape as apps/worker/src/queues.ts
++ * (ARCHITECTURE.md §2); duplicated here rather than imported because
++ * apps/worker is a different task's Files, and this file's own Files
++ * allowed list is `apps/web/src/lib/queueClient.ts` only.
++ */
++export function createConnection(redisUrl = process.env.REDIS_URL ?? "redis://127.0.0.1:6379"): IORedis {
++  return new IORedis(redisUrl, { maxRetriesPerRequest: null });
++}
++
++let storyQueue: Queue | undefined;
++
++/** Lazily-created singleton `story` queue, matching apps/worker's `QUEUE_NAMES[0]`. */
++export function getStoryQueue(connection: IORedis = createConnection()): Queue {
++  if (!storyQueue) {
++    storyQueue = new Queue("story", { connection });
++  }
++  return storyQueue;
++}
+diff --git a/apps/web/src/lib/s3.ts b/apps/web/src/lib/s3.ts
+new file mode 100644
+index 0000000..a5369c1
+--- /dev/null
++++ b/apps/web/src/lib/s3.ts
+@@ -0,0 +1,40 @@
++import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
++import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
++
++/**
++ * S3-compatible client (ARCHITECTURE.md §1 "Storage: S3-compatible
++ * (Cloudflare R2 / S3) | Signed URLs; content-addressed keys", §12
++ * "Uploads go directly to S3 with presigned URLs scoped to
++ * projects/{id}/uploads/"). Config entirely from env (SKILL.md
++ * Environment variables: S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY,
++ * S3_SECRET_KEY) — points at MinIO locally (infra/docker-compose.yml).
++ */
++export function createS3Client(): S3Client {
++  return new S3Client({
++    endpoint: process.env.S3_ENDPOINT ?? "http://localhost:9000",
++    region: "us-east-1",
++    forcePathStyle: true,
++    credentials: {
++      accessKeyId: process.env.S3_ACCESS_KEY ?? "",
++      secretAccessKey: process.env.S3_SECRET_KEY ?? "",
++    },
++  });
++}
++
++export function s3Bucket(): string {
++  return process.env.S3_BUCKET ?? "storyreel";
++}
++
++/** Presigns a scoped PUT URL for `key` (caller builds the key, e.g. `projects/{id}/refs/{uuid}`). */
++export async function presignPutUrl(
++  key: string,
++  opts: { contentType?: string; expiresInSec?: number; client?: S3Client } = {},
++): Promise<string> {
++  const client = opts.client ?? createS3Client();
++  const command = new PutObjectCommand({
++    Bucket: s3Bucket(),
++    Key: key,
++    ContentType: opts.contentType,
++  });
++  return getSignedUrl(client, command, { expiresIn: opts.expiresInSec ?? 900 });
++}
+diff --git a/apps/web/tsconfig.json b/apps/web/tsconfig.json
+new file mode 100644
+index 0000000..6380271
+--- /dev/null
++++ b/apps/web/tsconfig.json
+@@ -0,0 +1,16 @@
++{
++  "extends": "../../tsconfig.base.json",
++  "compilerOptions": {
++    "outDir": "dist",
++    "rootDir": "src",
++    "module": "ESNext",
++    "moduleResolution": "Bundler",
++    "jsx": "preserve",
++    "noEmit": true,
++    "declaration": false,
++    "declarationMap": false,
++    "lib": ["ES2022", "DOM"],
++    "types": ["node"]
++  },
++  "include": ["src"]
++}

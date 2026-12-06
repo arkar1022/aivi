@@ -1,0 +1,11 @@
+{"ts": "2026-12-06T15:21:13+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "ddc556e6ba1c41c4a7bb262ac71d5f2a33e399e9"}
+{"ts": "2026-12-06T15:49:22+00:00", "phase": "gate", "decision": "soft", "tests": 10, "risk": 0, "reviewers": 0, "strong": 0, "head": "66fe77d604e95aa21d8a051881cb5eadd9c08a39"}
+{"ts": "2026-12-06T15:49:26+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "c6b9038ea838b19c7974b737cbd3c0702c7176a5"}
+{"ts": "2026-12-06T15:52:21+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "625135275972b351e3393669d43e72d966112b5f"}
+{"ts": "2026-12-06T16:00:44+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "5d2ff1841870fcd2ce34e65b05996d9a4d6694fd"}
+{"ts": "2026-12-06T16:08:01+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "021966bc6e3613d8319538ba942d0b2e99911667"}
+{"ts": "2026-12-06T16:18:30+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "7f8d34214e430088575d204c7f0f3c12c5e30fce"}
+{"ts": "2026-12-06T16:20:07+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 0, "strong": 0, "head": "6579f04f75038d2b7541722427637f75b4a6e203"}
+{"ts": "2026-12-06T16:28:35+00:00", "phase": "gate", "decision": "soft", "tests": 8, "risk": 0, "reviewers": 14, "strong": 0, "head": "b881509b3cc982c904de67831ba8b18d7bb39869"}
+{"ts":"2026-12-06T16:34:51Z","phase":"review","verdict":"APPROVED-WITH-NITS","blockers":0}
+{"ts": "2026-12-06T16:35:31+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 3, "strong": 0, "head": "219075498148cd2ec163388b37bff172d2a1285e"}
