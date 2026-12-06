@@ -103,6 +103,9 @@ importers:
       ioredis:
         specifier: ^5.4.1
         version: 5.11.1
+      sharp:
+        specifier: ^0.35.6
+        version: 0.35.6(@types/node@20.19.43)
       zod:
         specifier: ^3.23.8
         version: 3.25.76
@@ -1790,8 +1793,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@img/colour@1.1.0':
-    optional: true
+  '@img/colour@1.1.0': {}
 
   '@img/sharp-darwin-arm64@0.35.6':
     optionalDependencies:
@@ -2249,8 +2251,7 @@ snapshots:
 
   denque@2.1.0: {}
 
-  detect-libc@2.1.2:
-    optional: true
+  detect-libc@2.1.2: {}
 
   es-module-lexer@1.7.0: {}
 
@@ -2481,8 +2482,7 @@ snapshots:
 
   semver@7.8.5: {}
 
-  semver@7.8.6:
-    optional: true
+  semver@7.8.6: {}
 
   sharp@0.35.6(@types/node@20.19.43):
     dependencies:
@@ -2516,7 +2516,6 @@ snapshots:
       '@img/sharp-win32-ia32': 0.35.6
       '@img/sharp-win32-x64': 0.35.6
       '@types/node': 20.19.43
-    optional: true
 
   siginfo@2.0.0: {}
 

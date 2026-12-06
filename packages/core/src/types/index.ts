@@ -23,3 +23,17 @@ export type { LLMJsonRequest, CallWithRepairOpts } from "../pipeline/llmJsonWith
 // so apps/web's estimate route can import from the package root.
 export { PRICING, estimateProject } from "../pricing/pricing";
 export type { EstimateProjectInput, EstimateProjectResult } from "../pricing/pricing";
+
+// Task 2 (M3 Images): §7's media-size config + sharp-based image
+// post-processing helpers, re-exported so Tasks 4 and 6 can import them
+// from the package root.
+export {
+  GEMINI_ASPECT_RATIO_BY_LAYOUT,
+  VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER,
+} from "../media/sizes";
+export type { PixelSize } from "../media/sizes";
+export {
+  cropResizeToSize,
+  generateThumbnail,
+  normalizeToPng,
+} from "../media/imageProcessing";
