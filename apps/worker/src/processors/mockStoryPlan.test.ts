@@ -98,19 +98,82 @@ describe("story queue worker (mockStoryPlan)", () => {
       { connection },
     );
 
-    const job = await queue.add("story-job", { jobId, projectId });
-    await job.waitUntilFinished(queueEvents, 10_000);
-    await gotMessage;
+    try {
+      const job = await queue.add("story-job", { jobId, projectId });
+      await job.waitUntilFinished(queueEvents, 10_000);
+      await gotMessage;
 
-    const events = await prisma.jobEvent.findMany({
-      where: { jobId },
-      orderBy: { at: "asc" },
+      const events = await prisma.jobEvent.findMany({
+        where: { jobId },
+        orderBy: { at: "asc" },
+      });
+      expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
+
+      expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "SUCCEEDED" }]);
+    } finally {
+      await subscriber.unsubscribe();
+      await subscriber.quit();
+      // Close this test's worker immediately rather than waiting for
+      // afterAll: a worker left open would otherwise race the next test's
+      // own worker for jobs added to the same "story" queue.
+      await worker.close();
+    }
+  }, 15_000);
+
+  it("writes RUNNING then FAILED JobEvents and publishes a FAILED progress message on a thrown ProviderError", async () => {
+    const failJobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: failJobId,
+        projectId,
+        type: "STORY_PLAN",
+        status: "QUEUED",
+        maxAttempts: 3,
+        idempotencyKey: `test-${failJobId}`,
+      },
     });
-    expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
 
-    expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "SUCCEEDED" }]);
+    const publisher = new RedisPublisher(connection.duplicate());
+    const llm = new MockLLMProvider();
+    llm.queueError("OUTPUT_INVALID", "mock provider failure");
 
-    await subscriber.unsubscribe();
-    await subscriber.quit();
+    const subscriber = connection.duplicate();
+    await subscriber.subscribe(projectEventsChannel(projectId));
+    const received: unknown[] = [];
+    const gotMessage = new Promise<void>((resolve) => {
+      subscriber.on("message", (_channel, message) => {
+        received.push(JSON.parse(message));
+        resolve();
+      });
+    });
+
+    const failWorker = new Worker(
+      "story",
+      async (job) => {
+        const payload = mockStoryPlanPayloadSchema.parse(job.data);
+        return processMockStoryPlan(payload, { prisma, llm, publisher });
+      },
+      { connection },
+    );
+
+    try {
+      const job = await queue.add("story-job-fail", { jobId: failJobId, projectId });
+      await expect(job.waitUntilFinished(queueEvents, 10_000)).rejects.toThrow();
+      await gotMessage;
+
+      const events = await prisma.jobEvent.findMany({
+        where: { jobId: failJobId },
+        orderBy: { at: "asc" },
+      });
+      expect(events.map((e) => e.message)).toEqual(["RUNNING", "FAILED"]);
+
+      expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "FAILED" }]);
+    } finally {
+      await subscriber.unsubscribe();
+      await subscriber.quit();
+      await failWorker.close();
+      await prisma.jobEvent.deleteMany({ where: { jobId: failJobId } });
+      await prisma.job.deleteMany({ where: { id: failJobId } });
+    }
   }, 15_000);
 });

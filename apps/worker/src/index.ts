@@ -11,8 +11,15 @@ import { mockStoryPlanPayloadSchema, processMockStoryPlan } from "./processors/m
  * job); the rest get a no-op processor so the queue exists and is
  * observable, pending their own tasks.
  */
-export function startWorkers(connection = createConnection()) {
-  const publisher = new RedisPublisher(connection.duplicate());
+export interface WorkerHandle {
+  workers: Record<QueueName, Worker>;
+  /** The publisher's own duplicated connection, tracked here so `shutdown` can close it too. */
+  publisherConnection: ReturnType<typeof createConnection>;
+}
+
+export function startWorkers(connection = createConnection()): WorkerHandle {
+  const publisherConnection = connection.duplicate();
+  const publisher = new RedisPublisher(publisherConnection);
   const llm = new MockLLMProvider();
 
   const workers: Record<QueueName, Worker> = {} as Record<QueueName, Worker>;
@@ -41,23 +48,43 @@ export function startWorkers(connection = createConnection()) {
     }
   }
 
-  return workers;
+  return { workers, publisherConnection };
 }
 
-async function shutdown(workers: Record<QueueName, Worker>, connection: ReturnType<typeof createConnection>) {
-  await Promise.all(Object.values(workers).map((w) => w.close()));
+/** Bound on how long SIGTERM waits for in-flight jobs before forcing worker close. */
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+
+export async function shutdown(handle: WorkerHandle, connection: ReturnType<typeof createConnection>) {
+  const { workers, publisherConnection } = handle;
+
+  const closeAll = Promise.all(Object.values(workers).map((w) => w.close())).then(() => "closed" as const);
+  const timedOut = new Promise<"timeout">((resolve) => {
+    setTimeout(() => resolve("timeout"), SHUTDOWN_TIMEOUT_MS).unref();
+  });
+
+  const outcome = await Promise.race([closeAll, timedOut]);
+  if (outcome === "timeout") {
+    console.warn(
+      `shutdown: workers did not close within ${SHUTDOWN_TIMEOUT_MS}ms (a job may be stuck); forcing close`,
+    );
+    await Promise.all(Object.values(workers).map((w) => w.close(true))).catch((err) => {
+      console.error("error force-closing workers", err);
+    });
+  }
+
   await prisma.$disconnect();
   connection.disconnect();
+  publisherConnection.disconnect();
 }
 
 /* c8 ignore start -- process bootstrap, exercised by running the service, not unit tests */
 const isEntryPoint = process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`;
 if (isEntryPoint) {
   const connection = createConnection();
-  const workers = startWorkers(connection);
+  const handle = startWorkers(connection);
 
   process.on("SIGTERM", () => {
-    shutdown(workers, connection)
+    shutdown(handle, connection)
       .then(() => process.exit(0))
       .catch((err) => {
         console.error("error during shutdown", err);
