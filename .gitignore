@@ -8,3 +8,6 @@ dist/
 !packages/db/.env
 packages/db/src/generated/
 .DS_Store
+.next/
+next-env.d.ts
+apps/web/AGENTS.md
