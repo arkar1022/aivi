@@ -158,6 +158,13 @@ model ReferenceImage {
   consentRealPerson Boolean  @default(false)
 }
 
+/// Staleness rule (ARCHITECTURE.md §5, lines 284-285), applies to Character, Scene and Asset:
+/// "Staleness rule: editing an upstream input marks downstream assets STALE (never
+/// auto-regenerates or deletes): character prompt/locked image -> that character's scene
+/// images -> their clips; scene image_prompt -> image -> clip; motion_prompt -> clip;
+/// voiceover -> audio -> subtitles. UI shows 'Out of date - regenerate?'."
+/// Not enforced in code for M1 (explicitly out of scope); documented here so later tasks
+/// (scene/asset update endpoints) implement the cascade instead of missing it.
 model Character {
   id             String   @id
   projectId      String

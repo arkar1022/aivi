@@ -22,6 +22,15 @@ function cred(overrides: Partial<CandidateCredential> & { id: string }): Candida
 describe("CredentialScheduler", () => {
   const redis = new Redis(REDIS_URL);
   let scheduler: CredentialScheduler;
+  // Every scheduler (and the ioredis client it wraps) created across the suite's `it`s,
+  // so afterEach can close all of them, not just the last-assigned one.
+  const createdSchedulers: CredentialScheduler[] = [];
+
+  function newScheduler(opts?: { leaseTtlMs?: number }): CredentialScheduler {
+    const created = new CredentialScheduler(new Redis(REDIS_URL), opts);
+    createdSchedulers.push(created);
+    return created;
+  }
 
   beforeAll(async () => {
     await redis.flushdb();
@@ -29,15 +38,16 @@ describe("CredentialScheduler", () => {
 
   afterEach(async () => {
     await redis.flushdb();
+    await Promise.all(createdSchedulers.map((s) => s.close()));
+    createdSchedulers.length = 0;
   });
 
   afterAll(async () => {
-    await scheduler?.close();
     await redis.quit();
   });
 
   it("orders candidates by priority asc, inFlight asc, usedToday asc", async () => {
-    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    scheduler = newScheduler();
     const low = cred({ id: "low-priority", priority: 200 });
     const highButBusier = cred({ id: "high-busier", priority: 10, usedToday: 50 });
     const highLessUsed = cred({ id: "high-less-used", priority: 10, usedToday: 5 });
@@ -47,7 +57,7 @@ describe("CredentialScheduler", () => {
   });
 
   it("filters out candidates at maxConcurrency, over dailyLimit, disabled, or in active COOLDOWN", async () => {
-    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    scheduler = newScheduler();
     const disabled = cred({ id: "disabled", enabled: false, priority: 1 });
     const overDailyLimit = cred({ id: "over-daily", dailyLimit: 10, usedToday: 10, priority: 2 });
     const stillCoolingDown = cred({
@@ -68,7 +78,7 @@ describe("CredentialScheduler", () => {
   });
 
   it("admits a COOLDOWN credential whose cooldownUntil has already passed", async () => {
-    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    scheduler = newScheduler();
     const expiredCooldown = cred({
       id: "expired-cooldown",
       status: "COOLDOWN",
@@ -80,7 +90,7 @@ describe("CredentialScheduler", () => {
   });
 
   it("returns null when every candidate is at capacity", async () => {
-    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    scheduler = newScheduler();
     const solo = cred({ id: "solo", maxConcurrency: 1 });
     const first = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
     expect(first).not.toBeNull();
@@ -90,7 +100,7 @@ describe("CredentialScheduler", () => {
   });
 
   it("releases a lease so the credential is acquirable again", async () => {
-    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    scheduler = newScheduler();
     const solo = cred({ id: "solo-release", maxConcurrency: 1 });
     const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
     expect(lease).not.toBeNull();
@@ -101,7 +111,7 @@ describe("CredentialScheduler", () => {
   });
 
   it("frees a lease once its TTL elapses, simulating a worker crash", async () => {
-    scheduler = new CredentialScheduler(new Redis(REDIS_URL), { leaseTtlMs: 50 });
+    scheduler = newScheduler({ leaseTtlMs: 50 });
     const solo = cred({ id: "ttl-cred", maxConcurrency: 1 });
     const first = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
     expect(first).not.toBeNull();
@@ -115,8 +125,22 @@ describe("CredentialScheduler", () => {
     expect(afterTtl).not.toBeNull();
   });
 
+  it("sizes the lease TTL per jobType (slow jobType outlives a short one) when no explicit leaseTtlMs override is given", async () => {
+    scheduler = newScheduler();
+    const quick = cred({ id: "quick-job-cred", maxConcurrency: 1 });
+    const slow = cred({ id: "slow-job-cred", maxConcurrency: 1 });
+
+    const quickLease = await scheduler.acquire("gemini", "TTS", [quick]);
+    const slowLease = await scheduler.acquire("gemini", "VIDEO_CLIP", [slow]);
+    expect(quickLease).not.toBeNull();
+    expect(slowLease).not.toBeNull();
+    // VIDEO_CLIP's configured job timeout is far longer than TTS's, so its lease
+    // should expire much later even though both were acquired at nearly the same time.
+    expect(slowLease!.expiresAt - quickLease!.expiresAt).toBeGreaterThan(60_000);
+  });
+
   it("moves a credential to COOLDOWN after 3 consecutive failures, with exponential backoff", async () => {
-    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    scheduler = newScheduler();
     const solo = cred({ id: "flaky-cred", maxConcurrency: 1 });
 
     let lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
@@ -140,7 +164,7 @@ describe("CredentialScheduler", () => {
   });
 
   it("escalates backoff level on repeated circuit-breaker trips (1m then 5m)", async () => {
-    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    scheduler = newScheduler();
     const solo = cred({ id: "repeat-trip-cred", maxConcurrency: 1 });
 
     let lease: Awaited<ReturnType<CredentialScheduler["acquire"]>> = null;
@@ -166,10 +190,56 @@ describe("CredentialScheduler", () => {
   });
 
   it("moves AUTH_INVALID straight to INVALID, bypassing the failure counter", async () => {
-    scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    scheduler = newScheduler();
     const solo = cred({ id: "auth-invalid-cred", maxConcurrency: 1 });
     const lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
     const result = await scheduler.release(lease!, "AUTH_INVALID");
     expect(result.status).toBe("INVALID");
+  });
+
+  it("moves QUOTA_EXHAUSTED to a QUOTA_EXHAUSTED status without touching the failure counter", async () => {
+    scheduler = newScheduler();
+    const solo = cred({ id: "quota-cred", maxConcurrency: 1 });
+
+    // One real FAILURE first, so we can prove QUOTA_EXHAUSTED doesn't reset or
+    // increment the failure counter either.
+    let lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    let result = await scheduler.release(lease!, "FAILURE");
+    expect(result.consecutiveFailures).toBe(1);
+
+    const quotaResetAt = new Date(Date.now() + 3_600_000);
+    lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    result = await scheduler.release(lease!, "QUOTA_EXHAUSTED", quotaResetAt);
+    expect(result.status).toBe("QUOTA_EXHAUSTED");
+    expect(result.cooldownUntil).toEqual(quotaResetAt);
+    expect(result.consecutiveFailures).toBe(0);
+
+    // The failure counter from the earlier FAILURE release is untouched, so one more
+    // FAILURE should read back as consecutiveFailures 2, not 1 (reset) or a jump.
+    lease = await scheduler.acquire("gemini", "SCENE_IMAGE", [solo]);
+    result = await scheduler.release(lease!, "FAILURE");
+    expect(result.consecutiveFailures).toBe(2);
+  });
+
+  it("applies exactly N atomic failure increments under N concurrent FAILURE releases (no lost update, no double-escalation)", async () => {
+    scheduler = newScheduler();
+    const solo = cred({ id: "concurrent-failure-cred", maxConcurrency: 9 });
+
+    // Acquire 9 independent leases up front (maxConcurrency 9 so none are rejected),
+    // then release all 9 as FAILURE concurrently. With CONSECUTIVE_FAILURE_THRESHOLD = 3,
+    // 9 atomic increments must trip the breaker exactly 3 times (9 / 3), landing the
+    // backoff level at exactly 3 — not more (double-increment) and not less (dropped failure).
+    const leases = await Promise.all(
+      Array.from({ length: 9 }, () => scheduler.acquire("gemini", "SCENE_IMAGE", [solo])),
+    );
+    expect(leases.every((l) => l !== null)).toBe(true);
+
+    const results = await Promise.all(leases.map((lease) => scheduler.release(lease!, "FAILURE")));
+    expect(results.some((r) => r.status === "COOLDOWN")).toBe(true);
+
+    const backoffLevel = await redis.get("storyreel:cred:concurrent-failure-cred:backoffLevel");
+    expect(Number(backoffLevel)).toBe(3);
+    const failures = await redis.get("storyreel:cred:concurrent-failure-cred:failures");
+    expect(Number(failures)).toBe(0); // reset by the 9th (3rd trip) increment
   });
 });
