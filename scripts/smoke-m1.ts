@@ -29,6 +29,7 @@ import { SEED_USER_EMAIL } from "./seed";
 const WEB_URL = process.env.WEB_URL ?? "http://localhost:3000";
 const POLL_TIMEOUT_MS = 20_000;
 const POLL_INTERVAL_MS = 500;
+const REQUEST_TIMEOUT_MS = 10_000;
 
 function parseSetCookies(res: Response): Map<string, string> {
   const jar = new Map<string, string>();
@@ -52,7 +53,7 @@ function cookieHeader(jar: Map<string, string>): string {
 async function signIn(email: string): Promise<string> {
   const jar = new Map<string, string>();
 
-  const csrfRes = await fetch(`${WEB_URL}/api/auth/csrf`);
+  const csrfRes = await fetch(`${WEB_URL}/api/auth/csrf`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   if (!csrfRes.ok) throw new Error(`GET /api/auth/csrf failed: ${csrfRes.status}`);
   for (const [k, v] of parseSetCookies(csrfRes)) jar.set(k, v);
   const { csrfToken } = (await csrfRes.json()) as { csrfToken: string };
@@ -66,6 +67,7 @@ async function signIn(email: string): Promise<string> {
     },
     body: body.toString(),
     redirect: "manual",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   for (const [k, v] of parseSetCookies(signInRes)) jar.set(k, v);
 
@@ -91,6 +93,7 @@ async function createProject(cookie: string): Promise<string> {
       audience: "kids",
       brief: "Task 7 smoke test brief",
     }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (res.status !== 201) {
     throw new Error(`POST /api/projects expected 201, got ${res.status}: ${await res.text()}`);
@@ -103,6 +106,7 @@ async function generateStory(cookie: string, projectId: string): Promise<string>
   const res = await fetch(`${WEB_URL}/api/projects/${projectId}/story/generate`, {
     method: "POST",
     headers: { cookie },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (res.status !== 202 && res.status !== 200) {
     throw new Error(`POST .../story/generate expected 202, got ${res.status}: ${await res.text()}`);

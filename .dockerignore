@@ -10,3 +10,6 @@ dist
 docs/rolepod
 packages/db/src/generated
 .DS_Store
+.env
+.env.*
+!.env.example
