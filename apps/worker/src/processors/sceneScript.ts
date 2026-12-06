@@ -281,6 +281,7 @@ export async function processSceneScript(
     const sceneCount = Math.ceil(project.targetSeconds / SCENE_SECONDS);
 
     let previousScenes: { index: number; voiceover: string; continuity_note: string | null }[] = [];
+    let totalDurationSec = 0;
 
     for (let fromIndex = 1; fromIndex <= sceneCount; fromIndex += SCENE_CHUNK) {
       const toIndex = Math.min(fromIndex + SCENE_CHUNK - 1, sceneCount);
@@ -327,6 +328,8 @@ export async function processSceneScript(
       );
 
       for (const scene of batch.scenes) {
+        totalDurationSec += scene.duration_sec;
+
         const overBudget = countBurmeseSyllables(scene.voiceover) > VO_MAX_UNITS_PER_SCENE;
         if (overBudget) {
           await safeAppendJobEvent(prisma, {
@@ -373,6 +376,22 @@ export async function processSceneScript(
         voiceover: scene.voiceover,
         continuity_note: scene.continuity_note,
       }));
+    }
+
+    // ARCHITECTURE.md §4.3: the sum of every scene's duration_sec must stay
+    // within ±5% of Project.targetSeconds, in addition to the per-scene
+    // (0,5] bound already enforced by buildSceneBatchSchema. Flagged, not
+    // rejected or auto-repaired -- same JobEvent-warning pattern as the
+    // VO-budget check above.
+    const durationLowerBound = project.targetSeconds * 0.95;
+    const durationUpperBound = project.targetSeconds * 1.05;
+    if (totalDurationSec < durationLowerBound || totalDurationSec > durationUpperBound) {
+      await safeAppendJobEvent(prisma, {
+        jobId,
+        level: "warn",
+        message: "DURATION_BUDGET_EXCEEDED",
+        data: { totalDurationSec, targetSeconds: project.targetSeconds },
+      });
     }
 
     await prisma.project.update({ where: { id: projectId }, data: { status: "SCENES_READY" } });

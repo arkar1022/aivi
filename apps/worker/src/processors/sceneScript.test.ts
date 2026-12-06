@@ -134,7 +134,8 @@ describe("story queue worker (sceneScript)", () => {
   it(
     "persists all 17 Scene rows in index order, carries the first chunk's last 2 scenes into the second chunk's request, and sets status SCENES_READY",
     async () => {
-      const publisher = new RedisPublisher(connection.duplicate());
+      const publisherConnection = connection.duplicate();
+      const publisher = new RedisPublisher(publisherConnection);
       const llm = new RecordingMockLLMProvider();
 
       worker = new Worker(
@@ -175,7 +176,121 @@ describe("story queue worker (sceneScript)", () => {
         expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
       } finally {
         await worker.close();
+        publisherConnection.disconnect();
       }
+    },
+    15_000,
+  );
+});
+
+/**
+ * ARCHITECTURE.md §4.3: the sum of every scene's duration_sec must stay
+ * within ±5% of Project.targetSeconds. Own project/job/connection (separate
+ * from the describe block above) so the two scenarios -- an overrun and an
+ * in-range total -- don't share state.
+ */
+describe("story queue worker (sceneScript) duration budget", () => {
+  const connection = createConnection(REDIS_URL);
+  const DURATION_QUEUE_NAME = `scene-script-duration-test-${randomUUID()}`;
+  let queue: Queue;
+  let queueEvents: QueueEvents;
+  let worker: Worker;
+
+  beforeAll(async () => {
+    queue = new Queue(DURATION_QUEUE_NAME, { connection });
+    queueEvents = new QueueEvents(DURATION_QUEUE_NAME, { connection: createConnection(REDIS_URL) });
+    await queueEvents.waitUntilReady();
+  });
+
+  afterAll(async () => {
+    await worker?.close();
+    await queueEvents.close();
+    await queue.obliterate({ force: true }).catch(() => {});
+    await queue.close();
+    connection.disconnect();
+  });
+
+  async function runProject(targetSeconds: number) {
+    const userId = randomUUID();
+    const projectId = randomUUID();
+    const jobId = randomUUID();
+
+    await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
+    await prisma.project.create({
+      data: {
+        id: projectId,
+        userId,
+        title: "Duration budget test project",
+        status: "STORY_READY",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        targetSeconds,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A grandmother teaches her grandchild an old folk tale.",
+      },
+    });
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        type: "SCENE_SCRIPT",
+        status: "QUEUED",
+        maxAttempts: 3,
+        idempotencyKey: `test-${jobId}`,
+      },
+    });
+
+    const publisherConnection = connection.duplicate();
+    const publisher = new RedisPublisher(publisherConnection);
+    const llm = new MockLLMProvider();
+
+    worker = new Worker(
+      DURATION_QUEUE_NAME,
+      async (job) => {
+        const payload = sceneScriptPayloadSchema.parse(job.data);
+        return processSceneScript(payload, { prisma, llm, publisher });
+      },
+      { connection },
+    );
+
+    try {
+      const job = await queue.add("story-job", { jobId, projectId });
+      await job.waitUntilFinished(queueEvents, 10_000);
+      return await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
+    } finally {
+      await worker.close();
+      publisherConnection.disconnect();
+      await prisma.scene.deleteMany({ where: { projectId } });
+      await prisma.jobEvent.deleteMany({ where: { jobId } });
+      await prisma.job.deleteMany({ where: { id: jobId } });
+      await prisma.project.deleteMany({ where: { id: projectId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+    }
+  }
+
+  it(
+    // targetSeconds=47 -> sceneCount = ceil(47/5) = 10 -> fixture total =
+    // 10*5 = 50s, a 6.4% overrun of 47*1.05=49.35s.
+    "flags a JobEvent warning when the fixture's total duration overruns targetSeconds by more than 5%",
+    async () => {
+      const events = await runProject(47);
+      const warning = events.find((e) => e.message === "DURATION_BUDGET_EXCEEDED");
+      expect(warning).toBeDefined();
+      expect(warning?.level).toBe("warn");
+      expect(warning?.data).toEqual({ totalDurationSec: 50, targetSeconds: 47 });
+      expect(events.map((e) => e.message)).toEqual(["RUNNING", "DURATION_BUDGET_EXCEEDED", "SUCCEEDED"]);
+    },
+    15_000,
+  );
+
+  it(
+    // targetSeconds=50 -> sceneCount = ceil(50/5) = 10 -> fixture total =
+    // 10*5 = 50s, exactly on target (0% delta), within ±5%.
+    "does not flag a warning when the fixture's total duration is within 5% of targetSeconds",
+    async () => {
+      const events = await runProject(50);
+      expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
     },
     15_000,
   );

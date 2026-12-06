@@ -42,4 +42,10 @@ describe("characterSchema", () => {
     const { nameEn: _nameEn, ...missingNameEn } = validCharacter;
     expect(() => characterSchema.parse(missingNameEn)).toThrow();
   });
+
+  it("accepts null for nameEn and personality, matching the nullable Prisma columns", () => {
+    const parsed = characterSchema.parse({ ...validCharacter, nameEn: null, personality: null });
+    expect(parsed.nameEn).toBeNull();
+    expect(parsed.personality).toBeNull();
+  });
 });

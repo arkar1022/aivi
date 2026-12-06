@@ -5,10 +5,10 @@ export const characterSchema = z.object({
   projectId: z.string(),
   slug: z.string(), // c1..c10, stable id used in scenes
   name: z.string(),
-  nameEn: z.string(),
+  nameEn: z.string().nullable(),
   role: z.string(),
   description: z.string(),
-  personality: z.string(),
+  personality: z.string().nullable(),
   imagePrompt: z.string(), // editable
   visualAnchor: z.string(),
   voiceHint: z.string().nullable().optional(),
