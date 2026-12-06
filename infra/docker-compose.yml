@@ -14,7 +14,7 @@ services:
       POSTGRES_PASSWORD: storyreel
       POSTGRES_DB: storyreel
     ports:
-      - "5432:5432"
+      - "5434:5432"   # host 5434: 5432 is a native Postgres on this machine, 5433 is taken by another project's container
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
