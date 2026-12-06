@@ -83,17 +83,17 @@
 ### Task 5: Next.js app — auth, presigned uploads, projects API, SSE
 - **Delivers:** Auth.js wired with `user`/`admin` roles; `POST /api/projects` (create, writes to Postgres via Prisma), `POST /api/projects/:id/references` (presigned S3 PUT), `POST /api/projects/:id/story:generate` (enqueues the Task 4 placeholder job — stands in for STORY_PLAN until M2), `GET /api/projects/:id/events` (SSE fed by the Task 4 Redis pub/sub channel).
 - **Blocked by:** Task 1 (Prisma client/schemas), Task 4 (queue to enqueue into, pub/sub channel to subscribe)
-- [ ] **Files:** `apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/src/auth.ts`, `apps/web/src/app/api/auth/[...nextauth]/route.ts`, `apps/web/src/lib/s3.ts`, `apps/web/src/lib/queueClient.ts`, `apps/web/src/app/api/projects/route.ts`, `apps/web/src/app/api/projects/[id]/references/route.ts`, `apps/web/src/app/api/projects/[id]/story/generate/route.ts`, `apps/web/src/app/api/projects/[id]/events/route.ts`, `apps/web/src/app/api/projects/route.test.ts`
+- [x] **Files:** `apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/src/auth.ts`, `apps/web/src/app/api/auth/[...nextauth]/route.ts`, `apps/web/src/lib/s3.ts`, `apps/web/src/lib/queueClient.ts`, `apps/web/src/app/api/projects/route.ts`, `apps/web/src/app/api/projects/[id]/references/route.ts`, `apps/web/src/app/api/projects/[id]/story/generate/route.ts`, `apps/web/src/app/api/projects/[id]/events/route.ts`, `apps/web/src/app/api/projects/route.test.ts`
 - **Read first:** ARCHITECTURE.md §11 (API surface — exact route list and method), §2 (SSE fed by Redis pub/sub), SKILL.md Environment variables (`AUTH_SECRET`, `AUTH_URL`, `S3_*`)
-- [ ] **Change:**
-  - [ ] Auth.js credentials/role setup (`user`, `admin`), session includes role
-  - [ ] `POST /api/projects`: validate body with Task 1's Zod schema, create `Project` row with `status=DRAFT`
-  - [ ] `POST /api/projects/:id/references`: presign a scoped S3 PUT URL under `projects/{id}/refs/`
-  - [ ] `POST /api/projects/:id/story:generate`: enqueue onto the `story` BullMQ queue (idempotencyKey = sha256(type, projectId))
-  - [ ] `GET /api/projects/:id/events`: SSE stream subscribing to the project's Redis pub/sub channel, with `Last-Event-ID` support stubbed (full reconnect semantics deferred past M1, note in STATUS.md)
-- [ ] **Test / evidence:** route-handler integration tests (vitest + a test Postgres/Redis) — unauthenticated request to a protected route → 401; create project → row exists; enqueue → worker (Task 4) processes it and SSE route observes the pub/sub message
+- [x] **Change:**
+  - [x] Auth.js credentials/role setup (`user`, `admin`), session includes role
+  - [x] `POST /api/projects`: validate body with Task 1's Zod schema, create `Project` row with `status=DRAFT`
+  - [x] `POST /api/projects/:id/references`: presign a scoped S3 PUT URL under `projects/{id}/refs/`
+  - [x] `POST /api/projects/:id/story:generate`: enqueue onto the `story` BullMQ queue (idempotencyKey = sha256(type, projectId)) — built at `/story/generate` (two path segments), not the literal `:generate` colon form; see Follow-ups
+  - [x] `GET /api/projects/:id/events`: SSE stream subscribing to the project's Redis pub/sub channel, with `Last-Event-ID` support stubbed (full reconnect semantics deferred past M1, note in STATUS.md)
+- [x] **Test / evidence:** route-handler integration tests (vitest + a test Postgres/Redis) — unauthenticated request to a protected route → 401; create project → row exists; enqueue → worker (Task 4) processes it and SSE route observes the pub/sub message
 - **Proof:** creating a project then calling story:generate produces a JobEvent SUCCEEDED row within the test timeout :: `pnpm --filter @storyreel/web test`
-- [ ] **Command:** `docker compose -f infra/docker-compose.yml up -d postgres redis minio && pnpm --filter @storyreel/web test`
+- [x] **Command:** `docker compose -f infra/docker-compose.yml up -d postgres redis minio && pnpm --filter @storyreel/web test`
 - **Owner:** rolepod-builder
 
 - **Done when:** the end-to-end route test (create → enqueue → worker processes → event visible) passes.
@@ -168,9 +168,13 @@ Default: a failing **Command** → debug-issue (reproduce → minimal fix → re
 - Task 2 (`66fe77d`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-02.md · deviation: official `minio/minio`/`quay.io/minio/minio` images are pull-access-denied (verified independently 2026-12-06); substituted `cgr.dev/chainguard/minio` + `amazon/aws-cli` for the bucket-create job
 - Fix (`8d4644f`): compose postgres remapped host 5432 -> 5434 (5432 shadowed by a native Postgres on this machine, 5433 taken by another project's container); verified via `prisma db push` + Task 4's worker test over plain `localhost`, no LAN-IP workaround needed
 - Task 4 (`6251352`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-04.md
+- Task 5 (`5d2ff18`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-05.md · flagged (not fixed, see Follow-ups): auth is a dev-stage stub (email-only, no password), and no cross-user project-ownership check exists yet
 - Note: this plan file's working-tree edits were accidentally reverted once mid-build by a stray `git checkout -- docs/rolepod` (fighting the docs-mode precommit gate) and reconstructed from the task receipts + commit log immediately after; no task code or commits were affected, only this tracking file's checkboxes/log between Task 1 and Task 4.
 
 ## Follow-ups
+- **Security (surfaced by Task 5, flagged not fixed):** auth is a dev/test stub — the Credentials provider authorizes by email only (no password field exists on `User`, no Session/Account tables). Fine for M1 foundation plumbing (proves role-on-session, 401 enforcement) but must not reach a real deploy. A later task must add real password verification or swap in an OAuth provider.
+- **Security (surfaced by Task 5, flagged not fixed):** `apps/web` routes for `references`/`story/generate`/`events` check only that a session exists, not that `session.user.id === project.userId` — any authenticated user can currently act on any other user's project by id. This is a genuine IDOR gap and must be closed (NEEDS: a project-ownership guard, e.g. a shared `requireProjectOwner(session, projectId)` helper) before M1 is considered done for anything beyond local foundation testing, and at the latest before the final M1 review (`using-rolepod` R4 floor) signs off.
+- Task 5's `story:generate` route lives at `/api/projects/:id/story/generate` (two path segments, filesystem-portable), not ARCHITECTURE.md §11's literal `story:generate` colon form — any future client caller or doc referencing §11 verbatim should use the real path.
 - Task 1 modeled `costUsd`/`budgetCapUsd` as Zod `z.number()` (no native Zod Decimal type) — whichever task first does cost-ledger arithmetic (M8 budget cap, ARCHITECTURE.md §13) should re-check float precision before trusting `number` for money sums.
 - Task 2's `minio` service has no in-container healthcheck (the chainguard image ships no shell utilities to probe with); readiness is enforced only by the bucket-create job's own curl poll loop. Any future service that depends on MinIO being ready before it starts should poll `http://minio:9000/minio/health/ready` the same way, not rely on compose's healthcheck graph.
 - Per user instruction (2026-12-06): local dev runs `apps/web`/`apps/worker` via `pnpm dev`, not containerized — Docker Compose is scoped to postgres/redis/minio only. The worker Dockerfile (ffmpeg + fonts) is for later prod/CI parity; Task 7's README and docs/STATUS.md must document the `pnpm dev` path as the local workflow, not `docker compose up` for the whole stack.
