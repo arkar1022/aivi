@@ -16,16 +16,16 @@
 ### Task 1: Monorepo scaffold, Prisma schema, Zod types
 - **Delivers:** `pnpm install` + `pnpm build` succeed across all workspaces; `packages/db` has a validated Prisma schema matching ARCHITECTURE.md §5; `packages/core` has Zod schemas + TS types for Project, Character, Scene, Asset, Job, JobEvent, ProviderCredential, UsageLedger, and the enums (ProjectStatus, Layout, AssetStatus, AssetKind, AssetSource, JobType, JobStatus, CredStatus, RefTag).
 - **Blocked by:** none
-- [ ] **Files:** `package.json`, `pnpm-workspace.yaml`, `turbo.json`, `tsconfig.base.json`, `.gitignore`, `packages/core/package.json`, `packages/core/tsconfig.json`, `packages/core/src/types/index.ts`, `packages/core/src/schemas/*.ts`, `packages/core/src/schemas/*.test.ts`, `packages/db/package.json`, `packages/db/prisma/schema.prisma`, `packages/db/src/client.ts`
+- [x] **Files:** `package.json`, `pnpm-workspace.yaml`, `turbo.json`, `tsconfig.base.json`, `.gitignore`, `packages/core/package.json`, `packages/core/tsconfig.json`, `packages/core/src/types/index.ts`, `packages/core/src/schemas/*.ts`, `packages/core/src/schemas/*.test.ts`, `packages/db/package.json`, `packages/db/prisma/schema.prisma`, `packages/db/src/client.ts`
 - **Read first:** `/Users/arkar/Documents/AIViWork/Instructions/references/ARCHITECTURE.md` §5 (exact model, including the staleness rule), §1 (tech stack table)
-- [ ] **Change:**
-  - [ ] Scaffold pnpm workspace + Turborepo config, shared `tsconfig.base.json` (strict, no implicit any)
-  - [ ] Write `packages/db/prisma/schema.prisma` transcribing §5 models verbatim (field names, enum values, `@@unique([projectId, index])` on Scene, `idempotencyKey @unique` on Job)
-  - [ ] Write Zod schemas in `packages/core/src/schemas/` mirroring each Prisma model + the enums, with `z.infer` exported as the TS types
-  - [ ] Add a round-trip unit test per schema (parse a valid fixture, reject a fixture missing a required field)
-- [ ] **Test / evidence:** vitest unit tests, schema seam — round-trip parse for Project/Scene/Character/Asset/Job/ProviderCredential schemas; `prisma validate` as a mechanical check on the schema file
+- [x] **Change:**
+  - [x] Scaffold pnpm workspace + Turborepo config, shared `tsconfig.base.json` (strict, no implicit any)
+  - [x] Write `packages/db/prisma/schema.prisma` transcribing §5 models verbatim (field names, enum values, `@@unique([projectId, index])` on Scene, `idempotencyKey @unique` on Job)
+  - [x] Write Zod schemas in `packages/core/src/schemas/` mirroring each Prisma model + the enums, with `z.infer` exported as the TS types
+  - [x] Add a round-trip unit test per schema (parse a valid fixture, reject a fixture missing a required field)
+- [x] **Test / evidence:** vitest unit tests, schema seam — round-trip parse for Project/Scene/Character/Asset/Job/ProviderCredential schemas; `prisma validate` as a mechanical check on the schema file
 - **Proof:** Prisma schema matches §5 field-for-field :: `pnpm --filter @storyreel/db exec prisma validate`
-- [ ] **Command:** `pnpm --filter @storyreel/db exec prisma validate && pnpm --filter @storyreel/core test`
+- [x] **Command:** `pnpm --filter @storyreel/db exec prisma validate && pnpm --filter @storyreel/core test`
 - **Owner:** rolepod-builder
 
 - **Done when:** `prisma validate` passes and all schema round-trip tests pass.
@@ -33,15 +33,15 @@
 ### Task 2: Infra — docker-compose + worker Dockerfile
 - **Delivers:** `docker compose up` brings up postgres, redis, minio; the worker image builds with FFmpeg and Noto Sans Myanmar installed and fonts discoverable.
 - **Blocked by:** Task 1 (compose mounts `packages/db/prisma` for migrations)
-- [ ] **Files:** `infra/docker-compose.yml`, `infra/worker.Dockerfile`, `.env.example`
+- [x] **Files:** `infra/docker-compose.yml`, `infra/worker.Dockerfile`, `.env.example`
 - **Read first:** ARCHITECTURE.md §1 (storage/queue choices), §15 M1 bullet ("docker compose up, seed command, URL" expectation from KICKOFF_PROMPT.md)
-- [ ] **Change:**
-  - [ ] `docker-compose.yml`: postgres, redis, minio (+ a one-shot bucket-create job), with named volumes and healthchecks
-  - [ ] `worker.Dockerfile`: Node base, install `ffmpeg`, download/install Noto Sans Myanmar (`fc-cache` after), copy `apps/worker` + `packages/*`
-  - [ ] `.env.example` transcribing every var from SKILL.md's Environment variables block
-- [ ] **Test / evidence:** container smoke test — build the image and run `ffmpeg -version` and `fc-list` inside it
+- [x] **Change:**
+  - [x] `docker-compose.yml`: postgres, redis, minio (+ a one-shot bucket-create job), with named volumes and healthchecks
+  - [x] `worker.Dockerfile`: Node base, install `ffmpeg`, download/install Noto Sans Myanmar (`fc-cache` after), copy `apps/worker` + `packages/*`
+  - [x] `.env.example` transcribing every var from SKILL.md's Environment variables block
+- [x] **Test / evidence:** container smoke test — build the image and run `ffmpeg -version` and `fc-list` inside it
 - **Proof:** Myanmar font is present in the worker image :: `fc-list | grep -qi "Noto Sans Myanmar"`
-- [ ] **Command:** `docker compose -f infra/docker-compose.yml config -q && docker build -f infra/worker.Dockerfile -t storyreel-worker:test . && docker run --rm storyreel-worker:test sh -c "ffmpeg -version && fc-list | grep -qi 'Noto Sans Myanmar'"`
+- [x] **Command:** `docker compose -f infra/docker-compose.yml config -q && docker build -f infra/worker.Dockerfile -t storyreel-worker:test . && docker run --rm storyreel-worker:test sh -c "ffmpeg -version && fc-list | grep -qi 'Noto Sans Myanmar'"`
 - **Owner:** rolepod-builder
 
 - **Done when:** the command above exits 0.
@@ -49,17 +49,17 @@
 ### Task 3: Provider interfaces, mock providers, credential scheduler
 - **Delivers:** `ImageProvider`/`VideoProvider`/`TTSProvider`/`LLMProvider` interfaces and `ProviderError` exactly per SKILL.md's provider interfaces block; one mock implementation per interface (`MOCK_PROVIDERS=true` fixture behavior, with injectable error codes); `runWithProviders` retry/fallback orchestrator; `credentialScheduler.acquire/release` per ARCHITECTURE.md §8.1 (Redis-backed lease, circuit breaker, priority/inFlight/usedToday ordering).
 - **Blocked by:** Task 1 (ProviderCredential type, ProviderError codes consumed here)
-- [ ] **Files:** `packages/core/src/providers/types.ts`, `packages/core/src/providers/ProviderError.ts`, `packages/core/src/providers/mock/mockImageProvider.ts`, `packages/core/src/providers/mock/mockVideoProvider.ts`, `packages/core/src/providers/mock/mockTTSProvider.ts`, `packages/core/src/providers/mock/mockLLMProvider.ts`, `packages/core/src/pipeline/runWithProviders.ts`, `packages/core/src/pipeline/credentialScheduler.ts`, `packages/core/src/pipeline/credentialScheduler.test.ts`, `packages/core/src/pipeline/runWithProviders.test.ts`
+- [x] **Files:** `packages/core/src/providers/types.ts`, `packages/core/src/providers/ProviderError.ts`, `packages/core/src/providers/mock/mockImageProvider.ts`, `packages/core/src/providers/mock/mockVideoProvider.ts`, `packages/core/src/providers/mock/mockTTSProvider.ts`, `packages/core/src/providers/mock/mockLLMProvider.ts`, `packages/core/src/pipeline/runWithProviders.ts`, `packages/core/src/pipeline/credentialScheduler.ts`, `packages/core/src/pipeline/credentialScheduler.test.ts`, `packages/core/src/pipeline/runWithProviders.test.ts`
 - **Read first:** SKILL.md "Provider interfaces" code block (copy verbatim, do not paraphrase), ARCHITECTURE.md §8.1 (scheduler pseudocode) and §8.2 (error code → action table)
-- [ ] **Change:**
-  - [ ] Transcribe the interfaces and `ProviderError` class verbatim from SKILL.md
-  - [ ] Mock providers: each returns a fixture buffer/JSON after a configurable delay; accept an injected `ProviderError` code via test hook for fault-injection tests
-  - [ ] `credentialScheduler.acquire`: filters by status/cooldown/concurrency/dailyLimit, orders by priority asc/inFlight asc/usedToday asc, atomic Redis increment (Lua script) with lease TTL
-  - [ ] `credentialScheduler.release`: decrements inFlight, applies circuit breaker (3 consecutive failures → COOLDOWN with exponential backoff 1m/5m/15m/1h; AUTH_INVALID → INVALID)
-  - [ ] `runWithProviders`: given a provider list ordered by priority, retries per §8.2's maxAttempts/backoff table, advances to next credential/provider on fallback-eligible codes
-- [ ] **Test / evidence:** unit tests against a real local Redis (docker-compose) — scheduler ordering, lease expiry on simulated crash (TTL elapses → credential releasable again), circuit breaker transition after 3 failures, `runWithProviders` falls back across 2 mock providers when the first returns `PROVIDER_UNAVAILABLE`
+- [x] **Change:**
+  - [x] Transcribe the interfaces and `ProviderError` class verbatim from SKILL.md
+  - [x] Mock providers: each returns a fixture buffer/JSON after a configurable delay; accept an injected `ProviderError` code via test hook for fault-injection tests
+  - [x] `credentialScheduler.acquire`: filters by status/cooldown/concurrency/dailyLimit, orders by priority asc/inFlight asc/usedToday asc, atomic Redis increment (Lua script) with lease TTL
+  - [x] `credentialScheduler.release`: decrements inFlight, applies circuit breaker (3 consecutive failures → COOLDOWN with exponential backoff 1m/5m/15m/1h; AUTH_INVALID → INVALID)
+  - [x] `runWithProviders`: given a provider list ordered by priority, retries per §8.2's maxAttempts/backoff table, advances to next credential/provider on fallback-eligible codes
+- [x] **Test / evidence:** unit tests against a real local Redis (docker-compose) — scheduler ordering, lease expiry on simulated crash (TTL elapses → credential releasable again), circuit breaker transition after 3 failures, `runWithProviders` falls back across 2 mock providers when the first returns `PROVIDER_UNAVAILABLE`
 - **Proof:** 3 consecutive mock failures move a credential to COOLDOWN :: `pnpm --filter @storyreel/core test -- credentialScheduler`
-- [ ] **Command:** `docker compose -f infra/docker-compose.yml up -d redis && pnpm --filter @storyreel/core test`
+- [x] **Command:** `docker compose -f infra/docker-compose.yml up -d redis && pnpm --filter @storyreel/core test`
 - **Owner:** rolepod-builder
 
 - **Done when:** all scheduler and runWithProviders tests pass against live Redis.
@@ -67,15 +67,15 @@
 ### Task 4: BullMQ worker skeleton, named queues, SSE publisher
 - **Delivers:** `apps/worker` boots, registers the named queues from ARCHITECTURE.md §2 (`story · character-image · scene-image · video · tts · fit-check · render · zip`), processes a placeholder job end to end using a mock `LLMProvider`, writes a `JobEvent` row per state transition, and publishes progress to a Redis pub/sub channel apps/web will read.
 - **Blocked by:** Task 1 (Job/JobEvent schema), Task 3 (provider interfaces + scheduler), Task 2 (Redis must be up for the integration test)
-- [ ] **Files:** `apps/worker/package.json`, `apps/worker/tsconfig.json`, `apps/worker/src/index.ts`, `apps/worker/src/queues.ts`, `apps/worker/src/processors/mockStoryPlan.ts`, `apps/worker/src/lib/redisPubSub.ts`, `apps/worker/src/lib/jobEvents.ts`, `apps/worker/src/processors/mockStoryPlan.test.ts`
+- [x] **Files:** `apps/worker/package.json`, `apps/worker/tsconfig.json`, `apps/worker/src/index.ts`, `apps/worker/src/queues.ts`, `apps/worker/src/processors/mockStoryPlan.ts`, `apps/worker/src/lib/redisPubSub.ts`, `apps/worker/src/lib/jobEvents.ts`, `apps/worker/src/processors/mockStoryPlan.test.ts`
 - **Read first:** ARCHITECTURE.md §2 (architecture diagram, queue names), §4.1 (STORY_PLAN stage shape, for the placeholder processor's contract)
-- [ ] **Change:**
-  - [ ] `queues.ts`: declare one BullMQ `Queue` per stage name above, shared connection from `REDIS_URL`
-  - [ ] `mockStoryPlan.ts` processor: on job start, write `JobEvent(level=info, message="RUNNING")`, call the mock `LLMProvider.json(...)` from Task 3, on success write `JobEvent(SUCCEEDED)` and publish a pub/sub message `{projectId, type, status}`; on thrown `ProviderError` write `JobEvent(FAILED, errorCode)`
-  - [ ] `index.ts`: boots one `Worker` per queue, graceful shutdown on SIGTERM
-- [ ] **Test / evidence:** integration test — enqueue a job on the `story` queue, assert a `JobEvent` row sequence (RUNNING → SUCCEEDED) is written and a pub/sub message is received by a test subscriber, against live Postgres+Redis from docker-compose
+- [x] **Change:**
+  - [x] `queues.ts`: declare one BullMQ `Queue` per stage name above, shared connection from `REDIS_URL`
+  - [x] `mockStoryPlan.ts` processor: on job start, write `JobEvent(level=info, message="RUNNING")`, call the mock `LLMProvider.json(...)` from Task 3, on success write `JobEvent(SUCCEEDED)` and publish a pub/sub message `{projectId, type, status}`; on thrown `ProviderError` write `JobEvent(FAILED, errorCode)`
+  - [x] `index.ts`: boots one `Worker` per queue, graceful shutdown on SIGTERM
+- [x] **Test / evidence:** integration test — enqueue a job on the `story` queue, assert a `JobEvent` row sequence (RUNNING → SUCCEEDED) is written and a pub/sub message is received by a test subscriber, against live Postgres+Redis from docker-compose
 - **Proof:** a job's events show RUNNING then SUCCEEDED and a progress message is published :: `pnpm --filter @storyreel/worker test`
-- [ ] **Command:** `docker compose -f infra/docker-compose.yml up -d postgres redis && pnpm --filter @storyreel/worker test`
+- [x] **Command:** `docker compose -f infra/docker-compose.yml up -d postgres redis && pnpm --filter @storyreel/worker test`
 - **Owner:** rolepod-builder
 
 - **Done when:** the integration test passes against live Postgres + Redis.
@@ -162,9 +162,23 @@ Default: a failing **Command** → debug-issue (reproduce → minimal fix → re
 - Scope creep into M2 (real STORY_PLAN prompt, real Gemini/Wan/Azure adapters) → explicitly out of scope; Task 4/5's processor is a placeholder mock-LLM echo, not the real Story Planner prompt from AGENT_PROMPTS.md §2.
 
 ## Changes during build
-(empty until build starts)
+- Plan base: `ddc556e6ba1c41c4a7bb262ac71d5f2a33e399e9`
+- Task 1 (`cac532f`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-01.md
+- Task 3 (`6b8b329`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-03.md
+- Task 2 (`66fe77d`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-02.md · deviation: official `minio/minio`/`quay.io/minio/minio` images are pull-access-denied (verified independently 2026-12-06); substituted `cgr.dev/chainguard/minio` + `amazon/aws-cli` for the bucket-create job
+- Fix (`8d4644f`): compose postgres remapped host 5432 -> 5434 (5432 shadowed by a native Postgres on this machine, 5433 taken by another project's container); verified via `prisma db push` + Task 4's worker test over plain `localhost`, no LAN-IP workaround needed
+- Task 4 (`6251352`): VERIFIED -> docs/rolepod/tasks/2026-12-06-m1-foundation/task-04.md
+- Note: this plan file's working-tree edits were accidentally reverted once mid-build by a stray `git checkout -- docs/rolepod` (fighting the docs-mode precommit gate) and reconstructed from the task receipts + commit log immediately after; no task code or commits were affected, only this tracking file's checkboxes/log between Task 1 and Task 4.
 
 ## Follow-ups
+- Task 1 modeled `costUsd`/`budgetCapUsd` as Zod `z.number()` (no native Zod Decimal type) — whichever task first does cost-ledger arithmetic (M8 budget cap, ARCHITECTURE.md §13) should re-check float precision before trusting `number` for money sums.
+- Task 2's `minio` service has no in-container healthcheck (the chainguard image ships no shell utilities to probe with); readiness is enforced only by the bucket-create job's own curl poll loop. Any future service that depends on MinIO being ready before it starts should poll `http://minio:9000/minio/health/ready` the same way, not rely on compose's healthcheck graph.
+- Per user instruction (2026-12-06): local dev runs `apps/web`/`apps/worker` via `pnpm dev`, not containerized — Docker Compose is scoped to postgres/redis/minio only. The worker Dockerfile (ffmpeg + fonts) is for later prod/CI parity; Task 7's README and docs/STATUS.md must document the `pnpm dev` path as the local workflow, not `docker compose up` for the whole stack.
+- Task 3's `credentialScheduler.acquire/release` is Redis-only (no DB access from `packages/core`); it returns status/cooldown/consecutiveFailures for the caller to persist onto `ProviderCredential`. Task 4's worker code must always persist `release()`'s return before the next DB read, or DB status silently drifts from Redis truth.
+- Task 3's §8.2 fallback-vs-terminal error-code split is a prose reading (ARCHITECTURE.md has no literal pseudocode there, unlike §8.1) — Task 4/5 should sanity-check `runWithProviders`'s classification once real provider adapters exist.
+- Task 3's circuit-breaker backoff level never auto-resets except on a `SUCCESS` release — confirm this matches the admin UI's expectations in Task 6.
+- Task 4's 7 non-`story` queues get a no-op placeholder processor (queue exists and is observable, not a finished stage) — don't mistake the no-op for real work when building their owning tasks later.
+- Task 4 flagged: ARCHITECTURE.md §5's `JobType` enum has `SCENE_SCRIPT` with no dedicated queue in §2's 8-queue diagram — presumably runs on the `story` queue; whichever task builds `SCENE_SCRIPT` should confirm this.
 - Real provider adapters (Gemini, fal/Replicate/HF Space, Azure/edge-tts, OpenAI) — parked for M2/M3/M4/M5 per ARCHITECTURE.md §15.
 - Full SSE `Last-Event-ID` reconnect semantics — stubbed in Task 5, full behavior needed by ARCHITECTURE.md §14 edge case "Network drop on client."
 - Rate limiting per user, moderation pipeline, budget cap enforcement — ARCHITECTURE.md §12/§8.2, scheduled for M8 Hardening.
