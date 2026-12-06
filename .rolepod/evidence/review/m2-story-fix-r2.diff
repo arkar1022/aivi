@@ -1,0 +1,213 @@
+diff --git a/apps/worker/src/processors/sceneScript.test.ts b/apps/worker/src/processors/sceneScript.test.ts
+index 954a96b..d568b26 100644
+--- a/apps/worker/src/processors/sceneScript.test.ts
++++ b/apps/worker/src/processors/sceneScript.test.ts
+@@ -134,7 +134,8 @@ describe("story queue worker (sceneScript)", () => {
+   it(
+     "persists all 17 Scene rows in index order, carries the first chunk's last 2 scenes into the second chunk's request, and sets status SCENES_READY",
+     async () => {
+-      const publisher = new RedisPublisher(connection.duplicate());
++      const publisherConnection = connection.duplicate();
++      const publisher = new RedisPublisher(publisherConnection);
+       const llm = new RecordingMockLLMProvider();
+ 
+       worker = new Worker(
+@@ -175,8 +176,122 @@ describe("story queue worker (sceneScript)", () => {
+         expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
+       } finally {
+         await worker.close();
++        publisherConnection.disconnect();
+       }
+     },
+     15_000,
+   );
+ });
++
++/**
++ * ARCHITECTURE.md §4.3: the sum of every scene's duration_sec must stay
++ * within ±5% of Project.targetSeconds. Own project/job/connection (separate
++ * from the describe block above) so the two scenarios -- an overrun and an
++ * in-range total -- don't share state.
++ */
++describe("story queue worker (sceneScript) duration budget", () => {
++  const connection = createConnection(REDIS_URL);
++  const DURATION_QUEUE_NAME = `scene-script-duration-test-${randomUUID()}`;
++  let queue: Queue;
++  let queueEvents: QueueEvents;
++  let worker: Worker;
++
++  beforeAll(async () => {
++    queue = new Queue(DURATION_QUEUE_NAME, { connection });
++    queueEvents = new QueueEvents(DURATION_QUEUE_NAME, { connection: createConnection(REDIS_URL) });
++    await queueEvents.waitUntilReady();
++  });
++
++  afterAll(async () => {
++    await worker?.close();
++    await queueEvents.close();
++    await queue.obliterate({ force: true }).catch(() => {});
++    await queue.close();
++    connection.disconnect();
++  });
++
++  async function runProject(targetSeconds: number) {
++    const userId = randomUUID();
++    const projectId = randomUUID();
++    const jobId = randomUUID();
++
++    await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
++    await prisma.project.create({
++      data: {
++        id: projectId,
++        userId,
++        title: "Duration budget test project",
++        status: "STORY_READY",
++        layout: "LANDSCAPE",
++        style: "2D cartoon",
++        targetSeconds,
++        genre: "folk tale",
++        audience: "kids",
++        brief: "A grandmother teaches her grandchild an old folk tale.",
++      },
++    });
++    await prisma.job.create({
++      data: {
++        id: jobId,
++        projectId,
++        type: "SCENE_SCRIPT",
++        status: "QUEUED",
++        maxAttempts: 3,
++        idempotencyKey: `test-${jobId}`,
++      },
++    });
++
++    const publisherConnection = connection.duplicate();
++    const publisher = new RedisPublisher(publisherConnection);
++    const llm = new MockLLMProvider();
++
++    worker = new Worker(
++      DURATION_QUEUE_NAME,
++      async (job) => {
++        const payload = sceneScriptPayloadSchema.parse(job.data);
++        return processSceneScript(payload, { prisma, llm, publisher });
++      },
++      { connection },
++    );
++
++    try {
++      const job = await queue.add("story-job", { jobId, projectId });
++      await job.waitUntilFinished(queueEvents, 10_000);
++      return await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
++    } finally {
++      await worker.close();
++      publisherConnection.disconnect();
++      await prisma.scene.deleteMany({ where: { projectId } });
++      await prisma.jobEvent.deleteMany({ where: { jobId } });
++      await prisma.job.deleteMany({ where: { id: jobId } });
++      await prisma.project.deleteMany({ where: { id: projectId } });
++      await prisma.user.deleteMany({ where: { id: userId } });
++    }
++  }
++
++  it(
++    // targetSeconds=47 -> sceneCount = ceil(47/5) = 10 -> fixture total =
++    // 10*5 = 50s, a 6.4% overrun of 47*1.05=49.35s.
++    "flags a JobEvent warning when the fixture's total duration overruns targetSeconds by more than 5%",
++    async () => {
++      const events = await runProject(47);
++      const warning = events.find((e) => e.message === "DURATION_BUDGET_EXCEEDED");
++      expect(warning).toBeDefined();
++      expect(warning?.level).toBe("warn");
++      expect(warning?.data).toEqual({ totalDurationSec: 50, targetSeconds: 47 });
++      expect(events.map((e) => e.message)).toEqual(["RUNNING", "DURATION_BUDGET_EXCEEDED", "SUCCEEDED"]);
++    },
++    15_000,
++  );
++
++  it(
++    // targetSeconds=50 -> sceneCount = ceil(50/5) = 10 -> fixture total =
++    // 10*5 = 50s, exactly on target (0% delta), within ±5%.
++    "does not flag a warning when the fixture's total duration is within 5% of targetSeconds",
++    async () => {
++      const events = await runProject(50);
++      expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
++    },
++    15_000,
++  );
++});
+diff --git a/apps/worker/src/processors/sceneScript.ts b/apps/worker/src/processors/sceneScript.ts
+index 6b82aed..1b738a1 100644
+--- a/apps/worker/src/processors/sceneScript.ts
++++ b/apps/worker/src/processors/sceneScript.ts
+@@ -281,6 +281,7 @@ export async function processSceneScript(
+     const sceneCount = Math.ceil(project.targetSeconds / SCENE_SECONDS);
+ 
+     let previousScenes: { index: number; voiceover: string; continuity_note: string | null }[] = [];
++    let totalDurationSec = 0;
+ 
+     for (let fromIndex = 1; fromIndex <= sceneCount; fromIndex += SCENE_CHUNK) {
+       const toIndex = Math.min(fromIndex + SCENE_CHUNK - 1, sceneCount);
+@@ -327,6 +328,8 @@ export async function processSceneScript(
+       );
+ 
+       for (const scene of batch.scenes) {
++        totalDurationSec += scene.duration_sec;
++
+         const overBudget = countBurmeseSyllables(scene.voiceover) > VO_MAX_UNITS_PER_SCENE;
+         if (overBudget) {
+           await safeAppendJobEvent(prisma, {
+@@ -375,6 +378,22 @@ export async function processSceneScript(
+       }));
+     }
+ 
++    // ARCHITECTURE.md §4.3: the sum of every scene's duration_sec must stay
++    // within ±5% of Project.targetSeconds, in addition to the per-scene
++    // (0,5] bound already enforced by buildSceneBatchSchema. Flagged, not
++    // rejected or auto-repaired -- same JobEvent-warning pattern as the
++    // VO-budget check above.
++    const durationLowerBound = project.targetSeconds * 0.95;
++    const durationUpperBound = project.targetSeconds * 1.05;
++    if (totalDurationSec < durationLowerBound || totalDurationSec > durationUpperBound) {
++      await safeAppendJobEvent(prisma, {
++        jobId,
++        level: "warn",
++        message: "DURATION_BUDGET_EXCEEDED",
++        data: { totalDurationSec, targetSeconds: project.targetSeconds },
++      });
++    }
++
+     await prisma.project.update({ where: { id: projectId }, data: { status: "SCENES_READY" } });
+ 
+     await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED" });
+diff --git a/packages/core/src/schemas/character.test.ts b/packages/core/src/schemas/character.test.ts
+index 5c04bd3..0c59893 100644
+--- a/packages/core/src/schemas/character.test.ts
++++ b/packages/core/src/schemas/character.test.ts
+@@ -42,4 +42,10 @@ describe("characterSchema", () => {
+     const { nameEn: _nameEn, ...missingNameEn } = validCharacter;
+     expect(() => characterSchema.parse(missingNameEn)).toThrow();
+   });
++
++  it("accepts null for nameEn and personality, matching the nullable Prisma columns", () => {
++    const parsed = characterSchema.parse({ ...validCharacter, nameEn: null, personality: null });
++    expect(parsed.nameEn).toBeNull();
++    expect(parsed.personality).toBeNull();
++  });
+ });
+diff --git a/packages/core/src/schemas/character.ts b/packages/core/src/schemas/character.ts
+index bbf7f5e..d46a5b4 100644
+--- a/packages/core/src/schemas/character.ts
++++ b/packages/core/src/schemas/character.ts
+@@ -5,10 +5,10 @@ export const characterSchema = z.object({
+   projectId: z.string(),
+   slug: z.string(), // c1..c10, stable id used in scenes
+   name: z.string(),
+-  nameEn: z.string(),
++  nameEn: z.string().nullable(),
+   role: z.string(),
+   description: z.string(),
+-  personality: z.string(),
++  personality: z.string().nullable(),
+   imagePrompt: z.string(), // editable
+   visualAnchor: z.string(),
+   voiceHint: z.string().nullable().optional(),
