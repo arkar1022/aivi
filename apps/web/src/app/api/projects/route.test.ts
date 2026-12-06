@@ -12,7 +12,8 @@ import { createConnection } from "@storyreel/worker/src/queues";
 import { RedisPublisher, projectEventsChannel } from "@storyreel/worker/src/lib/redisPubSub";
 import { storyPlanPayloadSchema, processStoryPlan } from "@storyreel/worker/src/processors/storyPlan";
 import { characterImagePayloadSchema, processCharacterImage } from "@storyreel/worker/src/processors/characterImage";
-import { createS3Client, s3Bucket } from "@storyreel/worker/src/lib/s3";
+import { sceneImagePayloadSchema, processSceneImage } from "@storyreel/worker/src/processors/sceneImage";
+import { createS3Client, s3Bucket, putObject } from "@storyreel/worker/src/lib/s3";
 
 import { POST as createProject } from "./route";
 import { GET as getProject, PATCH as patchProject } from "./[id]/route";
@@ -21,6 +22,7 @@ import { POST as presignReference } from "./[id]/references/route";
 import { POST as generateStory } from "./[id]/story/generate/route";
 import { POST as generateScenes } from "./[id]/scenes/generate/route";
 import { POST as generateCharacters } from "./[id]/characters/generate/route";
+import { POST as runScenes } from "./[id]/scenes/run/route";
 import { GET as subscribeEvents } from "./[id]/events/route";
 import { POST as approveStory } from "../../../app/projects/[id]/story/approve/route";
 import { POST as approveScenes } from "../../../app/projects/[id]/scenes/approve/route";
@@ -67,6 +69,9 @@ describe("apps/web projects API routes", () => {
   let characterImageQueue: Queue;
   let characterImageQueueEvents: QueueEvents;
   let characterImageWorker: Worker;
+  let sceneImageQueue: Queue;
+  let sceneImageQueueEvents: QueueEvents;
+  let sceneImageWorker: Worker;
   let generateImageSpy: MockInstance;
   let s3: S3Client;
 
@@ -122,6 +127,20 @@ describe("apps/web projects API routes", () => {
       },
       { connection },
     );
+
+    sceneImageQueue = new Queue("scene-image", { connection });
+    sceneImageQueueEvents = new QueueEvents("scene-image", { connection: createConnection(REDIS_URL) });
+    await sceneImageQueueEvents.waitUntilReady();
+
+    sceneImageWorker = new Worker(
+      "scene-image",
+      async (job) => {
+        const payload = sceneImagePayloadSchema.parse(job.data);
+        const publisher = new RedisPublisher(connection.duplicate());
+        return processSceneImage(payload, { prisma, publisher, s3 });
+      },
+      { connection },
+    );
   });
 
   afterAll(async () => {
@@ -134,10 +153,17 @@ describe("apps/web projects API routes", () => {
     await characterImageQueueEvents?.close();
     await characterImageQueue?.obliterate({ force: true }).catch(() => {});
     await characterImageQueue?.close();
+    await sceneImageWorker?.close();
+    await sceneImageQueueEvents?.close();
+    await sceneImageQueue?.obliterate({ force: true }).catch(() => {});
+    await sceneImageQueue?.close();
     if (projectId) {
       await prisma.asset.deleteMany({ where: { projectId } });
       await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
       await prisma.job.deleteMany({ where: { projectId } });
+      // scenes:run tests below persist real Scene rows (FK-restricted on
+      // Project) -- clear them before the character/project deletes.
+      await prisma.scene.deleteMany({ where: { projectId } });
       // processStoryPlan persists Character rows (FK-restricted on
       // Project) -- clear them before the project delete below.
       await prisma.character.deleteMany({ where: { projectId } });
@@ -616,6 +642,154 @@ describe("apps/web projects API routes", () => {
         method: "POST",
       });
       const res = await generateCharacters(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.error).toBe("NOT_FOUND");
+    } finally {
+      await prisma.user.deleteMany({ where: { id: otherUserId } });
+    }
+  });
+
+  it("rejects POST /scenes/run with an unsupported stage value as a 400, not a silent no-op", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+      method: "POST",
+      body: JSON.stringify({ stages: ["clip"] }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await runScenes(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe("VALIDATION_ERROR");
+  });
+
+  it(
+    "enqueues scenes:run{stages:['image']}, the real worker processes a scene with a locked character, " +
+      "and it ends with a processed Asset and Scene.imageStatus=SUCCEEDED",
+    async () => {
+      mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+      const sceneCharacterId = randomUUID();
+      const lockedAssetId = randomUUID();
+      const sceneId = randomUUID();
+      const lockedAssetKey = `projects/${projectId}/characters/${sceneCharacterId}/${lockedAssetId}.png`;
+
+      await putObject(lockedAssetKey, FIXTURE_PNG, "image/png", { client: s3 });
+      await prisma.asset.create({
+        data: {
+          id: lockedAssetId,
+          projectId,
+          characterId: sceneCharacterId,
+          kind: "CHARACTER_IMAGE",
+          source: "GENERATED",
+          storageKey: lockedAssetKey,
+          mime: "image/png",
+          inputHash: "fixture-hash-route-test",
+          params: {},
+          version: 1,
+        },
+      });
+      await prisma.character.create({
+        data: {
+          id: sceneCharacterId,
+          projectId,
+          slug: "run-c1",
+          name: "Run Test Character",
+          nameEn: "Run Test Character",
+          role: "protagonist",
+          description: "A character for the scenes:run route test.",
+          imagePrompt: "Full body character reference sheet.",
+          visualAnchor: "A test character.",
+          referenceImageIds: [],
+          lockedAssetId,
+          order: 0,
+        },
+      });
+      await prisma.scene.create({
+        data: {
+          id: sceneId,
+          projectId,
+          index: 0,
+          durationSec: 5,
+          characterSlugs: ["run-c1"],
+          setting: "a test setting",
+          voiceover: "A test line.",
+          imagePrompt: "The character stands in a test setting.",
+          motionPrompt: "slow pan",
+          imageStatus: "PENDING",
+          clipStatus: "PENDING",
+          audioStatus: "PENDING",
+        },
+      });
+
+      try {
+        const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+          method: "POST",
+          body: JSON.stringify({ stages: ["image"], ids: [sceneId] }),
+          headers: { "content-type": "application/json" },
+        });
+
+        const res = await runScenes(req, { params: Promise.resolve({ id: projectId }) });
+        expect(res.status).toBe(202);
+        const body = await res.json();
+        expect(body.jobs).toHaveLength(1);
+        expect(body.jobs[0].type).toBe("SCENE_IMAGE");
+        expect(body.jobs[0].status).toBe("QUEUED");
+
+        const queuedScene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+        expect(queuedScene.imageStatus).toBe("QUEUED");
+
+        const bullJob = await sceneImageQueue.getJob(body.jobs[0].id);
+        if (bullJob) {
+          await bullJob.waitUntilFinished(sceneImageQueueEvents, 10_000);
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+
+        const asset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "SCENE_IMAGE" } });
+        expect(asset.projectId).toBe(projectId);
+        const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
+        expect(object.ContentLength).toBeGreaterThan(0);
+
+        const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+        expect(scene.imageStatus).toBe("SUCCEEDED");
+        expect(scene.selectedImageId).toBe(asset.id);
+
+        // Repeat call returns the same Job (per-scene idempotency key).
+        const req2 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+          method: "POST",
+          body: JSON.stringify({ stages: ["image"], ids: [sceneId] }),
+          headers: { "content-type": "application/json" },
+        });
+        const res2 = await runScenes(req2, { params: Promise.resolve({ id: projectId }) });
+        expect(res2.status).toBe(202);
+        const body2 = await res2.json();
+        expect(body2.jobs[0].id).toBe(body.jobs[0].id);
+      } finally {
+        await prisma.asset.deleteMany({ where: { sceneId } });
+        await prisma.jobEvent.deleteMany({ where: { job: { sceneId } } });
+        await prisma.job.deleteMany({ where: { sceneId } });
+        await prisma.scene.deleteMany({ where: { id: sceneId } });
+        await prisma.character.deleteMany({ where: { id: sceneCharacterId } });
+      }
+    },
+    15_000,
+  );
+
+  it("returns 404 (not 403) when a second user requests another user's project's scenes/run", async () => {
+    const otherUserId = randomUUID();
+    await prisma.user.create({
+      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
+    });
+    try {
+      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
+      const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+        method: "POST",
+        body: JSON.stringify({ stages: ["image"] }),
+        headers: { "content-type": "application/json" },
+      });
+      const res = await runScenes(req, { params: Promise.resolve({ id: projectId }) });
       expect(res.status).toBe(404);
       const body = await res.json();
       expect(body.error).toBe("NOT_FOUND");
