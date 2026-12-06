@@ -35,3 +35,7 @@
 {"ts": "2026-12-06T20:44:24+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-reviewer", "name": "?", "model": "inherit", "override": "none"}
 {"ts": "2026-12-06T20:45:36+00:00", "phase": "gate", "decision": "soft", "tests": 0, "risk": 0, "reviewers": 1, "strong": 0, "head": "5ee0de4f5cb6c82a50d7d9cec22656e1b6b08c78"}
 {"ts":"2026-12-07T03:50:00+07:00","phase":"review","verdict":"APPROVED-WITH-NITS","blockers":0}
+{"ts": "2026-12-06T20:47:51+00:00", "phase": "gate", "decision": "soft", "tests": 4, "risk": 0, "reviewers": 0, "strong": 0, "head": "254dd66e113524a04835e25ecd94772268f3c6f9"}
+{"ts": "2026-12-06T20:48:03+00:00", "phase": "gate", "decision": "soft", "tests": 2, "risk": 0, "reviewers": 0, "strong": 0, "head": "127af77877a872b9de9e9398de2bea49c08cadb4"}
+{"ts": "2026-12-06T20:48:53+00:00", "phase": "gate", "decision": "soft", "tests": 2, "risk": 0, "reviewers": 0, "strong": 0, "head": "84750d337672ccdb04d2779be28b0939b2bf238c"}
+{"ts": "2026-12-06T20:48:59+00:00", "phase": "gate", "decision": "soft", "tests": 2, "risk": 0, "reviewers": 0, "strong": 0, "head": "97eadfb2e25f9950651196e9c639da62e6720a31"}
