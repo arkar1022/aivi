@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 /**
@@ -37,4 +37,20 @@ export async function presignPutUrl(
     ContentType: opts.contentType,
   });
   return getSignedUrl(client, command, { expiresIn: opts.expiresInSec ?? 900 });
+}
+
+/**
+ * Presigns a short-lived GET URL for `key` — the bucket has no public-read
+ * policy (infra/docker-compose.yml's `minio-create-bucket` job only runs
+ * `s3 mb`, nothing else), so an `Asset`'s `storageKey` is never directly
+ * browser-fetchable; a route checking project ownership redirects here
+ * instead of exposing the bucket itself.
+ */
+export async function presignGetUrl(
+  key: string,
+  opts: { expiresInSec?: number; client?: S3Client } = {},
+): Promise<string> {
+  const client = opts.client ?? createS3Client();
+  const command = new GetObjectCommand({ Bucket: s3Bucket(), Key: key });
+  return getSignedUrl(client, command, { expiresIn: opts.expiresInSec ?? 300 });
 }
