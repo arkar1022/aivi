@@ -29,8 +29,10 @@ installs ffmpeg + Noto Sans Myanmar, exists for later prod/CI parity
 only.)
 
 ```bash
-# 1. Start the data stores only
-docker compose -f infra/docker-compose.yml up -d postgres redis minio
+# 1. Start the data stores only (minio-create-bucket is a one-shot job
+#    that creates the "storyreel" bucket -- without it, any real S3
+#    upload/putObject fails with "bucket does not exist")
+docker compose -f infra/docker-compose.yml up -d postgres redis minio minio-create-bucket
 
 # 2. Install dependencies
 pnpm install

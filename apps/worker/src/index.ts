@@ -5,6 +5,7 @@ import { QUEUE_NAMES, createConnection, type QueueName } from "./queues";
 import { RedisPublisher } from "./lib/redisPubSub";
 import { storyPlanPayloadSchema, processStoryPlan } from "./processors/storyPlan";
 import { sceneScriptPayloadSchema, processSceneScript } from "./processors/sceneScript";
+import { characterImagePayloadSchema, processCharacterImage } from "./processors/characterImage";
 
 /**
  * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). The `story`
@@ -44,6 +45,15 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
             return processSceneScript(payload, { prisma, llm, publisher });
           }
           return undefined;
+        },
+        { connection },
+      );
+    } else if (name === "character-image") {
+      workers[name] = new Worker(
+        name,
+        async (job) => {
+          const payload = characterImagePayloadSchema.parse(job.data);
+          return processCharacterImage(payload, { prisma, publisher });
         },
         { connection },
       );

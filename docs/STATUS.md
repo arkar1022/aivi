@@ -84,8 +84,11 @@ the data stores only (Postgres, Redis, MinIO); the worker's Dockerfile
 (ffmpeg + fonts) exists for later prod/CI parity, not local dev.
 
 ```bash
-# 1. Data stores only
-docker compose -f infra/docker-compose.yml up -d postgres redis minio
+# 1. Data stores only (minio-create-bucket is a one-shot job that creates
+#    the "storyreel" bucket -- a real S3 upload/putObject fails without it;
+#    this was a long-latent gap, only surfaced once M3 started doing real
+#    putObject calls against MinIO)
+docker compose -f infra/docker-compose.yml up -d postgres redis minio minio-create-bucket
 
 # 2. Install deps
 pnpm install

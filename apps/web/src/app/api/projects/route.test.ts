@@ -1,14 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
 import { NextRequest } from "next/server";
 import { Queue, QueueEvents, Worker } from "bullmq";
-import { MockLLMProvider } from "@storyreel/core";
+import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import { MockImageProvider, MockLLMProvider } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 // Real Task 4 worker pieces — subpath imports (not the `@storyreel/worker`
 // package root, whose `main` boots process-level workers on import).
 import { createConnection } from "@storyreel/worker/src/queues";
 import { RedisPublisher, projectEventsChannel } from "@storyreel/worker/src/lib/redisPubSub";
 import { storyPlanPayloadSchema, processStoryPlan } from "@storyreel/worker/src/processors/storyPlan";
+import { characterImagePayloadSchema, processCharacterImage } from "@storyreel/worker/src/processors/characterImage";
+import { createS3Client, s3Bucket } from "@storyreel/worker/src/lib/s3";
 
 import { POST as createProject } from "./route";
 import { GET as getProject, PATCH as patchProject } from "./[id]/route";
@@ -16,11 +20,30 @@ import { GET as getEstimate } from "./[id]/estimate/route";
 import { POST as presignReference } from "./[id]/references/route";
 import { POST as generateStory } from "./[id]/story/generate/route";
 import { POST as generateScenes } from "./[id]/scenes/generate/route";
+import { POST as generateCharacters } from "./[id]/characters/generate/route";
 import { GET as subscribeEvents } from "./[id]/events/route";
 import { POST as approveStory } from "../../../app/projects/[id]/story/approve/route";
 import { POST as approveScenes } from "../../../app/projects/[id]/scenes/approve/route";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
+
+// Local dev values matching infra/docker-compose.yml's `minio` service --
+// no package here loads a .env for S3_* the way @prisma/client auto-loads
+// packages/db/.env for DATABASE_URL, and the brief's own Command never
+// prefixes env vars. Set only if the environment hasn't already.
+process.env.S3_ENDPOINT ??= "http://localhost:9000";
+process.env.S3_BUCKET ??= "storyreel";
+process.env.S3_ACCESS_KEY ??= "storyreel";
+process.env.S3_SECRET_KEY ??= "storyreel123";
+process.env.MOCK_PROVIDERS ??= "true";
+
+// An 8x8 solid-color PNG, base64-encoded -- a real, decodable image, unlike
+// `MockImageProvider`'s own plain-text fixture bytes (see the spy below;
+// same technique as apps/worker/src/processors/characterImage.test.ts).
+const FIXTURE_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWPgEpHDihiGlgQA2BMPAd5/wNEAAAAASUVORK5CYII=",
+  "base64",
+);
 
 vi.mock("../../../auth", () => ({ auth: vi.fn() }));
 import { auth } from "../../../auth";
@@ -41,8 +64,20 @@ describe("apps/web projects API routes", () => {
   let queue: Queue;
   let queueEvents: QueueEvents;
   let worker: Worker;
+  let characterImageQueue: Queue;
+  let characterImageQueueEvents: QueueEvents;
+  let characterImageWorker: Worker;
+  let generateImageSpy: MockInstance;
+  let s3: S3Client;
 
   beforeAll(async () => {
+    generateImageSpy = vi.spyOn(MockImageProvider.prototype, "generate").mockImplementation(async (req) => ({
+      image: FIXTURE_PNG,
+      mime: "image/png",
+      meta: { mock: true, prompt: req.prompt },
+      costUsd: 0.01,
+    }));
+    s3 = createS3Client();
     userId = randomUUID();
     await prisma.user.create({
       data: { id: userId, email: `${userId}@example.test`, role: "USER" },
@@ -73,14 +108,34 @@ describe("apps/web projects API routes", () => {
       },
       { connection },
     );
+
+    characterImageQueue = new Queue("character-image", { connection });
+    characterImageQueueEvents = new QueueEvents("character-image", { connection: createConnection(REDIS_URL) });
+    await characterImageQueueEvents.waitUntilReady();
+
+    characterImageWorker = new Worker(
+      "character-image",
+      async (job) => {
+        const payload = characterImagePayloadSchema.parse(job.data);
+        const publisher = new RedisPublisher(connection.duplicate());
+        return processCharacterImage(payload, { prisma, publisher, s3 });
+      },
+      { connection },
+    );
   });
 
   afterAll(async () => {
+    generateImageSpy.mockRestore();
     await worker?.close();
     await queueEvents.close();
     await queue.obliterate({ force: true }).catch(() => {});
     await queue.close();
+    await characterImageWorker?.close();
+    await characterImageQueueEvents?.close();
+    await characterImageQueue?.obliterate({ force: true }).catch(() => {});
+    await characterImageQueue?.close();
     if (projectId) {
+      await prisma.asset.deleteMany({ where: { projectId } });
       await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
       await prisma.job.deleteMany({ where: { projectId } });
       // processStoryPlan persists Character rows (FK-restricted on
@@ -473,6 +528,94 @@ describe("apps/web projects API routes", () => {
       mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
       const req = new NextRequest(`http://localhost/projects/${projectId}/scenes/approve`, { method: "POST" });
       const res = await approveScenes(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.error).toBe("NOT_FOUND");
+    } finally {
+      await prisma.user.deleteMany({ where: { id: otherUserId } });
+    }
+  });
+
+  it(
+    "enqueues characters:generate, the real worker processes each character, and each ends with a fetchable CHARACTER_IMAGE Asset",
+    async () => {
+      mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+      // processStoryPlan (the earlier story:generate test) already
+      // persisted real Character rows for this project.
+      const characters = await prisma.character.findMany({ where: { projectId } });
+      expect(characters.length).toBeGreaterThan(0);
+
+      const req = new NextRequest(`http://localhost/api/projects/${projectId}/characters/generate`, {
+        method: "POST",
+      });
+      const res = await generateCharacters(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(202);
+      const body = await res.json();
+      expect(body.jobs).toHaveLength(characters.length);
+      for (const job of body.jobs) {
+        expect(job.type).toBe("CHARACTER_IMAGE");
+        expect(job.status).toBe("QUEUED");
+      }
+
+      await Promise.all(
+        (body.jobs as { id: string }[]).map(async (job) => {
+          const bullJob = await characterImageQueue.getJob(job.id);
+          if (bullJob) {
+            await bullJob.waitUntilFinished(characterImageQueueEvents, 10_000);
+          } else {
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+          }
+        }),
+      );
+
+      for (const character of characters) {
+        const asset = await prisma.asset.findFirstOrThrow({
+          where: { characterId: character.id, kind: "CHARACTER_IMAGE" },
+        });
+        expect(asset.projectId).toBe(projectId);
+        expect(asset.inputHash.length).toBeGreaterThan(0);
+
+        const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
+        expect(object.ContentLength).toBeGreaterThan(0);
+      }
+    },
+    15_000,
+  );
+
+  it("POST /characters/generate returns the same Jobs on a repeat call (per-character idempotency key)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const characters = await prisma.character.findMany({ where: { projectId } });
+
+    const req1 = new NextRequest(`http://localhost/api/projects/${projectId}/characters/generate`, {
+      method: "POST",
+    });
+    const res1 = await generateCharacters(req1, { params: Promise.resolve({ id: projectId }) });
+    const body1 = await res1.json();
+
+    const req2 = new NextRequest(`http://localhost/api/projects/${projectId}/characters/generate`, {
+      method: "POST",
+    });
+    const res2 = await generateCharacters(req2, { params: Promise.resolve({ id: projectId }) });
+    const body2 = await res2.json();
+
+    expect((body1.jobs as { id: string }[]).map((j) => j.id).sort()).toEqual(
+      (body2.jobs as { id: string }[]).map((j) => j.id).sort(),
+    );
+    expect(body1.jobs).toHaveLength(characters.length);
+  });
+
+  it("returns 404 (not 403) when a second user requests another user's project's characters/generate", async () => {
+    const otherUserId = randomUUID();
+    await prisma.user.create({
+      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
+    });
+    try {
+      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
+      const req = new NextRequest(`http://localhost/api/projects/${projectId}/characters/generate`, {
+        method: "POST",
+      });
+      const res = await generateCharacters(req, { params: Promise.resolve({ id: projectId }) });
       expect(res.status).toBe(404);
       const body = await res.json();
       expect(body.error).toBe("NOT_FOUND");
