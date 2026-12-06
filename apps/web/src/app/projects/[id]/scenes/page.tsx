@@ -11,6 +11,14 @@ import { SceneBoard } from "./SceneBoard";
  * the full Prisma row -- no `Date`/`Decimal` fields cross the
  * server/client boundary this way) to hand `SceneBoard` a serializable
  * initial snapshot.
+ *
+ * Also touched (task-07, not in Files allowed, no other owner): widened
+ * the snapshot with `imageStatus`/`selectedImageId` plus each scene's own
+ * `SCENE_IMAGE`/`SCENE_IMAGE_PROCESSED` `Asset` rows, grouped in memory by
+ * `sceneId` -- same "two plain, separately-scoped Prisma queries, no new
+ * relation" pattern task-05 used for `characters/page.tsx` (`Scene` has no
+ * declared `assets` relation in `packages/db/prisma/schema.prisma` either;
+ * adding one is a schema change outside this task's Files allowed).
  */
 export default async function ScenesPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -39,6 +47,8 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
           durationSec: true,
           camera: true,
           onScreenText: true,
+          imageStatus: true,
+          selectedImageId: true,
         },
         orderBy: { index: "asc" },
       },
@@ -48,10 +58,41 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
     notFound();
   }
 
+  const sceneIds = project.scenes.map((scene) => scene.id);
+  const assets = await prisma.asset.findMany({
+    where: {
+      projectId,
+      kind: { in: ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED"] },
+      sceneId: { in: sceneIds },
+    },
+    select: {
+      id: true,
+      sceneId: true,
+      kind: true,
+      version: true,
+      source: true,
+      storageKey: true,
+    },
+    orderBy: { version: "asc" },
+  });
+
+  const assetsBySceneId = new Map<string, typeof assets>();
+  for (const asset of assets) {
+    if (!asset.sceneId) continue;
+    const existing = assetsBySceneId.get(asset.sceneId) ?? [];
+    existing.push(asset);
+    assetsBySceneId.set(asset.sceneId, existing);
+  }
+
+  const initialScenes = project.scenes.map((scene) => ({
+    ...scene,
+    assets: assetsBySceneId.get(scene.id) ?? [],
+  }));
+
   return (
     <main>
       <h1>Scenes review</h1>
-      <SceneBoard projectId={projectId} initialStatus={project.status} initialScenes={project.scenes} />
+      <SceneBoard projectId={projectId} initialStatus={project.status} initialScenes={initialScenes} />
     </main>
   );
 }
