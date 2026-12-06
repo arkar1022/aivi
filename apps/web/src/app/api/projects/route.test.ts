@@ -1,0 +1,192 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { Queue, QueueEvents, Worker } from "bullmq";
+import { MockLLMProvider } from "@storyreel/core";
+import { prisma } from "@storyreel/db";
+// Real Task 4 worker pieces — subpath imports (not the `@storyreel/worker`
+// package root, whose `main` boots process-level workers on import).
+import { createConnection } from "@storyreel/worker/src/queues";
+import { RedisPublisher, projectEventsChannel } from "@storyreel/worker/src/lib/redisPubSub";
+import { mockStoryPlanPayloadSchema, processMockStoryPlan } from "@storyreel/worker/src/processors/mockStoryPlan";
+
+import { POST as createProject } from "./route";
+import { POST as presignReference } from "./[id]/references/route";
+import { POST as generateStory } from "./[id]/story/generate/route";
+import { GET as subscribeEvents } from "./[id]/events/route";
+
+const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
+
+vi.mock("../../../auth", () => ({ auth: vi.fn() }));
+import { auth } from "../../../auth";
+const mockAuth = vi.mocked(auth);
+
+/**
+ * Route-handler integration tests against live Postgres + Redis (brief's
+ * Command: `docker compose ... up -d postgres redis minio && ...pnpm
+ * --filter @storyreel/web test`). Covers: 401 on an unauthenticated
+ * protected route, project creation persisted to Postgres, a references
+ * presign call, and the full enqueue -> real worker -> JobEvent -> SSE
+ * pub/sub round trip for story:generate.
+ */
+describe("apps/web projects API routes", () => {
+  const connection = createConnection(REDIS_URL);
+  let userId: string;
+  let projectId: string;
+  let queue: Queue;
+  let queueEvents: QueueEvents;
+  let worker: Worker;
+
+  beforeAll(async () => {
+    userId = randomUUID();
+    await prisma.user.create({
+      data: { id: userId, email: `${userId}@example.test`, role: "USER" },
+    });
+
+    queue = new Queue("story", { connection });
+    queueEvents = new QueueEvents("story", { connection: createConnection(REDIS_URL) });
+    await queueEvents.waitUntilReady();
+
+    worker = new Worker(
+      "story",
+      async (job) => {
+        const payload = mockStoryPlanPayloadSchema.parse(job.data);
+        const llm = new MockLLMProvider();
+        llm.queueResult({ title: "Task 5 integration story" });
+        const publisher = new RedisPublisher(connection.duplicate());
+        return processMockStoryPlan(payload, { prisma, llm, publisher });
+      },
+      { connection },
+    );
+  });
+
+  afterAll(async () => {
+    await worker?.close();
+    await queueEvents.close();
+    await queue.obliterate({ force: true }).catch(() => {});
+    await queue.close();
+    if (projectId) {
+      await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
+      await prisma.job.deleteMany({ where: { projectId } });
+      await prisma.project.deleteMany({ where: { id: projectId } });
+    }
+    await prisma.user.deleteMany({ where: { id: userId } });
+    await prisma.$disconnect();
+    connection.disconnect();
+  });
+
+  it("rejects an unauthenticated POST /api/projects with 401", async () => {
+    mockAuth.mockResolvedValueOnce(null as never);
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ title: "x" }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(401);
+  });
+
+  it("creates a project row in Postgres for an authenticated request", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Task 5 integration project",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(201);
+    const body = await res.json();
+    projectId = body.project.id;
+
+    const row = await prisma.project.findUnique({ where: { id: projectId } });
+    expect(row).not.toBeNull();
+    expect(row?.userId).toBe(userId);
+    expect(row?.status).toBe("DRAFT");
+  });
+
+  it("presigns a references PUT URL scoped under projects/{id}/refs/", async () => {
+    const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
+      method: "POST",
+      body: JSON.stringify({ filename: "ref.png", mime: "image/png" }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await presignReference(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.key).toMatch(new RegExp(`^projects/${projectId}/refs/`));
+    expect(typeof body.url).toBe("string");
+    expect(body.url).toMatch(/^https?:\/\//);
+  });
+
+  it(
+    "enqueues story:generate, the real worker processes it, and SSE observes the progress message",
+    async () => {
+      const subscriberReq = new NextRequest(`http://localhost/api/projects/${projectId}/events`, {
+        method: "GET",
+      });
+      const sseRes = await subscribeEvents(subscriberReq, { params: Promise.resolve({ id: projectId }) });
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+
+      // Give the SSE route's async subscribe() time to attach before publishing.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      const genReq = new NextRequest(`http://localhost/api/projects/${projectId}/story/generate`, {
+        method: "POST",
+      });
+      const genRes = await generateStory(genReq, { params: Promise.resolve({ id: projectId }) });
+      expect(genRes.status).toBe(202);
+      const { job } = await genRes.json();
+      expect(job.type).toBe("STORY_PLAN");
+      expect(job.status).toBe("QUEUED");
+
+      const bullJob = await queue.getJob(job.id);
+      if (bullJob) {
+        await bullJob.waitUntilFinished(queueEvents, 10_000);
+      } else {
+        // job may already be picked up/removed by the time we look it up
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+      }
+
+      let received = "";
+      const deadline = Date.now() + 5_000;
+      while (!received.includes(`"status":"SUCCEEDED"`) && Date.now() < deadline) {
+        const { value, done } = await Promise.race([
+          reader.read(),
+          new Promise<{ value: undefined; done: false }>((resolve) =>
+            setTimeout(() => resolve({ value: undefined, done: false }), 300),
+          ),
+        ]);
+        if (done) break;
+        if (value) received += decoder.decode(value, { stream: true });
+      }
+      await reader.cancel();
+
+      expect(received).toContain(JSON.stringify({ projectId, type: "STORY_PLAN", status: "SUCCEEDED" }));
+
+      const events = await prisma.jobEvent.findMany({
+        where: { jobId: job.id },
+        orderBy: { at: "asc" },
+      });
+      expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
+
+      // projectEventsChannel sanity check: the channel name this route
+      // subscribed to is exactly the one apps/worker publishes to.
+      expect(projectEventsChannel(projectId)).toBe(`project:${projectId}:events`);
+    },
+    15_000,
+  );
+});
