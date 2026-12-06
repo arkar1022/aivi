@@ -1,0 +1,59 @@
+import { Worker } from "bullmq";
+import { MockLLMProvider } from "@storyreel/core";
+import { prisma } from "@storyreel/db";
+import { QUEUE_NAMES, createConnection, type QueueName } from "./queues";
+import { RedisPublisher } from "./lib/redisPubSub";
+import { mockStoryPlanPayloadSchema, processMockStoryPlan } from "./processors/mockStoryPlan";
+
+/**
+ * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). Only the
+ * `story` queue has a real processor for M1 (the placeholder STORY_PLAN
+ * job); the rest get a no-op processor so the queue exists and is
+ * observable, pending their own tasks.
+ */
+export function startWorkers(connection = createConnection()) {
+  const publisher = new RedisPublisher(connection.duplicate());
+  const llm = new MockLLMProvider();
+
+  const workers: Record<QueueName, Worker> = {} as Record<QueueName, Worker>;
+
+  for (const name of QUEUE_NAMES) {
+    if (name === "story") {
+      workers[name] = new Worker(
+        name,
+        async (job) => {
+          const payload = mockStoryPlanPayloadSchema.parse(job.data);
+          return processMockStoryPlan(payload, { prisma, llm, publisher });
+        },
+        { connection },
+      );
+    } else {
+      workers[name] = new Worker(name, async () => undefined, { connection });
+    }
+  }
+
+  return workers;
+}
+
+async function shutdown(workers: Record<QueueName, Worker>, connection: ReturnType<typeof createConnection>) {
+  await Promise.all(Object.values(workers).map((w) => w.close()));
+  await prisma.$disconnect();
+  connection.disconnect();
+}
+
+/* c8 ignore start -- process bootstrap, exercised by running the service, not unit tests */
+const isEntryPoint = process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`;
+if (isEntryPoint) {
+  const connection = createConnection();
+  const workers = startWorkers(connection);
+
+  process.on("SIGTERM", () => {
+    shutdown(workers, connection)
+      .then(() => process.exit(0))
+      .catch((err) => {
+        console.error("error during shutdown", err);
+        process.exit(1);
+      });
+  });
+}
+/* c8 ignore stop */
