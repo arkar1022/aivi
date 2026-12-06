@@ -59,9 +59,29 @@ export interface MockStoryPlanDeps {
 }
 
 /**
+ * Appends a JobEvent, but never lets a write failure (DB down, constraint
+ * error) escape and mask whatever error the caller is already handling —
+ * logs and swallows instead (console.error is fine for M1; see Task 4
+ * fix-worker review round 2).
+ */
+async function safeAppendJobEvent(
+  prisma: PrismaClient,
+  params: { jobId: string; level: string; message: string; data?: unknown },
+): Promise<void> {
+  try {
+    await appendJobEvent(prisma, params);
+  } catch (writeErr) {
+    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
+  }
+}
+
+/**
  * Processes one `story` queue job: RUNNING JobEvent -> LLMProvider.json ->
- * SUCCEEDED JobEvent + pub/sub progress, or FAILED JobEvent on a thrown
- * ProviderError (rethrown so BullMQ records the job as failed).
+ * SUCCEEDED JobEvent + pub/sub progress, or FAILED JobEvent + pub/sub
+ * progress on ANY thrown error (ProviderError's own `code`, else
+ * "UNKNOWN"), always rethrown so BullMQ records the job as failed with the
+ * original error — a FAILED-path write/publish failure is logged and
+ * swallowed rather than replacing that original error.
  */
 export async function processMockStoryPlan(
   payload: MockStoryPlanPayload,
@@ -70,7 +90,7 @@ export async function processMockStoryPlan(
   const { jobId, projectId } = payload;
   const { prisma, llm, publisher } = deps;
 
-  await appendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
+  await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
 
   try {
     const result = await llm.json<{ title: string }>(
@@ -84,20 +104,26 @@ export async function processMockStoryPlan(
       placeholderContext(),
     );
 
-    await appendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED" });
+    await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED" });
     await publisher.publishJobProgress({ projectId, type: "STORY_PLAN", status: "SUCCEEDED" });
 
     return result;
   } catch (err) {
-    if (err instanceof ProviderError) {
-      await appendJobEvent(prisma, {
-        jobId,
-        level: "error",
-        message: "FAILED",
-        data: { errorCode: err.code },
-      });
+    const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
+
+    await safeAppendJobEvent(prisma, {
+      jobId,
+      level: "error",
+      message: "FAILED",
+      data: { errorCode },
+    });
+
+    try {
       await publisher.publishJobProgress({ projectId, type: "STORY_PLAN", status: "FAILED" });
+    } catch (publishErr) {
+      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
     }
+
     throw err;
   }
 }
