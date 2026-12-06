@@ -1,85 +1,80 @@
 # StoryReel — Status
 
-Milestone 1 (Foundation) is complete and has passed its final branch
-review: `pnpm run smoke:m1` runs the whole project-create -> enqueue ->
-worker -> `JobEvent` pipeline end to end on mock providers
-(`MOCK_PROVIDERS=true`) and prints `PASS`. A 14-reviewer round (spec +
-standards lens per task, per `convening-code-review`) found and a
-follow-up fix pass closed every BLOCKER/MAJOR finding, including a real
-cross-user project-ownership gap (IDOR) and a path-traversal-prone upload
-filename — see Known gaps below for what's left, and
-`docs/rolepod/plans/2026-12-06-m1-foundation.md`'s "Final branch review"
-section for the full review trail.
+Milestone 2 (Story) is complete and has passed its final branch review:
+the real STORY_PLAN + SCENE_SCRIPT pipeline (full Zod contracts,
+server-side validation, one automatic repair call on failure) now runs
+end to end on `MOCK_PROVIDERS=true`, with a setup wizard, review/edit
+screens, and a pre-generation cost/time estimate. A 2-reviewer track-end
+round (spec + standards lens, per `convening-code-review`) found and a
+fix pass closed the one real gap — a missing ARCHITECTURE.md §4.3
+aggregate-duration validation — plus two minor hygiene fixes; see Known
+gaps below for what's left, and
+`docs/rolepod/plans/2026-12-07-m2-story.md`'s "Final branch review"
+section for the full review trail. Milestone 1 (Foundation) remains
+complete per its own plan and review trail
+(`docs/rolepod/plans/2026-12-06-m1-foundation.md`).
 
-## What works (Tasks 1-6)
+## What works
 
-- **Monorepo scaffold** (Task 1): pnpm + Turborepo workspace builds across
-  `apps/web`, `apps/worker`, `packages/core`, `packages/db`. Prisma schema
-  (`packages/db/prisma/schema.prisma`) transcribes ARCHITECTURE.md §5
-  field-for-field; `packages/core` has matching Zod schemas + TS types for
-  every model and enum, each with round-trip tests.
-- **Infra** (Task 2): `infra/docker-compose.yml` brings up Postgres, Redis,
-  and MinIO (+ a one-shot bucket-create job) with healthchecks.
-  `infra/worker.Dockerfile` builds a worker image with ffmpeg and Noto Sans
-  Myanmar installed — this image is for later prod/CI parity only; local
-  dev does not run through it (see "How to run locally" below).
-- **Provider interfaces + mock providers + credential scheduler** (Task
-  3): `ImageProvider`/`VideoProvider`/`TTSProvider`/`LLMProvider`
-  interfaces and `ProviderError` per SKILL.md, one mock implementation
-  each (fixture output, injectable errors), `runWithProviders` (retry /
-  fallback orchestrator), and `credentialScheduler.acquire/release`
-  (Redis-backed lease, circuit breaker, priority/inFlight/usedToday
-  ordering) per ARCHITECTURE.md §8.1 — the circuit breaker's
-  failure-counter update is a single atomic Lua script (fixed in review:
-  the original two-round-trip version could double-escalate or drop a
-  failure under concurrent releases), `QUOTA_EXHAUSTED` has its own
-  outcome/status path instead of tripping the breaker like a real
-  failure, and lease TTL is sized per job type instead of one flat
-  5-minute default.
-- **BullMQ worker skeleton** (Task 4): `apps/worker` boots one `Worker` per
-  named queue (`story`, `character-image`, `scene-image`, `video`, `tts`,
-  `fit-check`, `render`, `zip`). Only `story` has a real processor for M1
-  (a placeholder STORY_PLAN job): it writes a `JobEvent` per state
-  transition (`RUNNING` -> `SUCCEEDED`/`FAILED`) and publishes progress to
-  a Redis pub/sub channel (`project:{projectId}:events`). The other 7
-  queues get a no-op processor — they exist and are observable, not yet
-  doing real work.
-- **Next.js app — auth, uploads, projects API, SSE** (Task 5): Auth.js
-  (v5, JWT sessions) with `user`/`admin` roles on the session;
-  `POST /api/projects` (create, persists to Postgres);
-  `POST /api/projects/:id/references` (presigned S3 PUT under
-  `projects/{id}/refs/`); `POST /api/projects/:id/story/generate`
-  (idempotent enqueue onto the `story` queue — note the real path is two
-  segments, `/story/generate`, not ARCHITECTURE.md §11's literal
-  `story:generate`, which is not filesystem-portable);
-  `GET /api/projects/:id/events` (SSE fed by the worker's Redis pub/sub
-  channel). All 3 per-project routes now check that the requesting
-  session's user actually owns the project (fixed in review: the
-  original version checked only that a session existed, letting any
-  authenticated user act on any other user's project); the references
-  upload route also rejects a filename containing a path separator or
-  `..` instead of interpolating it unchecked into the S3 key.
-- **Admin credentials — CRUD, encryption, env seeding, test-now** (Task
-  6): `ProviderCredential` CRUD gated to the `ADMIN` role, secrets
-  encrypted at rest (AES-256-GCM, `MASTER_KEY`) and never returned in API
-  responses; `seedProviderCredentialsFromEnv` upserts credentials from env
-  var lists (`GEMINI_API_KEYS`, `FAL_KEYS`, `REPLICATE_TOKENS`,
-  `HF_TOKENS`, `AZURE_SPEECH_KEYS`); a "test now" endpoint that runs a
-  cheap mock-provider ping and updates `status`/`lastCheckedAt`; a
-  read-only admin table at `/admin/credentials`. The admin-role check
-  (`requireAdmin()`) is now one shared helper used by all 4 call sites
-  (fixed in review: it was copy-pasted into each route plus the page
-  component).
-- **Seed + end-to-end smoke** (Task 7, this task): `pnpm run seed` upserts
-  a fixed test admin (`admin@storyreel.dev`) and normal user
-  (`user@storyreel.dev`) and calls `seedProviderCredentialsFromEnv`.
-  `pnpm run smoke:m1` signs in as the seeded user through the real Auth.js
-  credentials flow (CSRF token + session cookie, exactly as a browser
-  would), calls the real `POST /api/projects` and
-  `POST /api/projects/:id/story/generate` over HTTP, then polls `JobEvent`
-  rows directly (simplest — there is no authenticated JobEvent read API,
-  only the SSE stream) until `SUCCEEDED` or a 20s timeout, and prints
-  `PASS`/`FAIL`.
+### Milestone 2 (Story)
+
+- **Real STORY_PLAN pipeline** (Task 1-2): `packages/core/src/schemas/storyPlan.ts`
+  transcribes AGENT_PROMPTS.md §2's `story_plan` JSON schema verbatim
+  (title/logline/synopsis/style_block/characters[]/settings[]/acts[]),
+  with server-side checks (`characters.length ≤ 10`, slug format +
+  uniqueness, acts contiguous 1..scene_count, no empty prompts) as a Zod
+  `.superRefine`. `apps/worker/src/processors/storyPlan.ts` builds the
+  real §2 system prompt + user input from `Project` + `ReferenceImage`
+  rows, calls a shared one-shot repair helper
+  (`packages/core/src/pipeline/llmJsonWithRepair.ts`) on validation
+  failure, and on success persists `Project.story` + creates `Character`
+  rows in one transaction, setting `status = "STORY_READY"`.
+- **Real SCENE_SCRIPT pipeline** (Task 3): `packages/core/src/schemas/sceneBatch.ts`
+  transcribes AGENT_PROMPTS.md §3's `scene_batch` schema verbatim.
+  `apps/worker/src/processors/sceneScript.ts` generates scenes in chunks
+  of 15 (carrying the previous chunk's last 2 scenes for continuity),
+  validates per-scene duration bounds, character-slug references, index
+  contiguity, and — since the track-end review — the ARCHITECTURE.md
+  §4.3 aggregate check that total scene duration stays within ±5% of
+  `Project.targetSeconds` (flags a `DURATION_BUDGET_EXCEEDED` JobEvent on
+  overrun, same pattern as the VO-budget check). VO-budget overruns
+  (Burmese syllable count vs. a documented placeholder default) are
+  flagged, not auto-repaired, per spec. Sets `status = "SCENES_READY"`
+  once every chunk is persisted. Both LLM job types share the `story`
+  BullMQ queue, dispatched by `Job.type`.
+- **Cost/time estimate** (Task 4): `packages/core/src/pricing/pricing.ts`
+  implements ARCHITECTURE.md §13's formula with a documented pricing
+  config table; `GET /api/projects/:id/estimate` returns `{ costUsd,
+  timeSeconds }`, falling back to `Math.ceil(targetSeconds/5)` as the
+  scene count before SCENE_SCRIPT has run so the estimate is useful from
+  setup onward. `GET /api/projects/:id` returns full project state
+  (characters/scenes/references included); `PATCH /api/projects/:id`
+  updates setup fields with an optimistic lock on `Project.version`
+  (stale version → 409 `VERSION_CONFLICT`).
+- **Setup wizard** (Task 5): `/projects/new` — a plain controlled form
+  for every `createProjectInputSchema` field, posting to the existing
+  `POST /api/projects`, then an optional reference-image upload step
+  before landing on the story review screen.
+- **Story + character review/edit screen** (Task 6): `/projects/:id/story`
+  — live SSE progress while STORY_PLAN runs, character cards editable on
+  blur (`PATCH /api/projects/:id/characters/:cid`), an "Approve
+  characters" action that sets `status = "CHARACTERS_READY"` and
+  enqueues SCENE_SCRIPT in one request.
+- **Scene review/edit screen** (Task 7): `/projects/:id/scenes` — scene
+  cards editable on blur (`PATCH /api/projects/:id/scenes/:sid`), the
+  §13 estimate rendered on the page, an "Approve scenes" action that sets
+  `status = "SCENES_READY"`.
+
+### Milestone 1 (Foundation)
+
+Monorepo scaffold, Prisma schema + Zod types, Docker infra (Postgres/
+Redis/MinIO), provider interfaces + mock providers + a Redis-backed
+credential scheduler with an atomic circuit breaker, a BullMQ worker
+skeleton, Next.js app (Auth.js, projects API, SSE), admin credentials
+CRUD with AES-256-GCM encryption, and a seed + smoke-test script — see
+`docs/rolepod/plans/2026-12-06-m1-foundation.md` for the full task list
+and its own final branch review (which fixed a real cross-user
+project-ownership gap and a path-traversal-prone upload filename).
 
 ## How to run locally
 
@@ -111,8 +106,13 @@ pnpm run seed
 pnpm --filter @storyreel/web dev     # http://localhost:3000
 pnpm --filter @storyreel/worker dev  # tsx watch src/index.ts
 
-# 6. Prove the whole M1 slice end to end
+# 6. Prove the M1 slice end to end
 pnpm run smoke:m1
+
+# 7. Try the M2 flow manually: sign in, visit /projects/new, create a
+#    project, follow the wizard to /projects/:id/story (click "Generate
+#    story"), approve characters, review scenes at /projects/:id/scenes,
+#    approve scenes.
 ```
 
 Postgres is mapped to host port **5434** (not 5432 — a native, non-Docker
@@ -123,82 +123,87 @@ another project's container). Redis is 6379, MinIO API 9000 / console
 ## What's mocked
 
 All 4 provider types (`LLMProvider`, `ImageProvider`, `VideoProvider`,
-`TTSProvider`) run as fixture implementations under `MOCK_PROVIDERS=true`
-— no real Gemini, fal/Replicate/HF Space, or Azure/edge-tts adapter exists
-yet. Real adapters are scoped to M2 (story) through M5 (video) per
-ARCHITECTURE.md §15; M1's job is only to prove the pipeline plumbing
-(auth -> API -> queue -> worker -> JobEvent -> SSE) runs end to end on
-mocks.
+`TTSProvider`) still run as fixture implementations under
+`MOCK_PROVIDERS=true` — no real OpenAI, Gemini, fal/Replicate/HF Space,
+or Azure/edge-tts adapter exists yet (confirmed with the user at the
+start of M2: mock-only, no real OpenAI adapter this milestone). Real
+adapters are scoped to M3 (Gemini) through M5 (video) per
+ARCHITECTURE.md §15; M2's job was to build the real schema/validation/
+repair pipeline logic on top of the mock LLM provider, not to wire a
+real API.
 
 ## Known gaps
 
-Pulled from the plan's Follow-ups section (`docs/rolepod/plans/2026-12-06-m1-foundation.md`), not invented:
+Pulled from the M1 and M2 plans' Follow-ups sections, not invented:
 
-- **Auth is a dev/test stub.** The Credentials provider in
-  `apps/web/src/auth.ts` authorizes by email only — no password field
-  exists on `User`, no Session/Account tables. Fine for M1 plumbing (roles
-  on the session, 401 on missing session) but must not reach a real
-  deploy; a later task must add real password verification or an OAuth
-  provider.
-- **Admin page has no interactive controls.** `/admin/credentials` is a
-  read-only server-component table — no add/edit/test-now/enable-disable/
-  delete UI wired to the API routes yet.
-- **SSE has no reconnect replay.** `GET /api/projects/:id/events` reads
-  `Last-Event-ID` and echoes a comment acknowledging it, but does not
-  replay missed `JobEvent` rows — full reconnect semantics (ARCHITECTURE.md
-  §14 "Network drop on client") are deferred past M1.
-- **New credentials default to `status: "HEALTHY"` on create** (optimistic
-  — no DB default, no verification run yet) instead of an unverified
-  placeholder status.
-- **"Test now" is a single-shot ping**, not the §8.1 3-consecutive-failure
-  circuit-breaker counter (that counter lives in
-  `packages/core/src/pipeline/credentialScheduler.ts`'s live
-  job-scheduling path) — the two status-update paths may diverge in
-  practice and need reconciling.
-- **`seedProviderCredentialsFromEnv` has no boot hook** in `apps/web` —
-  it only runs when `scripts/seed.ts` calls it explicitly.
-- **The real `story/generate` path is `/api/projects/:id/story/generate`**
-  (two path segments, filesystem-portable), not ARCHITECTURE.md §11's
-  literal `story:generate` colon form — any future client or doc
-  referencing §11 verbatim should use the real path.
-- **`costUsd`/`budgetCapUsd` are modeled as Zod `z.number()`** (no native
-  Zod Decimal type) — whichever task first does cost-ledger arithmetic (M8
-  budget cap, ARCHITECTURE.md §13) should re-check float precision before
-  trusting `number` for money sums.
-- **MinIO has no in-container healthcheck** (the chainguard image ships no
-  shell utilities to probe with) — readiness is enforced only by the
-  bucket-create job's own curl poll loop. Any future service that depends
-  on MinIO being ready should poll `http://minio:9000/minio/health/ready`
-  the same way.
-- **`credentialScheduler.acquire/release` is Redis-only** (no DB access
-  from `packages/core`) — the caller must always persist `release()`'s
-  return before the next DB read, or DB status silently drifts from Redis
-  truth.
-- **Minor, from the final review's fix-verify round:** `apps/worker`'s
-  shutdown-timeout path has an unawaited promise that can reject after the
-  timeout already fired; `CredentialScheduler`'s direct constructor path
-  doesn't get the same `maxRetriesPerRequest` Redis setting as `.fromUrl()`
-  does; no unit test exists yet for `apps/worker`'s `shutdown()`/SIGTERM
-  path; the 4 mock providers still duplicate the same fault-injection
-  scaffold. None are blocking; see the plan's Follow-ups for detail.
-- Real provider adapters (Gemini, fal/Replicate/HF Space, Azure/edge-tts)
-  are parked for M2/M3/M4/M5.
+- **Uploaded reference images never persist a `ReferenceImage` database
+  row** (an M1-era gap, surfaced while building M2's setup wizard).
+  `POST /api/projects/:id/references` only presigns an S3 PUT URL and
+  returns `{ url, key }` — nothing ever calls
+  `prisma.referenceImage.create`. The wizard's upload step calls this
+  route exactly as designed, but the net effect is that every reference
+  image a user uploads at setup is currently inert: `storyPlan.ts` reads
+  `prisma.referenceImage.findMany(...)` to build `reference_image_ids`
+  and will always find zero rows. Not blocking M2's own mock-based Done
+  criteria, but should be closed before M3 (Gemini image generation,
+  which genuinely needs these refs).
+- **The two "approve" routes** (`/projects/:id/story/approve`,
+  `/projects/:id/scenes/approve`) live outside the `/api` tree
+  ARCHITECTURE.md §11 documents, each reimplementing its own auth/
+  ownership check — ruled an accepted deviation at the M2 final review
+  (harmless today, no `/api`-wide middleware exists to bypass); revisit
+  if `/api`-scoped concerns (rate limiting, logging, CSRF) are ever
+  added.
+- **VO-budget calibration** ("synthesise 50 sample lines... set the
+  default", ARCHITECTURE.md §6.1) is explicitly deferred — it needs real
+  TTS, which doesn't exist until M4. `VO_MAX_UNITS_PER_SCENE = 14` ships
+  as the spec's own documented placeholder.
+- **`countBurmeseSyllables`** does a literal Myanmar-block cluster-start
+  count; it doesn't merge a kinzi/stacked-final consonant cluster into
+  one syllable, overcounting true linguistic syllables in that one
+  pattern. Revisit alongside the VO-budget calibration above.
+- **No relational `Setting` model** — STORY_PLAN's `settings[]` (scene
+  locations) live only inside `Project.story`'s JSON blob;
+  `Scene.settingSlug` links back to it but `Scene.setting` (the display
+  name) is currently just `settingSlug ?? ""`, not resolved against the
+  real name. Needed if M3+ wants a user to rename a setting and have
+  every scene referencing it update together.
+- **Scene-edit staleness marking** (ARCHITECTURE.md §5's staleness rule)
+  is not enforced — no downstream `Asset` rows exist to mark `STALE`
+  until M3 builds `SCENE_IMAGE`/`VIDEO_CLIP`; the PATCH route leaves a
+  code comment, not an enforcement.
+- **No Prisma migration history** (`prisma/migrations`) exists yet — both
+  M1 and M2's schema changes used `prisma db push`. Fine for
+  pre-production dev; introduce real migrations before any production
+  deploy.
+- Auth is still a dev/test stub (email-only, no password) — must not
+  reach a real deploy.
+- Admin credentials page is still read-only (no add/edit/test-now UI).
+- SSE still has no reconnect replay (`Last-Event-ID` is acknowledged,
+  not replayed).
+- Real provider adapters (Gemini, fal/Replicate/HF Space, Azure/
+  edge-tts, OpenAI) are parked for M3/M4/M5.
 - Rate limiting per user, moderation pipeline, budget cap enforcement are
   scheduled for M8 Hardening.
 
-## Next milestone plan (M2 Story, per ARCHITECTURE.md §15)
+## Next milestone plan (M3 Images, per ARCHITECTURE.md §15)
 
-M2 replaces M1's placeholder STORY_PLAN job with the real story pipeline:
+M3 adds the first real external provider adapter and the character/scene
+image pipeline:
 
-- A setup wizard collecting the project's brief, style, layout, genre,
-  audience, target length, and character notes (the fields
-  `POST /api/projects` already persists).
-- Real `STORY_PLAN` and `SCENE_SCRIPT` LLM jobs with full Zod schemas
-  (ARCHITECTURE.md §4.1's full contract, not M1's `{ title: string }`
-  placeholder), including output validation and an automatic repair pass
-  when the LLM's output fails schema validation.
-- Review/edit screens so a user can see and adjust the generated story,
-  scene breakdown, and character list before moving to image/video
-  generation.
-- A cost/time estimate shown to the user before committing to full
-  generation, informed by `UsageLedger` and the per-provider cost model.
+- A real Gemini adapter (`ImageProvider`) behind the existing provider
+  interface, replacing `MockImageProvider` for interactive use.
+- `CHARACTER_IMAGES` (batch): one Gemini request per character —
+  `image_prompt` + global style block + reference images — producing a
+  clean character reference sheet; locking a version as the identity
+  reference.
+- `SCENE_IMAGE`: a Gemini request per scene using the scene's
+  `image_prompt` + style block + locked reference images of characters
+  in frame (≤14 refs, prioritizing speaking characters) + an optional
+  setting reference.
+- Post-processing: normalize to PNG, generate thumbnails, resize/crop to
+  the eventual video provider's input size.
+- Manual upload and "takes" (multiple generated versions, user picks
+  one) for both character and scene images.
+- Closing the `ReferenceImage` persistence gap above — M3 is the first
+  milestone that actually needs uploaded references to do anything.
