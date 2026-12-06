@@ -1,0 +1,223 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Queue, QueueEvents, Worker } from "bullmq";
+import { MockLLMProvider } from "@storyreel/core";
+import { prisma } from "@storyreel/db";
+import { createConnection } from "../queues";
+import { RedisPublisher, projectEventsChannel } from "../lib/redisPubSub";
+import { storyPlanPayloadSchema, processStoryPlan } from "./storyPlan";
+
+const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
+// A test-only BullMQ queue name, distinct from the real "story" queue
+// `mockStoryPlan.test.ts` already uses: vitest runs test files concurrently
+// against the same live Redis, and two files' Workers on one queue name
+// race each other's jobs. Behavior under test (a worker invoking
+// `processStoryPlan` on a job payload) doesn't depend on the queue's name.
+const QUEUE_NAME = `story-plan-test-${randomUUID()}`;
+
+/**
+ * Integration test against live Postgres + Redis (same style as the M1
+ * placeholder's `mockStoryPlan.test.ts`), now exercising the real STORY_PLAN
+ * processor: AGENT_PROMPTS.md §2 prompt build, schema validation/repair,
+ * `Project.story`/`status`/`Character` persistence.
+ */
+describe("story queue worker (storyPlan)", () => {
+  const connection = createConnection(REDIS_URL);
+  let userId: string;
+  let projectId: string;
+  let jobId: string;
+  let refImageIds: string[];
+  let queue: Queue;
+  let worker: Worker;
+  let queueEvents: QueueEvents;
+
+  beforeAll(async () => {
+    userId = randomUUID();
+    projectId = randomUUID();
+    jobId = randomUUID();
+    refImageIds = [randomUUID(), randomUUID()];
+
+    await prisma.user.create({
+      data: { id: userId, email: `${userId}@example.test` },
+    });
+    await prisma.project.create({
+      data: {
+        id: projectId,
+        userId,
+        title: "Task 2 integration test project",
+        status: "DRAFT",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        targetSeconds: 60,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A grandmother teaches her grandchild an old folk tale.",
+      },
+    });
+    await prisma.referenceImage.createMany({
+      data: refImageIds.map((id, index) => ({
+        id,
+        projectId,
+        storageKey: `projects/${projectId}/uploads/ref-${index}.png`,
+        tag: index === 0 ? "CHARACTER" : "STYLE",
+        width: 512,
+        height: 512,
+      })),
+    });
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        type: "STORY_PLAN",
+        status: "QUEUED",
+        maxAttempts: 3,
+        idempotencyKey: `test-${jobId}`,
+      },
+    });
+
+    queue = new Queue(QUEUE_NAME, { connection });
+    queueEvents = new QueueEvents(QUEUE_NAME, { connection: createConnection(REDIS_URL) });
+    await queueEvents.waitUntilReady();
+  });
+
+  afterAll(async () => {
+    await worker?.close();
+    await queueEvents.close();
+    await queue.obliterate({ force: true }).catch(() => {});
+    await queue.close();
+    await prisma.character.deleteMany({ where: { projectId } });
+    await prisma.jobEvent.deleteMany({ where: { jobId } });
+    await prisma.job.deleteMany({ where: { id: jobId } });
+    await prisma.referenceImage.deleteMany({ where: { projectId } });
+    await prisma.project.deleteMany({ where: { id: projectId } });
+    await prisma.user.deleteMany({ where: { id: userId } });
+    await prisma.$disconnect();
+    connection.disconnect();
+  });
+
+  it("builds the story plan, persists Character rows + Project.story/status, and writes RUNNING/SUCCEEDED JobEvents", async () => {
+    const publisher = new RedisPublisher(connection.duplicate());
+    const llm = new MockLLMProvider();
+
+    const subscriber = connection.duplicate();
+    await subscriber.subscribe(projectEventsChannel(projectId));
+    const received: unknown[] = [];
+    const gotMessage = new Promise<void>((resolve) => {
+      subscriber.on("message", (_channel, message) => {
+        received.push(JSON.parse(message));
+        resolve();
+      });
+    });
+
+    worker = new Worker(
+      QUEUE_NAME,
+      async (job) => {
+        const payload = storyPlanPayloadSchema.parse(job.data);
+        return processStoryPlan(payload, { prisma, llm, publisher });
+      },
+      { connection },
+    );
+
+    try {
+      const job = await queue.add("story-job", { jobId, projectId });
+      await job.waitUntilFinished(queueEvents, 10_000);
+      await gotMessage;
+
+      const events = await prisma.jobEvent.findMany({
+        where: { jobId },
+        orderBy: { at: "asc" },
+      });
+      expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
+
+      expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "SUCCEEDED" }]);
+
+      const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+      expect(project.status).toBe("STORY_READY");
+      expect(project.story).toBeTruthy();
+
+      const characters = await prisma.character.findMany({ where: { projectId }, orderBy: { order: "asc" } });
+      expect(characters).toHaveLength(2);
+      expect(characters.map((c) => c.slug)).toEqual(["c1", "c2"]);
+      const [c1, c2] = characters;
+      expect(c1?.role).toBe("protagonist");
+      expect(c1?.nameEn).toBe("Lead Character");
+      expect(c1?.referenceImageIds).toEqual([refImageIds[0]]);
+      expect(c2?.referenceImageIds).toEqual([]);
+
+      // Clean up so the FAILED-path test below can assert zero Character
+      // rows created from its own (failed) job, in isolation from this run.
+      await prisma.character.deleteMany({ where: { projectId } });
+    } finally {
+      await subscriber.unsubscribe();
+      await subscriber.quit();
+      // Close this test's worker immediately rather than waiting for
+      // afterAll: a worker left open would otherwise race the next test's
+      // own worker for jobs added to the same QUEUE_NAME queue.
+      await worker.close();
+    }
+  }, 15_000);
+
+  it("writes RUNNING then FAILED JobEvents, publishes FAILED, and creates no Character rows on a thrown ProviderError", async () => {
+    const failJobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: failJobId,
+        projectId,
+        type: "STORY_PLAN",
+        status: "QUEUED",
+        maxAttempts: 3,
+        idempotencyKey: `test-${failJobId}`,
+      },
+    });
+
+    const publisher = new RedisPublisher(connection.duplicate());
+    const llm = new MockLLMProvider();
+    // Not OUTPUT_INVALID: that code is `callWithRepair`'s own one-shot
+    // repair-retry trigger, which would otherwise succeed on its second
+    // call using the fixture `processStoryPlan` queues internally -- this
+    // asserts the FAILED path for a non-repairable provider error instead.
+    llm.queueError("PROVIDER_UNAVAILABLE", "mock provider failure");
+
+    const subscriber = connection.duplicate();
+    await subscriber.subscribe(projectEventsChannel(projectId));
+    const received: unknown[] = [];
+    const gotMessage = new Promise<void>((resolve) => {
+      subscriber.on("message", (_channel, message) => {
+        received.push(JSON.parse(message));
+        resolve();
+      });
+    });
+
+    const failWorker = new Worker(
+      QUEUE_NAME,
+      async (job) => {
+        const payload = storyPlanPayloadSchema.parse(job.data);
+        return processStoryPlan(payload, { prisma, llm, publisher });
+      },
+      { connection },
+    );
+
+    try {
+      const job = await queue.add("story-job-fail", { jobId: failJobId, projectId });
+      await expect(job.waitUntilFinished(queueEvents, 10_000)).rejects.toThrow();
+      await gotMessage;
+
+      const events = await prisma.jobEvent.findMany({
+        where: { jobId: failJobId },
+        orderBy: { at: "asc" },
+      });
+      expect(events.map((e) => e.message)).toEqual(["RUNNING", "FAILED"]);
+
+      expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "FAILED" }]);
+
+      const characters = await prisma.character.findMany({ where: { projectId } });
+      expect(characters).toHaveLength(0);
+    } finally {
+      await subscriber.unsubscribe();
+      await subscriber.quit();
+      await failWorker.close();
+      await prisma.jobEvent.deleteMany({ where: { jobId: failJobId } });
+      await prisma.job.deleteMany({ where: { id: failJobId } });
+    }
+  }, 15_000);
+});

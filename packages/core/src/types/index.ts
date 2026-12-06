@@ -12,3 +12,9 @@ export { MockLLMProvider } from "../providers/mock/mockLLMProvider";
 export { MockImageProvider } from "../providers/mock/mockImageProvider";
 export { MockVideoProvider } from "../providers/mock/mockVideoProvider";
 export { MockTTSProvider } from "../providers/mock/mockTTSProvider";
+
+// `callWithRepair` (Task 1, packages/core/src/pipeline/llmJsonWithRepair.ts)
+// wasn't re-exported from the package root yet; Task 2 (M2 story) is its
+// first real-processor caller (apps/worker/src/processors/storyPlan.ts).
+export { callWithRepair } from "../pipeline/llmJsonWithRepair";
+export type { LLMJsonRequest, CallWithRepairOpts } from "../pipeline/llmJsonWithRepair";

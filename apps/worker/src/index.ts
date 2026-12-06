@@ -3,13 +3,14 @@ import { MockLLMProvider } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { QUEUE_NAMES, createConnection, type QueueName } from "./queues";
 import { RedisPublisher } from "./lib/redisPubSub";
-import { mockStoryPlanPayloadSchema, processMockStoryPlan } from "./processors/mockStoryPlan";
+import { storyPlanPayloadSchema, processStoryPlan } from "./processors/storyPlan";
 
 /**
- * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). Only the
- * `story` queue has a real processor for M1 (the placeholder STORY_PLAN
- * job); the rest get a no-op processor so the queue exists and is
- * observable, pending their own tasks.
+ * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). The `story`
+ * queue dispatches on `job.data.type`: `STORY_PLAN` (M2 Task 2) has a real
+ * processor; `SCENE_SCRIPT` (M2 Task 3) is not wired up yet. The rest get a
+ * no-op processor so the queue exists and is observable, pending their own
+ * tasks.
  */
 export interface WorkerHandle {
   workers: Record<QueueName, Worker>;
@@ -29,17 +30,15 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
       workers[name] = new Worker(
         name,
         async (job) => {
-          const payload = mockStoryPlanPayloadSchema.parse(job.data);
-          // The shared MockLLMProvider's json() fallback (no queued result)
-          // tries `schema.safeParse({})`, which fails for this processor's
-          // `{ title: z.string() }` placeholder schema (title is required)
-          // — surfaced by Task 7's end-to-end smoke run against the real
-          // boot path (unlike unit tests, which build their own
-          // queueResult()-seeded LLM instance). One fixture queued per job
-          // keeps every real run passing until M2 replaces this placeholder
-          // with the real STORY_PLAN prompt.
-          llm.queueResult({ title: "Placeholder story" });
-          return processMockStoryPlan(payload, { prisma, llm, publisher });
+          const type = (job.data as { type?: string }).type;
+          if (type === "STORY_PLAN") {
+            const payload = storyPlanPayloadSchema.parse(job.data);
+            // storyPlan.ts queues its own MockLLMProvider fixture from the
+            // request's own input (MOCK_PROVIDERS=true for all of M2).
+            return processStoryPlan(payload, { prisma, llm, publisher });
+          }
+          // SCENE_SCRIPT: not wired up yet (M2 Task 3 adds this branch).
+          return undefined;
         },
         { connection },
       );
