@@ -39,3 +39,5 @@
 {"ts": "2026-12-06T20:48:03+00:00", "phase": "gate", "decision": "soft", "tests": 2, "risk": 0, "reviewers": 0, "strong": 0, "head": "127af77877a872b9de9e9398de2bea49c08cadb4"}
 {"ts": "2026-12-06T20:48:53+00:00", "phase": "gate", "decision": "soft", "tests": 2, "risk": 0, "reviewers": 0, "strong": 0, "head": "84750d337672ccdb04d2779be28b0939b2bf238c"}
 {"ts": "2026-12-06T20:48:59+00:00", "phase": "gate", "decision": "soft", "tests": 2, "risk": 0, "reviewers": 0, "strong": 0, "head": "97eadfb2e25f9950651196e9c639da62e6720a31"}
+{"ts": "2026-12-06T21:16:54+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
+{"ts": "2026-12-06T21:20:32+00:00", "phase": "gate", "decision": "soft", "tests": 10, "risk": 0, "reviewers": 0, "strong": 0, "head": "0c6563212bf03344f519d5986f87264b9f9db107"}

@@ -86,6 +86,9 @@ describe("apps/web projects API routes", () => {
       // processStoryPlan persists Character rows (FK-restricted on
       // Project) -- clear them before the project delete below.
       await prisma.character.deleteMany({ where: { projectId } });
+      // The references test below now persists a real ReferenceImage row
+      // (FK-restricted on Project too) -- clear it before the project delete.
+      await prisma.referenceImage.deleteMany({ where: { projectId } });
       await prisma.project.deleteMany({ where: { id: projectId } });
     }
     await prisma.user.deleteMany({ where: { id: userId } });
@@ -133,10 +136,10 @@ describe("apps/web projects API routes", () => {
     expect(row?.status).toBe("DRAFT");
   });
 
-  it("presigns a references PUT URL scoped under projects/{id}/refs/", async () => {
+  it("presigns a references PUT URL scoped under projects/{id}/refs/ and persists a ReferenceImage row", async () => {
     const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
       method: "POST",
-      body: JSON.stringify({ filename: "ref.png", mime: "image/png" }),
+      body: JSON.stringify({ filename: "ref.png", mime: "image/png", width: 800, height: 600 }),
       headers: { "content-type": "application/json" },
     });
 
@@ -146,6 +149,15 @@ describe("apps/web projects API routes", () => {
     expect(body.key).toMatch(new RegExp(`^projects/${projectId}/refs/`));
     expect(typeof body.url).toBe("string");
     expect(body.url).toMatch(/^https?:\/\//);
+    expect(typeof body.referenceImageId).toBe("string");
+
+    const row = await prisma.referenceImage.findUnique({ where: { id: body.referenceImageId } });
+    expect(row).not.toBeNull();
+    expect(row?.projectId).toBe(projectId);
+    expect(row?.storageKey).toBe(body.key);
+    expect(row?.tag).toBe("OTHER");
+    expect(row?.width).toBe(800);
+    expect(row?.height).toBe(600);
   });
 
   it("rejects a path-traversal-style filename with 400 instead of building an unsafe S3 key", async () => {

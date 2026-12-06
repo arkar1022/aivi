@@ -13,15 +13,21 @@ import { useRouter } from "next/navigation";
  *
  * Two-step flow: (1) submit creates the project via `POST /api/projects`;
  * (2) once created, a file input lets the user attach reference images,
- * each presigned and PUT via the existing
- * `POST /api/projects/:id/references` contract (returns `{ url, key }`;
+ * each tagged (CHARACTER / STYLE) and measured client-side (pixel
+ * width/height, via `createImageBitmap`) before presigning and PUT via the
+ * `POST /api/projects/:id/references` contract (body now also carries
+ * `tag`/`width`/`height`; response is `{ url, key, referenceImageId }` --
  * the client PUTs the file body straight to `url`), before navigating to
  * `/projects/{id}/story`. "Skip" / "Continue" both navigate once any
  * selected uploads finish, since reference images are optional at setup
- * time (ARCHITECTURE.md §6.1).
+ * time (ARCHITECTURE.md §6.1). SETTING/OTHER are out of this form's UI
+ * scope (the API still accepts them) -- the tag selector only offers
+ * CHARACTER/STYLE, defaulting to CHARACTER.
  */
 
 const LAYOUTS = ["LANDSCAPE", "PORTRAIT", "SQUARE"] as const;
+const UPLOAD_TAGS = ["CHARACTER", "STYLE"] as const;
+type UploadTag = (typeof UPLOAD_TAGS)[number];
 
 interface RequiredFields {
   title: string;
@@ -72,6 +78,7 @@ export function NewProjectForm() {
   const [error, setError] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
+  const [fileTags, setFileTags] = useState<UploadTag[]>([]);
   const [uploading, setUploading] = useState(false);
 
   function updateField<K extends keyof RequiredFields>(key: K, value: RequiredFields[K]) {
@@ -123,23 +130,43 @@ export function NewProjectForm() {
     }
   }
 
+  async function measureImage(file: File): Promise<{ width: number; height: number }> {
+    const bitmap = await createImageBitmap(file);
+    try {
+      return { width: bitmap.width, height: bitmap.height };
+    } finally {
+      bitmap.close();
+    }
+  }
+
   async function handleContinue() {
     if (!projectId) return;
     setError(null);
     setUploading(true);
     try {
-      for (const file of files) {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        if (!file) continue;
+        const tag = fileTags[i] ?? "CHARACTER";
+        const { width, height } = await measureImage(file);
+
         const presignRes = await fetch(`/api/projects/${projectId}/references`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ filename: file.name, mime: file.type || "application/octet-stream" }),
+          body: JSON.stringify({
+            filename: file.name,
+            mime: file.type || "application/octet-stream",
+            tag,
+            width,
+            height,
+          }),
         });
         if (!presignRes.ok) {
           const data = await presignRes.json().catch(() => null);
           setError(data?.error ?? `Upload presign failed: ${presignRes.status}`);
           return;
         }
-        const { url } = (await presignRes.json()) as { url: string; key: string };
+        const { url } = (await presignRes.json()) as { url: string; key: string; referenceImageId: string };
         const putRes = await fetch(url, {
           method: "PUT",
           headers: { "Content-Type": file.type || "application/octet-stream" },
@@ -167,8 +194,33 @@ export function NewProjectForm() {
           type="file"
           accept="image/*"
           multiple
-          onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
+          onChange={(e) => {
+            const selected = Array.from(e.target.files ?? []);
+            setFiles(selected);
+            setFileTags(selected.map(() => "CHARACTER"));
+          }}
         />
+        {files.map((file, i) => (
+          <label key={`${file.name}-${i}`}>
+            {file.name}
+            <select
+              value={fileTags[i] ?? "CHARACTER"}
+              onChange={(e) =>
+                setFileTags((prev) => {
+                  const next = [...prev];
+                  next[i] = e.target.value as UploadTag;
+                  return next;
+                })
+              }
+            >
+              {UPLOAD_TAGS.map((tag) => (
+                <option key={tag} value={tag}>
+                  {tag}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
         <div>
           <button type="button" onClick={handleContinue} disabled={uploading}>
             {uploading ? "Uploading…" : files.length > 0 ? "Upload & continue" : "Continue"}
