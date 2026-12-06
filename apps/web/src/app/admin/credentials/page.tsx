@@ -1,5 +1,5 @@
 import { prisma } from "@storyreel/db";
-import { auth } from "../../../auth";
+import { requireAdmin } from "../../../lib/requireAdmin";
 
 /**
  * Admin credentials table (ARCHITECTURE.md §8.1 "Admin UI: table of
@@ -13,12 +13,11 @@ import { auth } from "../../../auth";
  * request for a non-admin session.
  */
 export default async function AdminCredentialsPage() {
-  const session = await auth();
-
-  if (!session?.user?.id) {
-    return <main><p>Sign in required.</p></main>;
-  }
-  if ((session.user as { role?: string }).role !== "ADMIN") {
+  const admin = await requireAdmin();
+  if (admin.error) {
+    if (admin.error.status === 401) {
+      return <main><p>Sign in required.</p></main>;
+    }
     return <main><p>Forbidden: admin role required.</p></main>;
   }
 

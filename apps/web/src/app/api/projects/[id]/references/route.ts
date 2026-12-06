@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../auth";
 import { presignPutUrl } from "../../../../../lib/s3";
+import { requireProjectOwner } from "../../../../../lib/requireProjectAccess";
 
 /**
  * POST /api/projects/:id/references (ARCHITECTURE.md §11 "presign upload
@@ -11,9 +11,18 @@ import { presignPutUrl } from "../../../../../lib/s3";
  * scoped to projects/{id}/uploads/" — this route's scope is specifically
  * `projects/{id}/refs/` per the Goal line, since reference images are a
  * distinct upload kind from the generic uploads bucket path).
+ *
+ * `filename` is restricted to a single path segment (no `/`, `\`, or `..`)
+ * so it cannot escape the `projects/{id}/refs/` prefix once interpolated
+ * into the S3 key below — a malformed value is rejected (400), not
+ * silently stripped.
  */
 const bodySchema = z.object({
-  filename: z.string().min(1),
+  filename: z
+    .string()
+    .min(1)
+    .regex(/^[^/\\]+$/, "filename must not contain path separators")
+    .refine((name) => name !== "." && name !== "..", "filename must not be a path traversal segment"),
   mime: z.string().min(1),
 });
 
@@ -24,9 +33,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const { id: projectId } = await params;
-  const project = await prisma.project.findUnique({ where: { id: projectId } });
-  if (!project) {
-    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  const access = await requireProjectOwner(projectId, session.user.id);
+  if (!access.ok) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: access.status });
   }
 
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));

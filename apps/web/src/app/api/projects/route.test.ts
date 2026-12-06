@@ -130,6 +130,54 @@ describe("apps/web projects API routes", () => {
     expect(body.url).toMatch(/^https?:\/\//);
   });
 
+  it("rejects a path-traversal-style filename with 400 instead of building an unsafe S3 key", async () => {
+    const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
+      method: "POST",
+      body: JSON.stringify({ filename: "../../etc/passwd", mime: "image/png" }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await presignReference(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe("VALIDATION_ERROR");
+  });
+
+  it("rejects a filename containing a forward slash with 400", async () => {
+    const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
+      method: "POST",
+      body: JSON.stringify({ filename: "sub/dir/evil.png", mime: "image/png" }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await presignReference(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe("VALIDATION_ERROR");
+  });
+
+  it("returns 404 (not 403) when a second user requests another user's project's references", async () => {
+    const otherUserId = randomUUID();
+    await prisma.user.create({
+      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
+    });
+    try {
+      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
+      const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
+        method: "POST",
+        body: JSON.stringify({ filename: "ref.png", mime: "image/png" }),
+        headers: { "content-type": "application/json" },
+      });
+
+      const res = await presignReference(req, { params: Promise.resolve({ id: projectId }) });
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.error).toBe("NOT_FOUND");
+    } finally {
+      await prisma.user.deleteMany({ where: { id: otherUserId } });
+    }
+  });
+
   it(
     "enqueues story:generate, the real worker processes it, and SSE observes the progress message",
     async () => {

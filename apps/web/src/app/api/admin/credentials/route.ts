@@ -3,16 +3,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { encrypt } from "@storyreel/core/src/crypto";
-import { auth } from "../../../../auth";
+import { requireAdmin } from "../../../../lib/requireAdmin";
 
 /**
  * Admin-only ProviderCredential CRUD (ARCHITECTURE.md §8.1 "Admin UI:
  * table of credentials ... actions: add, edit, test now, enable/disable,
  * delete. Secrets are write-only (never shown back)."; §12 "decrypted
  * only inside workers; never sent to the browser"). Every handler in this
- * route tree checks `session.user.role === "ADMIN"` (401 if no session,
- * 403 if not an admin) and every response is built with `select` that
- * omits `secretEnc` entirely — unlike Task 5's routes, which only check
+ * route tree calls the shared `requireAdmin()` (401 if no session, 403 if
+ * not an admin) and every response is built with `select` that omits
+ * `secretEnc` entirely — unlike Task 5's routes, which only check
  * session-exists (see this task's brief).
  */
 
@@ -33,17 +33,6 @@ const CREDENTIAL_SELECT = {
   lastCheckedAt: true,
   meta: true,
 } as const;
-
-async function requireAdmin() {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return { error: NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 }) } as const;
-  }
-  if ((session.user as { role?: string }).role !== "ADMIN") {
-    return { error: NextResponse.json({ error: "FORBIDDEN" }, { status: 403 }) } as const;
-  }
-  return { session } as const;
-}
 
 const createCredentialSchema = z.object({
   provider: z.string().min(1),
