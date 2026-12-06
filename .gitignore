@@ -1,1 +1,11 @@
 docs/rolepod/
+node_modules/
+dist/
+.turbo/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+!packages/db/.env
+packages/db/src/generated/
+.DS_Store
