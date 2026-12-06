@@ -10,6 +10,7 @@
     "lint": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@google/genai": "^3.7.0",
     "ioredis": "^5.4.1",
     "sharp": "^0.35.6",
     "zod": "^3.23.8"

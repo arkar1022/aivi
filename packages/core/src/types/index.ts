@@ -13,6 +13,20 @@ export { MockImageProvider } from "../providers/mock/mockImageProvider";
 export { MockVideoProvider } from "../providers/mock/mockVideoProvider";
 export { MockTTSProvider } from "../providers/mock/mockTTSProvider";
 
+// Task 3 (M3 Images): the first real (non-mock) provider adapter, plus the
+// credential-scheduler primitives apps/worker's dispatcher (imageProviders.ts)
+// needs to acquire/release leases and decrypt a `ProviderCredential.secretEnc`.
+export { GeminiImageProvider } from "../providers/gemini/GeminiImageProvider";
+export type { GeminiContentClient } from "../providers/gemini/GeminiImageProvider";
+export { CredentialScheduler, CredentialSchedulerRedisError } from "../pipeline/credentialScheduler";
+export type {
+  AcquireLease,
+  AcquireOutcome,
+  CandidateCredential,
+  ReleaseResult,
+} from "../pipeline/credentialScheduler";
+export { decrypt, encrypt } from "../crypto";
+
 // `callWithRepair` (Task 1, packages/core/src/pipeline/llmJsonWithRepair.ts)
 // wasn't re-exported from the package root yet; Task 2 (M2 story) is its
 // first real-processor caller (apps/worker/src/processors/storyPlan.ts).
