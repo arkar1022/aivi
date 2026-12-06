@@ -1,8 +1,15 @@
 # StoryReel — Status
 
-Milestone 1 (Foundation) is complete: `pnpm run smoke:m1` runs the whole
-project-create -> enqueue -> worker -> `JobEvent` pipeline end to end on
-mock providers (`MOCK_PROVIDERS=true`) and prints `PASS`.
+Milestone 1 (Foundation) is complete and has passed its final branch
+review: `pnpm run smoke:m1` runs the whole project-create -> enqueue ->
+worker -> `JobEvent` pipeline end to end on mock providers
+(`MOCK_PROVIDERS=true`) and prints `PASS`. A 14-reviewer round (spec +
+standards lens per task, per `convening-code-review`) found and a
+follow-up fix pass closed every BLOCKER/MAJOR finding, including a real
+cross-user project-ownership gap (IDOR) and a path-traversal-prone upload
+filename — see Known gaps below for what's left, and
+`docs/rolepod/plans/2026-12-06-m1-foundation.md`'s "Final branch review"
+section for the full review trail.
 
 ## What works (Tasks 1-6)
 
@@ -22,7 +29,13 @@ mock providers (`MOCK_PROVIDERS=true`) and prints `PASS`.
   each (fixture output, injectable errors), `runWithProviders` (retry /
   fallback orchestrator), and `credentialScheduler.acquire/release`
   (Redis-backed lease, circuit breaker, priority/inFlight/usedToday
-  ordering) per ARCHITECTURE.md §8.1.
+  ordering) per ARCHITECTURE.md §8.1 — the circuit breaker's
+  failure-counter update is a single atomic Lua script (fixed in review:
+  the original two-round-trip version could double-escalate or drop a
+  failure under concurrent releases), `QUOTA_EXHAUSTED` has its own
+  outcome/status path instead of tripping the breaker like a real
+  failure, and lease TTL is sized per job type instead of one flat
+  5-minute default.
 - **BullMQ worker skeleton** (Task 4): `apps/worker` boots one `Worker` per
   named queue (`story`, `character-image`, `scene-image`, `video`, `tts`,
   `fit-check`, `render`, `zip`). Only `story` has a real processor for M1
@@ -40,7 +53,12 @@ mock providers (`MOCK_PROVIDERS=true`) and prints `PASS`.
   segments, `/story/generate`, not ARCHITECTURE.md §11's literal
   `story:generate`, which is not filesystem-portable);
   `GET /api/projects/:id/events` (SSE fed by the worker's Redis pub/sub
-  channel).
+  channel). All 3 per-project routes now check that the requesting
+  session's user actually owns the project (fixed in review: the
+  original version checked only that a session existed, letting any
+  authenticated user act on any other user's project); the references
+  upload route also rejects a filename containing a path separator or
+  `..` instead of interpolating it unchecked into the S3 key.
 - **Admin credentials — CRUD, encryption, env seeding, test-now** (Task
   6): `ProviderCredential` CRUD gated to the `ADMIN` role, secrets
   encrypted at rest (AES-256-GCM, `MASTER_KEY`) and never returned in API
@@ -48,7 +66,10 @@ mock providers (`MOCK_PROVIDERS=true`) and prints `PASS`.
   var lists (`GEMINI_API_KEYS`, `FAL_KEYS`, `REPLICATE_TOKENS`,
   `HF_TOKENS`, `AZURE_SPEECH_KEYS`); a "test now" endpoint that runs a
   cheap mock-provider ping and updates `status`/`lastCheckedAt`; a
-  read-only admin table at `/admin/credentials`.
+  read-only admin table at `/admin/credentials`. The admin-role check
+  (`requireAdmin()`) is now one shared helper used by all 4 call sites
+  (fixed in review: it was copy-pasted into each route plus the page
+  component).
 - **Seed + end-to-end smoke** (Task 7, this task): `pnpm run seed` upserts
   a fixed test admin (`admin@storyreel.dev`) and normal user
   (`user@storyreel.dev`) and calls `seedProviderCredentialsFromEnv`.
@@ -88,7 +109,7 @@ pnpm run seed
 
 # 5. In two separate terminals:
 pnpm --filter @storyreel/web dev     # http://localhost:3000
-pnpm --filter @storyreel/worker dev  # apps/worker has no "dev" script yet — see Known gaps; `npx tsx src/index.ts` works meanwhile
+pnpm --filter @storyreel/worker dev  # tsx watch src/index.ts
 
 # 6. Prove the whole M1 slice end to end
 pnpm run smoke:m1
@@ -119,12 +140,6 @@ Pulled from the plan's Follow-ups section (`docs/rolepod/plans/2026-12-06-m1-fou
   on the session, 401 on missing session) but must not reach a real
   deploy; a later task must add real password verification or an OAuth
   provider.
-- **No cross-user project-ownership check (IDOR).** Routes for
-  `references`/`story/generate`/`events` check only that a session exists,
-  not that `session.user.id === project.userId` — any authenticated user
-  can currently act on any other user's project by id. Must be closed
-  (e.g. a shared `requireProjectOwner(session, projectId)` helper) before
-  M1 is considered done beyond local foundation testing.
 - **Admin page has no interactive controls.** `/admin/credentials` is a
   read-only server-component table — no add/edit/test-now/enable-disable/
   delete UI wired to the API routes yet.
@@ -142,10 +157,6 @@ Pulled from the plan's Follow-ups section (`docs/rolepod/plans/2026-12-06-m1-fou
   practice and need reconciling.
 - **`seedProviderCredentialsFromEnv` has no boot hook** in `apps/web` —
   it only runs when `scripts/seed.ts` calls it explicitly.
-- **`apps/worker` has no `dev` script** — `pnpm --filter @storyreel/worker
-  dev` does not exist yet; run `npx tsx src/index.ts` from `apps/worker`
-  meanwhile. `apps/worker/package.json` is outside this task's Files
-  allowed (NEEDS, not fixed here).
 - **The real `story/generate` path is `/api/projects/:id/story/generate`**
   (two path segments, filesystem-portable), not ARCHITECTURE.md §11's
   literal `story:generate` colon form — any future client or doc
@@ -163,6 +174,13 @@ Pulled from the plan's Follow-ups section (`docs/rolepod/plans/2026-12-06-m1-fou
   from `packages/core`) — the caller must always persist `release()`'s
   return before the next DB read, or DB status silently drifts from Redis
   truth.
+- **Minor, from the final review's fix-verify round:** `apps/worker`'s
+  shutdown-timeout path has an unawaited promise that can reject after the
+  timeout already fired; `CredentialScheduler`'s direct constructor path
+  doesn't get the same `maxRetriesPerRequest` Redis setting as `.fromUrl()`
+  does; no unit test exists yet for `apps/worker`'s `shutdown()`/SIGTERM
+  path; the 4 mock providers still duplicate the same fault-injection
+  scaffold. None are blocking; see the plan's Follow-ups for detail.
 - Real provider adapters (Gemini, fal/Replicate/HF Space, Azure/edge-tts)
   are parked for M2/M3/M4/M5.
 - Rate limiting per user, moderation pipeline, budget cap enforcement are
