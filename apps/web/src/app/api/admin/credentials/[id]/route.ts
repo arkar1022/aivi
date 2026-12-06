@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { Prisma, prisma } from "@storyreel/db";
 import { encrypt } from "@storyreel/core/src/crypto";
-import { auth } from "../../../../../auth";
+import { requireAdmin } from "../../../../../lib/requireAdmin";
 
 const CREDENTIAL_SELECT = {
   id: true,
@@ -21,17 +21,6 @@ const CREDENTIAL_SELECT = {
   lastCheckedAt: true,
   meta: true,
 } as const;
-
-async function requireAdmin() {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return { error: NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 }) } as const;
-  }
-  if ((session.user as { role?: string }).role !== "ADMIN") {
-    return { error: NextResponse.json({ error: "FORBIDDEN" }, { status: 403 }) } as const;
-  }
-  return { session } as const;
-}
 
 const updateCredentialSchema = z.object({
   label: z.string().min(1).optional(),

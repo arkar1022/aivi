@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
-import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../auth";
 import { createConnection } from "../../../../../lib/queueClient";
+import { requireProjectOwner } from "../../../../../lib/requireProjectAccess";
 
 export const runtime = "nodejs";
 
@@ -32,10 +32,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   }
 
   const { id: projectId } = await params;
-  const project = await prisma.project.findUnique({ where: { id: projectId } });
-  if (!project) {
+  const access = await requireProjectOwner(projectId, session.user.id);
+  if (!access.ok) {
     return new Response(JSON.stringify({ error: "NOT_FOUND" }), {
-      status: 404,
+      status: access.status,
       headers: { "content-type": "application/json" },
     });
   }
@@ -47,13 +47,30 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const encoder = new TextEncoder();
-      if (lastEventId) {
-        controller.enqueue(encoder.encode(`: resuming after ${lastEventId} (replay not implemented)\n\n`));
-      }
-      await subscriber.subscribe(channel);
-      subscriber.on("message", (_channel, message) => {
-        controller.enqueue(encoder.encode(`data: ${message}\n\n`));
+      // ioredis's default behavior on an unhandled "error" event is to
+      // throw and can crash the process on a Redis blip — log it instead
+      // and close the stream gracefully rather than let it propagate.
+      subscriber.on("error", (err) => {
+        console.error(`SSE subscriber error for ${channel}:`, err);
+        try {
+          controller.close();
+        } catch {
+          // already closed/errored; nothing more to do.
+        }
       });
+
+      try {
+        if (lastEventId) {
+          controller.enqueue(encoder.encode(`: resuming after ${lastEventId} (replay not implemented)\n\n`));
+        }
+        await subscriber.subscribe(channel);
+        subscriber.on("message", (_channel, message) => {
+          controller.enqueue(encoder.encode(`data: ${message}\n\n`));
+        });
+      } catch (err) {
+        await subscriber.quit().catch(() => {});
+        controller.error(err);
+      }
     },
     async cancel() {
       await subscriber.unsubscribe(channel).catch(() => {});

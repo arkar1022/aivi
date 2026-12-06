@@ -12,18 +12,7 @@ import {
   type ProviderContext,
 } from "@storyreel/core";
 import { decrypt } from "@storyreel/core/src/crypto";
-import { auth } from "../../../../../../auth";
-
-async function requireAdmin() {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return { error: NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 }) } as const;
-  }
-  if ((session.user as { role?: string }).role !== "ADMIN") {
-    return { error: NextResponse.json({ error: "FORBIDDEN" }, { status: 403 }) } as const;
-  }
-  return { session } as const;
-}
+import { requireAdmin } from "../../../../../../lib/requireAdmin";
 
 const noopLog = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -94,34 +83,47 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: "SERVER_MISCONFIGURED" }, { status: 500 });
   }
 
-  const secret = decrypt(credential.secretEnc, masterKey);
-  const ctx: ProviderContext = {
-    credential: {
-      id: credential.id,
-      provider: credential.provider,
-      label: credential.label,
-      secret,
-      enabled: credential.enabled,
-      status: credential.status as CredStatus,
-      cooldownUntil: credential.cooldownUntil,
-      quotaResetAt: credential.quotaResetAt,
-      maxConcurrency: credential.maxConcurrency,
-      inFlight: credential.inFlight,
-      dailyLimit: credential.dailyLimit,
-      usedToday: credential.usedToday,
-      priority: credential.priority,
-      lastError: credential.lastError,
-      lastCheckedAt: credential.lastCheckedAt,
-      meta: credential.meta as DecryptedCredential["meta"],
-    },
-    signal: new AbortController().signal,
-    log: noopLog,
-  };
-
   const lastCheckedAt = new Date();
   let status: CredStatus;
   let lastError: string | null;
   try {
+    // decrypt() lives inside this try (not before it) so a corrupted or
+    // tampered secretEnc row is recorded as a credential failure the same
+    // way a provider-ping failure is, instead of throwing an uncaught
+    // Error out of the route handler. Its failure is distinguished from a
+    // ping failure and mapped to a safe, generic message — never the raw
+    // decrypt error, which could otherwise include partial plaintext in
+    // exotic Node error formatting.
+    let secret: string;
+    try {
+      secret = decrypt(credential.secretEnc, masterKey);
+    } catch {
+      throw new ProviderError("AUTH_INVALID", "Failed to decrypt stored credential");
+    }
+
+    const ctx: ProviderContext = {
+      credential: {
+        id: credential.id,
+        provider: credential.provider,
+        label: credential.label,
+        secret,
+        enabled: credential.enabled,
+        status: credential.status as CredStatus,
+        cooldownUntil: credential.cooldownUntil,
+        quotaResetAt: credential.quotaResetAt,
+        maxConcurrency: credential.maxConcurrency,
+        inFlight: credential.inFlight,
+        dailyLimit: credential.dailyLimit,
+        usedToday: credential.usedToday,
+        priority: credential.priority,
+        lastError: credential.lastError,
+        lastCheckedAt: credential.lastCheckedAt,
+        meta: credential.meta as DecryptedCredential["meta"],
+      },
+      signal: new AbortController().signal,
+      log: noopLog,
+    };
+
     await ping(credential.provider, ctx);
     status = "HEALTHY";
     lastError = null;

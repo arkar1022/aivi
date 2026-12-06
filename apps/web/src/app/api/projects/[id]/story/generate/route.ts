@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
 import { getStoryQueue } from "../../../../../../lib/queueClient";
+import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
 /**
  * POST /api/projects/:id/story:generate (ARCHITECTURE.md §11 "enqueue
@@ -24,9 +25,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const { id: projectId } = await params;
-  const project = await prisma.project.findUnique({ where: { id: projectId } });
-  if (!project) {
-    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  const access = await requireProjectOwner(projectId, session.user.id);
+  if (!access.ok) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: access.status });
   }
 
   const idempotencyKey = createHash("sha256").update(`STORY_PLAN:${projectId}`).digest("hex");
