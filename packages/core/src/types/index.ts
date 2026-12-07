@@ -99,3 +99,21 @@ export type { BurmeseNormalizeResult } from "../text/burmeseNormalize";
 // package root.
 export { decideFitAction } from "../pipeline/fitStrategy";
 export type { DecideFitActionInput, FitAction } from "../pipeline/fitStrategy";
+
+// Task 1 (M6 Editor): §9's EDL JSON schema + the pure scene/asset ->
+// EDL assembly function, re-exported so apps/web's `ASSEMBLE_EDL` step
+// (§4.7) and later M6 tasks (timeline UI, render) can import from the
+// package root.
+export { edlSchema } from "../schemas/edl";
+export type {
+  Edl,
+  EdlTransition,
+  EdlVideoClip,
+  EdlVoiceClip,
+  EdlMusicClip,
+  EdlSubtitleCue,
+  EdlOverlay,
+  EdlSubtitleStyle,
+} from "../schemas/edl";
+export { assembleEdl } from "../pipeline/assembleEdl";
+export type { AssembleEdlResult } from "../pipeline/assembleEdl";

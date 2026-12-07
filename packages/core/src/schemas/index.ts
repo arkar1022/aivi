@@ -13,3 +13,4 @@ export * from "./usageLedger";
 export * from "./storyPlan";
 export * from "./sceneBatch";
 export * from "./voFit";
+export * from "./edl";
