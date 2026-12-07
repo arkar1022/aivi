@@ -264,7 +264,22 @@ export async function processTtsFitCheck(
         targetMaxSec,
         ratePercent: loopRatePercent,
         shortenAttempts,
-        allowSceneExtend: process.env.ALLOW_SCENE_EXTEND === "true",
+        // Always true, not an env read (M8 hardening Task 5 Part 2):
+        // `assembleEdl.ts` (M6) already extends a scene whenever its clip is
+        // shorter than `audioAsset.durationSec + VO_PADDING`, unconditionally,
+        // entirely independent of this flag or of this loop's own decision --
+        // and by the time this branch is reached, rate-up (x2) and shorten
+        // (x2) are already exhausted either way, so `allowSceneExtend` never
+        // changed how many cycles this loop attempts. The only thing the old
+        // `ALLOW_SCENE_EXTEND` env gate controlled was which of two warn
+        // JobEvents fired (`SCENE_EXTEND_NEEDED` vs `VO_BUDGET_EXCEEDED`) for
+        // an outcome assembly handles the same way regardless. Since
+        // assembly's real extend always runs, `SCENE_EXTEND_NEEDED` is the
+        // honest message every time now, so the env-gated `accept_short`
+        // fallback below is dead code, kept only as a defensive branch if
+        // `decideFitAction`'s own ladder (packages/core, outside this task's
+        // Files allowed) ever changes.
+        allowSceneExtend: true,
       });
 
       if (action.kind === "accept") {
@@ -326,10 +341,12 @@ export async function processTtsFitCheck(
       }
 
       if (action.kind === "extend_scene") {
-        // Not implemented -- needs EDL/timeline work out of M4's scope
-        // (§6.3 point 3: 0.8x playback / hold-last-frame / chain a second
-        // clip). Flag only; persist the current (still-overrunning) audio
-        // as a flagged take below.
+        // M6's assembleEdl.ts now implements the real scene-extend (0.8x
+        // playback, then hold-last-frame) at EDL-assembly time, always, off
+        // its own requiredSec-vs-clipDuration comparison -- this JobEvent is
+        // informational only (nothing left for FIT_CHECK itself to do);
+        // persist the current (still-overrunning) audio as the take below,
+        // same as this file used to do under the old "not implemented" note.
         await safeAppendJobEvent(prisma, {
           jobId,
           level: "warn",

@@ -40,6 +40,7 @@ describe("processTtsFitCheck", () => {
   let overrunSceneId: string;
   let forceSceneId: string;
   let failSceneId: string;
+  let severeOverrunSceneId: string;
   let synthesizeSpy: MockInstance;
 
   beforeAll(async () => {
@@ -66,6 +67,7 @@ describe("processTtsFitCheck", () => {
     overrunSceneId = randomUUID();
     forceSceneId = randomUUID();
     failSceneId = randomUUID();
+    severeOverrunSceneId = randomUUID();
 
     await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
     await prisma.project.create({
@@ -134,6 +136,30 @@ describe("processTtsFitCheck", () => {
         setting: "a market",
         voiceover: "Another short line that fits.",
         imagePrompt: "The hero haggles in a busy market.",
+        motionPrompt: "slow pan",
+        imageStatus: "PENDING",
+        clipStatus: "PENDING",
+        audioStatus: "PENDING",
+      },
+    });
+
+    // 300 words -> base duration 90s. durationSec 3 -> targetMaxSec = 2.7s.
+    // Still overruns after rate_up x2 (75s at rate 20) and two VO-Fitter
+    // shortens (buildFixtureVoFit's ratio floors at 0.3, so 300 -> 90 -> 27
+    // words, 6.75s at rate 20) -- exhausts the §6.3 ladder down to the
+    // final "extend_scene" (M8 hardening Task 5 Part 2: always taken now,
+    // §8.1 reasoning in ttsFitCheck.ts itself) rather than ever reaching
+    // the dead `accept_short` fallback.
+    await prisma.scene.create({
+      data: {
+        id: severeOverrunSceneId,
+        projectId,
+        index: 4,
+        durationSec: 3,
+        characterSlugs: [],
+        setting: "a mountain pass",
+        voiceover: Array.from({ length: 300 }, (_, i) => `w${Math.floor(i / 26)}${String.fromCharCode(97 + (i % 26))}`).join(" "),
+        imagePrompt: "The hero climbs a steep mountain pass.",
         motionPrompt: "slow pan",
         imageStatus: "PENDING",
         clipStatus: "PENDING",
@@ -308,6 +334,37 @@ describe("processTtsFitCheck", () => {
     const asset1 = await prisma.asset.findUniqueOrThrow({ where: { id: result1.assetId! } });
     const asset2 = await prisma.asset.findUniqueOrThrow({ where: { id: result2.assetId! } });
     expect(asset2.version).toBeGreaterThan(asset1.version);
+  });
+
+  it("a severe overrun that exhausts rate_up + shorten hits extend_scene (always taken, M8 Task 5 Part 2), not accept_short, and still persists SUCCEEDED audio", async () => {
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        sceneId: severeOverrunSceneId,
+        type: "TTS",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `TTS:${severeOverrunSceneId}`,
+      },
+    });
+    const payload = ttsFitCheckPayloadSchema.parse({ jobId, projectId, sceneId: severeOverrunSceneId });
+
+    const result = await processTtsFitCheck(payload, { prisma, publisher, s3 });
+
+    expect(result.deduped).toBe(false);
+    expect(result.assetId).toBeDefined();
+
+    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: severeOverrunSceneId } });
+    expect(scene.audioStatus).toBe("SUCCEEDED");
+
+    const audioAsset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
+    // Still overrunning: 2.7s target, the fixture never gets under it.
+    expect(audioAsset.durationSec).toBeGreaterThan(2.7);
+
+    const events = await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
+    expect(events.map((e) => e.message)).toEqual(["RUNNING", "VO_SHORTENED", "VO_SHORTENED", "SCENE_EXTEND_NEEDED", "SUCCEEDED"]);
   });
 
   it("marks Scene.audioStatus FAILED when the provider call throws", async () => {

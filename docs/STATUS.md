@@ -196,8 +196,15 @@ Pulled from the M1-M7 plans' Follow-ups sections, not invented:
   colored block + label per clip instead of an extracted frame.
 - **Automated face/limb-warp detection + seed-retry** (M5, §14) — no
   vision QA pass exists.
-- **HF Space health-check cron** (M5, §8.4) — `checkContract` exists
-  as a callable method but nothing calls it on a schedule yet.
+- ~~**HF Space health-check cron** (M5, §8.4)~~ — **Closed (M8
+  hardening Task 5 Part 1)**: `apps/worker/src/lib/credentialHealthCheck.ts`'s
+  `runHealthCheck` now calls every enabled `hf_space` row's
+  `checkContract` every 10 min (`apps/worker/src/index.ts`'s
+  `setInterval`), updating `status`/`lastCheckedAt`/`lastError`. Still
+  disclosed as partial: `gemini`/`azure_tts`/`fal`/`replicate` rows have
+  no `checkContract` (or, for fal/replicate, only a structural no-op
+  one) and no cheap real ping without a real paid generation call, so
+  this cron leaves their `status` untouched — see the Known gap below.
 - **No real smoke-test against fal/Replicate/HF Space's actual APIs**
   (M5) — recommended the first time any of the three gets a real
   credential and `MOCK_PROVIDERS=false`.
@@ -208,9 +215,21 @@ Pulled from the M1-M7 plans' Follow-ups sections, not invented:
   untested** (M5) — code correct by inspection, coverage gap only.
 - **Real VO-budget calibration** is still blocked on a real Azure
   credential; `VO_MAX_UNITS_PER_SCENE = 14` remains a placeholder.
-- **`ALLOW_SCENE_EXTEND` has no config/env wiring** — `decideFitAction`
-  accepts it as a parameter but nothing sets it true yet (M6's
-  `assembleEdl` implements the extend logic independent of this flag).
+- ~~**`ALLOW_SCENE_EXTEND` has no config/env wiring**~~ — **Closed (M8
+  hardening Task 5 Part 2)**: the env read was removed from
+  `ttsFitCheck.ts` rather than wired up. M6's `assembleEdl.ts` already
+  extends a scene unconditionally whenever `audioAsset.durationSec +
+  VO_PADDING` exceeds the clip's own duration, independent of any flag
+  or of `ttsFitCheck.ts`'s own loop decision; by the time
+  `decideFitAction`'s `extend_scene`/`accept_short` fork is reached,
+  rate-up (x2) and shorten (x2) are already exhausted either way, so
+  the flag never changed how many cycles the loop attempts — only
+  which of two JobEvents fired for an outcome assembly handles the
+  same way regardless. `ttsFitCheck.ts` now always passes
+  `allowSceneExtend: true` to `decideFitAction` (not read from env),
+  since `SCENE_EXTEND_NEEDED` is the honest message every time now.
+  `decideFitAction`'s own `accept_short` branch (`packages/core`) is
+  unreachable from this call site but left in place, undisturbed.
 - **`EdgeTTSProvider` never honors a WAV format request** — always
   emits MP3.
 - **`MockTTSProvider`'s fixture isn't decodable audio**.
@@ -219,7 +238,13 @@ Pulled from the M1-M7 plans' Follow-ups sections, not invented:
 - **Gemini chat-mode and Batch API** (M3) are not built.
 - **Consistency QA vision check** and **prompt auto-rewrite after a
   safety block** (M3) are not built.
-- **Credential health-check cron** (§8.1) is not built.
+- **Credential health-check cron** (§8.1) only meaningfully exercises
+  `hf_space` rows today (M8 hardening Task 5 Part 1) — `gemini`
+  (image), `azure_tts` (TTS), `fal`, and `replicate` have no real
+  `checkContract` to call, and a cheap real ping for them would mean
+  a real paid generation call; their `status`/`lastCheckedAt` are left
+  unchanged by this cron, a disclosed limitation, not a gap filled
+  with a fake check.
 - **No 720p-tier processed scene-image variant** (M3).
 - **Worker concurrency is a fixed `4`** (M3, M4, M5) or **`2`** (M7's
   `render`/`zip` queues — CPU-bound local compute, not an external API
@@ -256,7 +281,14 @@ system rather than a new pipeline stage:
   quality across the whole pipeline (normalization, subtitles, TTS
   pronunciation) — the first milestone where this is the explicit
   focus rather than a side effect of another feature.
-- Likely also closes out several long-standing Known Gaps above
-  (credential health-check cron, `ALLOW_SCENE_EXTEND` wiring, the
-  shared test-isolation `JobEvent`/`Job` cleanup-order bug) as cheap
-  wins alongside the hardening work itself.
+- Closed several long-standing Known Gaps above as part of this
+  hardening work (M8 Task 5): the credential health-check cron
+  (`hf_space` rows only, disclosed limitation above), `ALLOW_SCENE_EXTEND`
+  wiring (removed as superseded by M6's `assembleEdl.ts`, not wired), and
+  the real root cause of the intermittent test-flake previously
+  misdiagnosed as a 3-file `JobEvent`-before-`Job` delete-order bug —
+  directly verified (see below) to be vitest's own cross-file parallel
+  worker pool racing multiple test files against the one shared dev
+  Postgres instance, not a delete-order bug at all; fixed via
+  `apps/worker/vitest.config.ts` / `apps/web/vitest.config.ts`
+  (`fileParallelism: false`), not a delete-order fix.

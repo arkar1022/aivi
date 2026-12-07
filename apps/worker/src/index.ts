@@ -11,6 +11,15 @@ import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "./processors/ttsFi
 import { videoClipPayloadSchema, processVideoClip } from "./processors/videoClip";
 import { renderPayloadSchema, processRender } from "./processors/render";
 import { zipPayloadSchema, processZip } from "./processors/zip";
+import { runHealthCheck } from "./lib/credentialHealthCheck";
+
+/** ARCHITECTURE.md §8.1: "Health check cron every 10 min". A plain
+ * `setInterval`, not a dedicated BullMQ repeatable job -- this is a periodic
+ * internal maintenance task with no payload, no per-run retry semantics, and
+ * nothing a user or another job waits on; a BullMQ repeatable job would add
+ * queue/worker/job-record machinery for no benefit over the simplest timer
+ * that does the job. */
+const HEALTH_CHECK_INTERVAL_MS = 10 * 60_000;
 
 /**
  * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). The `story`
@@ -23,6 +32,8 @@ export interface WorkerHandle {
   workers: Record<QueueName, Worker>;
   /** The publisher's own duplicated connection, tracked here so `shutdown` can close it too. */
   publisherConnection: ReturnType<typeof createConnection>;
+  /** The credential health-check cron's timer, tracked here so `shutdown` can clear it too (no dangling timer after a graceful shutdown). */
+  healthCheckInterval: ReturnType<typeof setInterval>;
 }
 
 export function startWorkers(connection = createConnection()): WorkerHandle {
@@ -129,14 +140,25 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
     }
   }
 
-  return { workers, publisherConnection };
+  // `.unref()`: a running health-check interval alone should never keep the
+  // Node process alive (same convention as this file's own shutdown-timeout
+  // timer below); `shutdown()` still clears it explicitly on graceful exit.
+  const healthCheckInterval = setInterval(() => {
+    runHealthCheck(prisma).catch((err) => {
+      console.error("credential health-check cron failed", err);
+    });
+  }, HEALTH_CHECK_INTERVAL_MS).unref();
+
+  return { workers, publisherConnection, healthCheckInterval };
 }
 
 /** Bound on how long SIGTERM waits for in-flight jobs before forcing worker close. */
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 export async function shutdown(handle: WorkerHandle, connection: ReturnType<typeof createConnection>) {
-  const { workers, publisherConnection } = handle;
+  const { workers, publisherConnection, healthCheckInterval } = handle;
+
+  clearInterval(healthCheckInterval);
 
   const closeAll = Promise.all(Object.values(workers).map((w) => w.close())).then(() => "closed" as const);
   const timedOut = new Promise<"timeout">((resolve) => {
