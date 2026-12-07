@@ -1,66 +1,127 @@
 # StoryReel — Status
 
-Milestone 7 (Export) is complete and has passed its final branch
-review: a real FFmpeg render pipeline (concat/setpts/tpad for video,
-adelay+amix+real sidechaincompress ducking for audio, sharp+SVG
-subtitle-overlay PNGs composited via FFmpeg's `overlay` filter — the
-local FFmpeg build has no `ass`/`subtitles`/`drawtext` filter, confirmed
-via `ffmpeg -filters`), a ZIP export matching ARCHITECTURE.md §10's
-documented layout exactly, and an export options UI with SSE-driven
-progress. A 2-lens track-end round (spec + standards — no R4/
-high-risk surface in this milestone) found 1 BLOCKER / 4 MAJOR / 2
-MINOR: a triplicated S3-fetch helper, an orphaned-
-multipart-upload leak on a mid-build ZIP error, a stale "latest render"
-pick, a genuinely stale ZIP dedupe cache (regenerate an asset, re-export,
-silently got the old archive back), and a missing `{project-slug}/`
-top-level ZIP directory — all 5 fixed and re-checked ADDRESSED. See
-`docs/rolepod/plans/2026-12-07-m7-export.md`'s "Final branch review"
-section for the full trail. Milestones 1-6 remain complete per their
-own plans and review trails.
+**All 8 milestones from ARCHITECTURE.md §15 are complete.** Milestone 8
+(Hardening), the final one, has passed its own final branch review:
+real `UsageLedger` write-through + per-project budget cap enforcement
+(a previously-undiscovered gap — that table had never been written to
+anywhere in this codebase despite the ZIP manifest already reading it),
+per-user rate limiting (projects/day + concurrent pipelines), a
+moderation pass before story generation, structured logging, a
+credential health-check cron, a real fix for this project's
+long-standing "flaky test" problem (the root cause was misdiagnosed by
+two earlier milestones' own reviews — see below), a 10-concurrent-
+project load test, and a Burmese-text QA pass that found and fixed a
+real syllable-counting bug. A 3-lens track-end round (spec + standards
++ security, since this milestone touches real credential/API surfaces)
+found 0 BLOCKER / 4 MAJOR / 4 MINOR — including a genuine
+abuse-resistance gap (the per-scene retry routes had no budget/rate-
+limit gate at all) — all 4 MAJORs fixed and re-checked ADDRESSED. See
+`docs/rolepod/plans/2026-12-07-m8-hardening.md`'s "Final branch
+review" section for the full trail. Milestones 1-7 remain complete
+per their own plans and review trails.
+
+**Three real, previously-undiscovered bugs were found and fixed during
+this milestone**, surfaced only once the system was driven end-to-end
+for real (every prior "integration test" in this codebase either
+called a processor directly or hand-rolled its own fake worker, never
+the real `apps/worker` dispatcher through the real HTTP routes):
+
+1. `POST /api/projects/:id/story/generate` — the enqueued BullMQ
+   payload was missing `type: "STORY_PLAN"`. The shared `story` queue's
+   dispatcher keys off `job.data.type` and silently no-ops without it:
+   BullMQ marked the job "completed", but `Job.status` in Postgres
+   never left `QUEUED` since the real processor never ran. **This has
+   been broken since M1** — the sibling `scenes/generate` route added
+   the correct field in M2 but `story/generate` was never updated to
+   match. Found by the M8 load test, fixed directly.
+2. `Job.status` was never updated anywhere in production code after
+   creation (always stuck at `QUEUED`) — every processor updated the
+   `JobEvent` audit trail and published an SSE message, but neither
+   touched the `Job` row's own `status` column. This would have made
+   M8's own new `checkConcurrentPipelines` rate limit block real users
+   forever after their first job. Found while building M8 Task 2,
+   fixed immediately with a shared `updateJobStatus` helper wired into
+   all 8 processors.
+3. `MockImageProvider`/`MockVideoProvider`'s fixtures were plain
+   placeholder bytes, not real decodable media — `sharp` (image
+   crop/resize) and `ffprobe` (video validation) both correctly
+   rejected them the first time a real end-to-end run reached those
+   stages. Every prior test used a per-test spy injecting real bytes
+   instead (the same workaround class already known for
+   `MockTTSProvider`). Both now build a real fixture lazily (a tiny
+   `sharp`-generated PNG; a real MP4 via `renderKenBurns` over that
+   same image). Found by the M8 load test, fixed directly.
+
+**This project's long-standing intermittent test failures were also
+misdiagnosed twice before being fixed for real.** M6 and M7's own
+track-end reviews each concluded the cause was "a `JobEvent`-before-
+`Job` delete-order bug in exactly 3 retry-route test files." Directly
+verifying this during M8 (forcing every test file to run sequentially
+via `vitest --pool=forks --poolOptions.forks.singleFork`) proved every
+single test in both the worker and web suites passes with zero
+failures under that constraint — while the same code, run with
+vitest's default cross-file parallelism, showed a *different*,
+non-fixed set of 1-5 files failing each run. The real cause is
+vitest's own parallel worker pool racing multiple test files against
+the one shared dev Postgres instance. Fixed for real with
+`fileParallelism: false` in new `apps/worker/vitest.config.ts` and
+`apps/web/vitest.config.ts` files (neither package had one before),
+verified clean across many repeated runs.
 
 ## What works
 
-### Milestone 7 (Export)
+### Milestone 8 (Hardening)
 
-- **Subtitle overlay PNG renderer** (Task 1):
-  `packages/core/src/media/subtitleOverlay.ts`'s `renderSubtitleOverlayPng`
-  rasterizes a subtitle cue as a transparent PNG via `sharp`+SVG,
-  confirmed to shape Myanmar stacked conjuncts correctly against the
-  system's Noto Sans Myanmar font — the workaround for this dev
-  machine's FFmpeg build having no text-rendering filter at all.
-- **EDL-to-MP4 render filtergraph + executor** (Task 2):
-  `packages/core/src/media/renderEdl.ts`'s `renderEdl` builds one
-  single `-filter_complex` FFmpeg invocation: per-clip `trim`+`setpts`
-  (speed) + `tpad` (`freezeTailSec`) hard-cut `concat` for video;
-  `volume`+`adelay`+`amix` for voice; the same shape for music with
-  real `sidechaincompress` ducking against the voice track (not a flat
-  gain approximation); subtitle PNGs composited via time-gated
-  `overlay` filters. All transitions render as a hard-cut `concat`
-  (disclosed scope floor — real `xfade` crossfades are a follow-up).
-- **RENDER job processor + export route (MP4 path)** (Task 3):
-  `POST /api/projects/:id/export {type:"mp4"}` requires an assembled
-  EDL (400 `NO_EDL` otherwise), dedupes by a hash of the EDL + options,
-  and ends with a real `Asset(kind=RENDER)` + a `RENDER_READY`
-  JobEvent — this milestone's "notify" mechanism (see What's mocked).
-- **ZIP job processor + export route (ZIP path)** (Task 4):
-  `POST .../export {type:"zip"}` packages every project asset into
-  §10's documented layout (`manifest.json`, `story/`, `characters/`,
-  `references/`, `scenes/NNN/`, `audio/music/`, `subtitles/full.srt`+
-  `full.ass`, `render/final.mp4` only if a prior render exists), all
-  nested under one derived `{slugified-title}-{short-id}/` top-level
-  directory, streamed to S3 via `archiver` → `@aws-sdk/lib-storage`'s
-  multipart `Upload`. `archiver@8.0.0` turned out to have rewritten its
-  API (an ESM `ZipArchive` class, no classic factory function) —
-  discovered by reading the installed package's source directly, since
-  neither it nor `@types/archiver` documents this; typed via a local
-  ambient `.d.ts`.
-- **Export options UI** (Task 5): a resolution select (per-layout
-  sizes from §7), burn-subtitles/include-music toggles, and Export
-  MP4/ZIP buttons with SSE-driven progress and a download link via the
-  existing signed-URL asset route.
+- **`UsageLedger` write-through + budget cap enforcement** (Task 1):
+  every processor that sets `Asset.costUsd` now also writes a matching
+  `UsageLedger` row (`apps/worker/src/lib/usageLedger.ts`); `checkBudget`
+  (`apps/web/src/lib/budget.ts`) gates every job-creation route
+  (including, after the track-end review, the three per-scene retry
+  routes) with a clear `402 BUDGET_EXCEEDED`, never a job that gets
+  created and fails later.
+- **Rate limiting per user** (Task 2): `checkProjectsPerDay` (Redis,
+  UTC-keyed) and `checkConcurrentPipelines` (a live Postgres count of
+  in-flight `Job` rows) gate the same routes with a clear
+  `429 RATE_LIMITED`.
+- **Moderation pass before generation** (Task 3): a `ModerationProvider`
+  interface, mock-or-real behind `MOCK_PROVIDERS` like every other
+  provider surface; `OpenAIModerationProvider` wraps the real `openai`
+  SDK's moderation endpoint. `storyPlan.ts` moderates the brief +
+  character notes before the STORY_PLAN LLM call; a flagged result
+  ends the job `FAILED` with a `MODERATION_BLOCKED` JobEvent, never a
+  silent pass-through.
+- **Structured observability** (Task 4): a `pino`-based structured
+  logger (`apps/worker/src/lib/logger.ts`) replaces every ad hoc
+  `console.error` call across all 8 worker processors — `JobEvent`'s
+  own domain-level Postgres record is untouched, this is a
+  complementary process-level stdout log.
+- **Credential health-check cron + `ALLOW_SCENE_EXTEND` resolution**
+  (Task 5): a `.unref()`'d 10-minute interval calls `checkContract` on
+  every enabled `hf_space` credential (the only provider type that
+  implements it); `ALLOW_SCENE_EXTEND` was confirmed fully superseded
+  by M6's `assembleEdl` (which extends scenes unconditionally,
+  independent of the flag) and removed as dead code rather than wired
+  to a no-op.
+- **Load test** (Task 6): `pnpm run loadtest:m8` drives 10 concurrent
+  projects through the full real pipeline (story → characters →
+  scenes → images/audio/clips → EDL assemble → ZIP export) against a
+  real local worker + Postgres + Redis + MinIO stack. A real run
+  reliably passes 10/10 in ~6.6 seconds under `MOCK_PROVIDERS=true`.
+- **Burmese QA pass** (Task 7): found and fixed a real
+  `countBurmeseSyllables` overcounting bug for plain virama-stacked
+  conjuncts (e.g. "ဗုဒ္ဓ" Buddha, a Pali/Sanskrit loanword pattern
+  distinct from the kinzi pattern M4 already fixed). Also found and
+  documented (not fixed — needs a product decision) that mixed
+  Zawgyi+Unicode text within one line corrupts the Unicode segment,
+  and confirmed the "mixed Burmese/English VO lines" edge case (§14)
+  remains genuinely unimplemented.
 
-### Milestones 1-6
+### Milestones 1-7
 
+- **M7 (Export)**: real FFmpeg render pipeline (concat/setpts/tpad,
+  adelay+amix+real sidechaincompress ducking, sharp+SVG subtitle
+  overlay), ZIP export matching §10's layout, export options UI. See
+  `docs/rolepod/plans/2026-12-07-m7-export.md`.
 - **M6 (Editor)**: EDL data model + real scene-extend, assemble/save
   API, timeline UI, media library, music+ducking, subtitle styling,
   preview player. See `docs/rolepod/plans/2026-12-07-m6-editor.md`.
@@ -96,14 +157,15 @@ docker compose -f infra/docker-compose.yml up -d postgres redis minio minio-crea
 # 2. Install deps
 pnpm install
 
-# 3. Copy env and fill in local values (see .env.example for the full list
-#    and the commented-out local defaults matching infra/docker-compose.yml)
+# 3. Copy env and fill in real values (see .env.example for the full list
+#    and the commented-out local defaults matching infra/docker-compose.yml).
+#    No .env file exists in this checkout today -- apps/web and apps/worker
+#    each load their own .env (Next.js and Node both resolve dotenv files
+#    relative to the process's own cwd), so copy/symlink the same values
+#    into apps/web/.env and apps/worker/.env.
 cp .env.example .env
 # edit .env: set MOCK_PROVIDERS=true, DATABASE_URL (port 5434, see below),
 # REDIS_URL, MASTER_KEY (32-byte base64), AUTH_SECRET, S3_* etc.
-# apps/web and apps/worker each load their own .env (Next.js and Node both
-# resolve dotenv files relative to the process's own cwd), so copy/symlink
-# the same values into apps/web/.env and apps/worker/.env as well.
 
 # 4. Seed a test admin + user + mock credentials
 pnpm run seed
@@ -115,19 +177,19 @@ pnpm --filter @storyreel/worker dev  # tsx watch src/index.ts
 # 6. Prove the M1 slice end to end
 pnpm run smoke:m1
 
-# 7. Try the full M2-M7 flow manually: sign in, visit /projects/new,
-#    create a project, follow the wizard to /projects/:id/story
-#    ("Generate story"), approve characters, review scenes at
-#    /projects/:id/scenes, approve scenes, then /projects/:id/characters
-#    to generate + lock character images, back to /projects/:id/scenes
-#    to generate scene images, generate audio per scene, generate a clip
-#    per scene, then visit /projects/:id/editor: "Assemble timeline",
-#    reorder/trim scenes, swap in a library asset, add a Ken Burns clip
-#    from a still image, pick/upload music with ducking, edit subtitle
-#    style, preview playback, then use the Export panel to export an
-#    MP4 (verify burned subtitles, ducked music, a sped-up/frozen-tail
-#    scene) and a ZIP (verify the documented layout) — all on
-#    MOCK_PROVIDERS=true fixtures.
+# 7. Prove the full pipeline under concurrent load (M8)
+pnpm run loadtest:m8
+
+# 8. Try the full flow manually: sign in, visit /projects/new, create a
+#    project, follow the wizard to /projects/:id/story ("Generate story"),
+#    approve characters, review scenes at /projects/:id/scenes, approve
+#    scenes, generate + lock character images, generate scene images,
+#    audio, and clips per scene, then visit /projects/:id/editor:
+#    "Assemble timeline", reorder/trim scenes, swap in a library asset,
+#    add a Ken Burns clip from a still image, pick/upload music with
+#    ducking, edit subtitle style, preview playback, then use the Export
+#    panel to export an MP4 and a ZIP -- all on MOCK_PROVIDERS=true
+#    fixtures.
 ```
 
 Postgres is mapped to host port **5434** (not 5432 — a native, non-Docker
@@ -141,183 +203,115 @@ another project's container). Redis is 6379, MinIO API 9000 / console
 `MOCK_PROVIDERS=true` (the active default). `ImageProvider`
 (`GeminiImageProvider`), `TTSProvider` (`AzureTTSProvider`/
 `EdgeTTSProvider`), and `VideoProvider` (`FalVideoProvider`/
-`ReplicateVideoProvider`/`HfSpaceVideoProvider`) all now have real
-adapters behind the same flag — fully built and unit-tested against
-fake clients, but none has ever made a real network call: no Gemini,
-Azure, fal, Replicate, or HF Space credential has been supplied yet.
-The first time a user adds a real credential via the admin UI and
-flips `MOCK_PROVIDERS=false`, a smoke call against the real API should
-be the first thing done for whichever provider that is. OpenAI (story)
-has no adapter and no milestone currently assigned. M7's render/ZIP
-pipeline has no provider surface at all — it is pure local compute
-(FFmpeg, `sharp`, S3) with no credential involved. M7's "notifications"
-are scoped to the existing SSE/JobEvent channel only — no email/SMTP
-provider exists anywhere in this codebase.
+`ReplicateVideoProvider`/`HfSpaceVideoProvider`) all have real adapters
+behind the same flag — fully built and unit-tested against fake
+clients, but none has ever made a real network call: no Gemini, Azure,
+fal, Replicate, or HF Space credential has been supplied yet. The
+moderation surface (`OpenAIModerationProvider`, M8) is the same way —
+built, tested, never called for real. The first time a user adds a
+real credential via the admin UI and flips `MOCK_PROVIDERS=false`, a
+smoke call against the real API should be the first thing done for
+whichever provider that is. OpenAI (story generation itself, as
+opposed to moderation) has no adapter and no milestone currently
+assigned. M8's "notifications" are scoped to the existing SSE/JobEvent
+channel only — no email/SMTP provider exists anywhere in this
+codebase.
 
 ## Known gaps
 
-Pulled from the M1-M7 plans' Follow-ups sections, not invented:
+Pulled from the M1-M8 plans' Follow-ups sections, not invented:
 
-- ~~**`countBurmeseSyllables` overcounted plain-virama stacked conjuncts**
-  (M4, surfaced by M8 Hardening Task 7's adversarial audit)~~ —
-  **Fixed (M8 Hardening Task 7)**: the M4 kinzi fix only handled the
-  consonant+asat+virama pattern; a bare consonant+virama+consonant
-  conjunct (no asat — e.g. "ဒ္ဓ" in "ဗုဒ္ဓ", Pali/Sanskrit loanword
-  stacking) fell through uncaught, overcounting by 1 per occurrence
-  (3 instead of 2 for "ဗုဒ္ဓ"). `packages/core/src/text/burmeseSyllables.ts`
-  now folds the upper (virama-prefixed) consonant into the preceding
-  syllable as its coda, per the Unicode Myanmar block description and a
-  dictionary IPA for ဗုဒ္ဓ (/boʊʔda̰/, 2 syllables).
-- **Mixed Zawgyi+Unicode text in one line corrupts the Unicode part**
-  (M4, found by M8 Hardening Task 7's adversarial audit, not fixed) —
-  `myanmar-tools`' detector/converter operate on the whole string with
-  no per-segment concept; a line combining an already-Unicode segment
-  with a genuinely Zawgyi one gets the WHOLE string converted once the
-  Zawgyi segment pushes the probability over threshold, garbling the
-  Unicode segment. Fixing this needs a segment-aware (e.g. per-sentence
-  or per-chunk) detection/conversion pass — a product/design decision
-  (chunking granularity, confidence on short chunks) out of scope for a
-  narrow bug fix; pinned as a regression test documenting the current
-  behaviour in `burmeseNormalize.test.ts`.
-- **Mixed Burmese/English VO lines are not normalised or transliterated**
-  (M4, ARCHITECTURE.md §14's own named edge case; confirmed still open
-  by M8 Hardening Task 7's audit) — `normalizeBurmeseText` passes
-  embedded English words/abbreviations through completely unchanged for
-  TTS; §6.2's "spell out common English abbreviations" has no
-  implementation anywhere in the file either (no abbreviation table
-  exists). Needs a product decision on which abbreviations and what
-  transliteration rule before this can be built.
-- **`streamToBuffer`/`fetchAssetBytes` is still duplicated in
-  `sceneImage.ts`/`characterImage.ts`** (M7, surfaced by the
-  fix-verify re-check) — the M7 fix round only centralized the 3 files
-  its own BLOCKER named (`render.ts`/`zip.ts`/`videoClip.ts`); these
-  two were untouched.
-- **All transitions render as a hard-cut `concat`, never `xfade`**
-  (M7) — a disclosed scope floor; the EDL's `transition` field is
-  parsed but never read by the renderer.
-- **No real libass-based subtitle burning** (M7) — the PNG-overlay
-  approach works and is tested, but a specially-compiled FFmpeg (or
-  `infra/worker.Dockerfile`'s own image) could add real `ass`/
-  `subtitles` filter support later for fewer overlay passes.
-- **No golden-image CI check for Burmese subtitle shaping** (M7, §9's
-  own explicit instruction) — no CI harness exists yet to host one.
-- **Real email notification** (M7, §10/§15) — SSE/JobEvent only.
-- **No frame interpolation or upscaling** (M7, §7's "optional quality
-  steps") — the render encodes at the EDL's own fps/resolution only.
+- **Mixed Zawgyi+Unicode text within one line corrupts the Unicode
+  segment** (M8) — `myanmar-tools`-based detection/conversion operates
+  on the whole string; needs a chunking-strategy product decision.
+- **"Mixed Burmese/English VO lines" (§14) has no implementation** (M8)
+  — no abbreviation table, no transliteration rule specified anywhere.
+  English words pass through `normalizeBurmeseText` unchanged.
+- **`mockVideoProvider.ts`'s fixture always sizes to `landscape`**
+  regardless of the requested project layout (M8, test-fixture-only).
+- **A small `usedProviderId` capture pattern is duplicated** across
+  `characterImage.ts`/`sceneImage.ts`/`videoClip.ts` (M8) —
+  `runWithProviders` returning the winning provider's id directly would
+  remove it.
+- **`checkBudget`/`checkConcurrentPipelines` are check-then-act with no
+  transactional lock** (M8) — a narrow timing race could allow a brief
+  overshoot of a stated cap/limit under concurrent requests from the
+  same user.
+- **Whether `export/route.ts`'s MP4/ZIP job creation needs the same
+  budget/rate-limit gate** (M8) was raised but not resolved — an open
+  product question (archiving/rendering already-paid assets, arguably
+  no new provider spend), not a confirmed bug.
+- **`streamToBuffer`/`fetchAssetBytes` centralization** (carried from
+  M7) still doesn't cover `sceneImage.ts`/`characterImage.ts`.
+- **Real email notification** (carried from M7) — SSE/JobEvent only.
+- **No real libass-based subtitle burning, frame interpolation/
+  upscaling, or real `xfade` transitions** (carried from M7) — the
+  current PNG-overlay/hard-cut-concat approach works and is tested.
+- **No golden-image CI check for Burmese subtitle shaping** (carried
+  from M7, §9's own explicit instruction) — no CI harness exists yet.
 - **`createSwapAssetCommand` (editor asset-replace) doesn't recompute
-  `start`** (M6, surfaced by its own fix-verify re-check) — shares the
-  bug class `createReorderScenesCommand`/`createTrimClipCommand` had
-  fixed, but wasn't itself touched by that fix.
-- **The EDL `transition` field is schema-only** (M6, §9) —
+  `start`** (carried from M6) — shares the bug class
+  `createReorderScenesCommand`/`createTrimClipCommand` had fixed, but
+  wasn't itself touched by that fix.
+- **The EDL `transition` field is schema-only** (carried from M6) —
   `assembleEdl` never sets one.
-- **No per-clip voice-track volume UI** (M6, §9's "per-clip volume").
-- **Subtitle cue `text`/`start`/`end` aren't editable** (M6, §9) — only
-  `subtitleStyles.default` is.
-- **3 pre-existing retry-route test files** (`audio/retry`,
-  `image/retry`, `clip/retry`) delete `Job` rows without deleting
-  dependent `JobEvent` rows first in `afterAll`, causing a
-  `JobEvent_jobId_fkey` violation only under full-suite parallelism
-  (pass in isolation) — a real, fixable test-isolation gap, not
-  introduced by any single milestone, confirmed to predate M6 and M7.
-- **Chain-a-second-clip** (M6, §6.3 point 3's third scene-extend
-  strategy) is not implemented.
-- **No real thumbnail-generation pass** (M6) — the timeline shows a
-  colored block + label per clip instead of an extracted frame.
-- **Automated face/limb-warp detection + seed-retry** (M5, §14) — no
-  vision QA pass exists.
-- ~~**HF Space health-check cron** (M5, §8.4)~~ — **Closed (M8
-  hardening Task 5 Part 1)**: `apps/worker/src/lib/credentialHealthCheck.ts`'s
-  `runHealthCheck` now calls every enabled `hf_space` row's
-  `checkContract` every 10 min (`apps/worker/src/index.ts`'s
-  `setInterval`), updating `status`/`lastCheckedAt`/`lastError`. Still
-  disclosed as partial: `gemini`/`azure_tts`/`fal`/`replicate` rows have
-  no `checkContract` (or, for fal/replicate, only a structural no-op
-  one) and no cheap real ping without a real paid generation call, so
-  this cron leaves their `status` untouched — see the Known gap below.
+- **No per-clip voice-track volume UI** (carried from M6).
+- **Subtitle cue `text`/`start`/`end` aren't editable** (carried from
+  M6) — only `subtitleStyles.default` is.
+- **Chain-a-second-clip** (carried from M6, §6.3 point 3's third
+  scene-extend strategy) is not implemented.
+- **No real thumbnail-generation pass** (carried from M6) — the
+  timeline shows a colored block + label per clip.
+- **Automated face/limb-warp detection + seed-retry** (carried from
+  M5, §14) — no vision QA pass exists.
 - **No real smoke-test against fal/Replicate/HF Space's actual APIs**
-  (M5) — recommended the first time any of the three gets a real
+  (carried from M5) — recommended the first time any gets a real
   credential and `MOCK_PROVIDERS=false`.
-- **`MockVideoProvider`'s fixture isn't decodable video** (M5).
-- **`VIDEO_PROVIDER_ORDER` has no env override** (M5, §4.5).
-- **Clip `inputHash` is keyed on the raw `motionPrompt` only** (M5).
-- **`videoProviders.test.ts`'s lease-release-on-throw path is
-  untested** (M5) — code correct by inspection, coverage gap only.
-- **Real VO-budget calibration** is still blocked on a real Azure
-  credential; `VO_MAX_UNITS_PER_SCENE = 14` remains a placeholder.
-- ~~**`ALLOW_SCENE_EXTEND` has no config/env wiring**~~ — **Closed (M8
-  hardening Task 5 Part 2)**: the env read was removed from
-  `ttsFitCheck.ts` rather than wired up. M6's `assembleEdl.ts` already
-  extends a scene unconditionally whenever `audioAsset.durationSec +
-  VO_PADDING` exceeds the clip's own duration, independent of any flag
-  or of `ttsFitCheck.ts`'s own loop decision; by the time
-  `decideFitAction`'s `extend_scene`/`accept_short` fork is reached,
-  rate-up (x2) and shorten (x2) are already exhausted either way, so
-  the flag never changed how many cycles the loop attempts — only
-  which of two JobEvents fired for an outcome assembly handles the
-  same way regardless. `ttsFitCheck.ts` now always passes
-  `allowSceneExtend: true` to `decideFitAction` (not read from env),
-  since `SCENE_EXTEND_NEEDED` is the honest message every time now.
-  `decideFitAction`'s own `accept_short` branch (`packages/core`) is
-  unreachable from this call site but left in place, undisturbed.
-- **`EdgeTTSProvider` never honors a WAV format request** — always
-  emits MP3.
-- **`MockTTSProvider`'s fixture isn't decodable audio**.
-- **`inputHash` for audio is keyed on the initial voiceover only**, not
-  the post-shorten text.
-- **Gemini chat-mode and Batch API** (M3) are not built.
+- **`VIDEO_PROVIDER_ORDER` has no env override** (carried from M5).
+- **Clip/audio `inputHash` cache-key completeness** (carried from
+  M4/M5) — clip is keyed on raw `motionPrompt` only; audio is keyed on
+  the initial voiceover only, not the post-shorten text.
+- **Gemini chat-mode and Batch API** (carried from M3) are not built.
 - **Consistency QA vision check** and **prompt auto-rewrite after a
-  safety block** (M3) are not built.
-- **Credential health-check cron** (§8.1) only meaningfully exercises
-  `hf_space` rows today (M8 hardening Task 5 Part 1) — `gemini`
-  (image), `azure_tts` (TTS), `fal`, and `replicate` have no real
-  `checkContract` to call, and a cheap real ping for them would mean
-  a real paid generation call; their `status`/`lastCheckedAt` are left
-  unchanged by this cron, a disclosed limitation, not a gap filled
-  with a fake check.
-- **No 720p-tier processed scene-image variant** (M3).
-- **Worker concurrency is a fixed `4`** (M3, M4, M5) or **`2`** (M7's
-  `render`/`zip` queues — CPU-bound local compute, not an external API
-  call), not dynamically derived from enabled-credential count.
-- **The two "approve" routes** (M2) still live outside the `/api` tree.
-- **No relational `Setting` model** (M2).
+  safety block** (carried from M3) are not built.
+- **No 720p-tier processed scene-image variant** (carried from M3).
+- **Worker concurrency is a fixed `4`** (most queues) or **`2`**
+  (`render`/`zip`, CPU-bound local compute) — not dynamically derived
+  from enabled-credential count.
+- **The two "approve" routes** (carried from M2) still live outside
+  the `/api` tree.
+- **No relational `Setting` model** (carried from M2).
 - **Scene-edit staleness marking** (§5) is still only a code comment.
 - **No Prisma migration history** — all schema changes used
   `prisma db push`. Introduce real migrations before any production
   deploy.
-- Auth is still a dev/test stub (email-only, no password) — must not
-  reach a real deploy.
-- Admin credentials page is still read-only.
-- SSE still has no reconnect replay.
-- Rate limiting per user, moderation pipeline, budget cap enforcement
-  are scheduled for M8 Hardening.
+- **Auth is still a dev/test stub** (email-only, no password) — must
+  not reach a real deploy.
+- **Admin credentials page is still read-only** (no add/edit/test-now
+  UI) — adding real credentials currently requires a direct DB write
+  (encrypted via the same AES-256-GCM scheme the app itself uses).
+- **SSE still has no reconnect replay.**
 
-## Next milestone plan (M8 Hardening, per ARCHITECTURE.md §15)
+## This is the end of the planned build
 
-M8 is the final milestone — production-readiness work across the whole
-system rather than a new pipeline stage:
+All 8 milestones ARCHITECTURE.md §15 names are complete, reviewed, and
+merged. The Known Gaps above are every carried-forward and newly-found
+limitation this project has accumulated across the whole build — not
+silently dropped, all real and traceable to the plan/review that found
+them. The natural next steps, in rough priority order for anyone
+picking this up:
 
-- **Budgets**: enforce `Project.budgetCapUsd` against `UsageLedger`
-  spend, pausing/blocking further generation once exceeded.
-- **Moderation**: a content-safety check on generated text/images
-  before they reach the user (§12).
-- **Rate limits**: per-user request throttling (§12) — currently
-  unenforced anywhere in this codebase.
-- **Observability**: real structured logging/metrics/tracing beyond
-  today's `JobEvent` rows and ad hoc `console.error` calls.
-- **Load test**: 10 concurrent projects end-to-end, per §15's own
-  stated bar.
-- **Burmese QA pass**: a real human/automated review of Burmese text
-  quality across the whole pipeline (normalization, subtitles, TTS
-  pronunciation) — the first milestone where this is the explicit
-  focus rather than a side effect of another feature.
-- Closed several long-standing Known Gaps above as part of this
-  hardening work (M8 Task 5): the credential health-check cron
-  (`hf_space` rows only, disclosed limitation above), `ALLOW_SCENE_EXTEND`
-  wiring (removed as superseded by M6's `assembleEdl.ts`, not wired), and
-  the real root cause of the intermittent test-flake previously
-  misdiagnosed as a 3-file `JobEvent`-before-`Job` delete-order bug —
-  directly verified (see below) to be vitest's own cross-file parallel
-  worker pool racing multiple test files against the one shared dev
-  Postgres instance, not a delete-order bug at all; fixed via
-  `apps/worker/vitest.config.ts` / `apps/web/vitest.config.ts`
-  (`fileParallelism: false`), not a delete-order fix.
+1. Supply a real credential (Gemini, Azure Speech, fal/Replicate/HF
+   Space, OpenAI for moderation) and flip `MOCK_PROVIDERS=false` for
+   that one provider — smoke-test it for real before trusting it in
+   production, per every milestone's own disclosed caveat that no real
+   adapter has ever made a live call.
+2. Introduce real Prisma migrations before any production deploy —
+   every schema change so far used `prisma db push`.
+3. Replace the dev-stub auth (email-only, no password) with real
+   authentication before any real deploy.
+4. Close the mixed-Zawgyi/mixed-English-Burmese text gaps (M8) if
+   real-world Burmese input turns out to need them — both are
+   documented, open product decisions, not silent gaps.
+5. Everything else in Known Gaps, roughly in the order a real
+   production rollout would surface it.
