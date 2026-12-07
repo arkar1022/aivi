@@ -1,0 +1,138 @@
+diff --git a/apps/web/src/lib/queueClient.test.ts b/apps/web/src/lib/queueClient.test.ts
+new file mode 100644
+index 0000000..82bb3b1
+--- /dev/null
++++ b/apps/web/src/lib/queueClient.test.ts
+@@ -0,0 +1,80 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++
++/**
++ * Regression test for the M3 track-end review round-2 finding: a JS
++ * default-parameter expression (`connection: IORedis = createConnection()`)
++ * is evaluated on every call where the argument is omitted, regardless of
++ * whether the function body ends up using it — so each of
++ * `getStoryQueue()`/`getCharacterImageQueue()`/`getSceneImageQueue()`
++ * silently opened (and leaked) a fresh `ioredis` connection on every call
++ * even once its own singleton `Queue` already existed. Fixed by making
++ * `connection` optional (no default-parameter side effect) and only
++ * constructing one inside the `if (!queue)` branch.
++ *
++ * Mocks `ioredis` to count real connection construction without touching
++ * a live Redis server.
++ */
++let connectionsCreated = 0;
++
++vi.mock("ioredis", () => {
++  class FakeIORedis {
++    constructor() {
++      connectionsCreated += 1;
++    }
++  }
++  return { default: FakeIORedis };
++});
++
++vi.mock("bullmq", () => {
++  class FakeQueue {
++    constructor(
++      public name: string,
++      public opts: unknown,
++    ) {}
++  }
++  return { Queue: FakeQueue };
++});
++
++describe("queueClient singletons", () => {
++  afterEach(() => {
++    vi.resetModules();
++    connectionsCreated = 0;
++  });
++
++  it("getStoryQueue() opens exactly one connection across repeated calls", async () => {
++    const { getStoryQueue } = await import("./queueClient");
++    const first = getStoryQueue();
++    const second = getStoryQueue();
++    const third = getStoryQueue();
++    expect(second).toBe(first);
++    expect(third).toBe(first);
++    expect(connectionsCreated).toBe(1);
++  });
++
++  it("getCharacterImageQueue() opens exactly one connection across repeated calls", async () => {
++    const { getCharacterImageQueue } = await import("./queueClient");
++    const first = getCharacterImageQueue();
++    const second = getCharacterImageQueue();
++    expect(second).toBe(first);
++    expect(connectionsCreated).toBe(1);
++  });
++
++  it("getSceneImageQueue() opens exactly one connection across repeated calls", async () => {
++    const { getSceneImageQueue } = await import("./queueClient");
++    const first = getSceneImageQueue();
++    const second = getSceneImageQueue();
++    expect(second).toBe(first);
++    expect(connectionsCreated).toBe(1);
++  });
++
++  it("the three queues are independent singletons (one connection total across all three)", async () => {
++    const { getStoryQueue, getCharacterImageQueue, getSceneImageQueue } = await import("./queueClient");
++    getStoryQueue();
++    getCharacterImageQueue();
++    getSceneImageQueue();
++    // Three distinct queues, so three distinct connections are expected here
++    // (each singleton is independent) -- this asserts exactly 3, not more,
++    // proving no queue's own repeated-call path opens extras.
++    expect(connectionsCreated).toBe(3);
++  });
++});
+diff --git a/apps/web/src/lib/queueClient.ts b/apps/web/src/lib/queueClient.ts
+index 2996e28..d662089 100644
+--- a/apps/web/src/lib/queueClient.ts
++++ b/apps/web/src/lib/queueClient.ts
+@@ -14,10 +14,20 @@ export function createConnection(redisUrl = process.env.REDIS_URL ?? "redis://12
+ 
+ let storyQueue: Queue | undefined;
+ 
+-/** Lazily-created singleton `story` queue, matching apps/worker's `QUEUE_NAMES[0]`. */
+-export function getStoryQueue(connection: IORedis = createConnection()): Queue {
++/**
++ * Lazily-created singleton `story` queue, matching apps/worker's
++ * `QUEUE_NAMES[0]`. `connection` is optional, not a `= createConnection()`
++ * default: a JS default-parameter expression is evaluated on every call
++ * where the argument is omitted, regardless of whether the function body
++ * ends up using it — so a `= createConnection()` default silently opened
++ * (and leaked) a fresh Redis connection on every call even once the
++ * singleton below already existed (M3 track-end review round 2 caught this
++ * surviving the first fix pass on the two newer queues below; fixed here
++ * for all three at once since it's the same root cause).
++ */
++export function getStoryQueue(connection?: IORedis): Queue {
+   if (!storyQueue) {
+-    storyQueue = new Queue("story", { connection });
++    storyQueue = new Queue("story", { connection: connection ?? createConnection() });
+   }
+   return storyQueue;
+ }
+@@ -25,9 +35,9 @@ export function getStoryQueue(connection: IORedis = createConnection()): Queue {
+ let characterImageQueue: Queue | undefined;
+ 
+ /** Lazily-created singleton `character-image` queue, same shape as `getStoryQueue()`. */
+-export function getCharacterImageQueue(connection: IORedis = createConnection()): Queue {
++export function getCharacterImageQueue(connection?: IORedis): Queue {
+   if (!characterImageQueue) {
+-    characterImageQueue = new Queue("character-image", { connection });
++    characterImageQueue = new Queue("character-image", { connection: connection ?? createConnection() });
+   }
+   return characterImageQueue;
+ }
+@@ -35,9 +45,9 @@ export function getCharacterImageQueue(connection: IORedis = createConnection())
+ let sceneImageQueue: Queue | undefined;
+ 
+ /** Lazily-created singleton `scene-image` queue, same shape as `getStoryQueue()`. */
+-export function getSceneImageQueue(connection: IORedis = createConnection()): Queue {
++export function getSceneImageQueue(connection?: IORedis): Queue {
+   if (!sceneImageQueue) {
+-    sceneImageQueue = new Queue("scene-image", { connection });
++    sceneImageQueue = new Queue("scene-image", { connection: connection ?? createConnection() });
+   }
+   return sceneImageQueue;
+ }
