@@ -1,104 +1,70 @@
 # StoryReel — Status
 
-Milestone 3 (Images) is complete and has passed its final branch review:
-a real Gemini image adapter is wired to the credential scheduler (still
-`MOCK_PROVIDERS=true` by default — no real API key supplied yet), with
-full CHARACTER_IMAGE and SCENE_IMAGE pipelines (dedup/idempotency, crop/
-resize to video-input size, lock/retry/upload/select UI). A 3-lens
-track-end round (spec + standards + a dedicated security lens for the
-first real credential-decrypt/external-API surface) found 5 MAJOR + 1
-MINOR (security was clean); two fix rounds closed all of them, including
-one case where the first fix attempt moved a resource leak rather than
-closing it — caught by the re-check, fixed for real on the second pass.
-See `docs/rolepod/plans/2026-12-07-m3-images.md`'s "Final branch review"
-section for the full trail. Milestones 1 (Foundation) and 2 (Story)
-remain complete per their own plans and review trails.
+Milestone 4 (Voice) is complete and has passed its final branch review:
+Burmese text normalization, real Azure Speech + edge-tts adapters wired
+to the credential scheduler (still `MOCK_PROVIDERS=true` — no real
+credential supplied yet), the full TTS+FIT_CHECK job (synthesize →
+measure → the §6.3 rate-up/shorten/extend-flag loop), SRT subtitle
+generation, and audio retry/upload/select UI. A 3-lens track-end round
+(spec + standards + a dedicated security lens for the second real
+credential-decrypt/external-API surface) found 0 raw BLOCKER / 1
+duplication-threshold BLOCKER / 2 MAJOR / 2 MINOR, including a genuine
+SSML-injection vulnerability (an unescaped, user-controlled voice-ID
+field) and a UI bug where "Regenerate audio" silently did nothing — the
+same bug class M3 had already fixed once for characters, reintroduced
+here in a new spot. One fix round + one re-check closed everything. See
+`docs/rolepod/plans/2026-12-07-m4-voice.md`'s "Final branch review"
+section for the full trail. Milestones 1-3 remain complete per their own
+plans and review trails.
 
 ## What works
 
-### Milestone 3 (Images)
+### Milestone 4 (Voice)
 
-- **ReferenceImage persistence gap closed** (Task 1): `POST
-  /api/projects/:id/references` now persists a real `ReferenceImage` row
-  (storageKey/tag/width/height), not just a presigned URL — the setup
-  wizard measures each upload's pixel dimensions client-side and lets
-  the user tag CHARACTER/STYLE before upload.
-- **Media-size config + image post-processing** (Task 2):
-  `packages/core/src/media/sizes.ts` transcribes ARCHITECTURE.md §7's
-  Layout→aspectRatio/video-input-size table exactly; `imageProcessing.ts`
-  (built on `sharp`) normalizes to PNG, generates thumbnails, and
-  crop/resizes to a target size with center-weighted cropping.
-- **Real Gemini image adapter + credential-scheduler wiring** (Task 3):
-  `packages/core/src/providers/gemini/GeminiImageProvider.ts` implements
-  `ImageProvider` using `@google/genai` per AGENT_PROMPTS.md §7.1-7.3's
-  exact prompt templates and part ordering, classifying SDK errors per
-  §8.2. `apps/worker/src/providers/imageProviders.ts` is the dual-path
-  dispatcher: `MOCK_PROVIDERS=true` (the active default) returns only
-  `MockImageProvider` with zero DB/network code reachable; otherwise it
-  wraps each enabled `gemini` credential in a real
-  acquire/decrypt/call/release cycle through `credentialScheduler` — the
-  first real use of M1's credential-pool infrastructure. The decrypted
-  secret lives only in that call's closure; confirmed clean by a
-  dedicated security-lens review (0 findings).
-- **CHARACTER_IMAGE pipeline** (Task 4): `POST
-  /api/projects/:id/characters/generate` enqueues one job per character;
-  the processor builds the real character reference-sheet prompt, runs
-  it through `runWithProviders`, uploads a content-addressed S3 object,
-  and persists a versioned `Asset`. Dedupes via `inputHash` so a rerun
-  with identical inputs skips generation — except when the caller
-  explicitly requests a fresh take (see Regenerate below).
-- **Character lock + generation board** (Task 5): `POST
-  /api/projects/:id/characters/:cid/lock` sets `Character.lockedAssetId`
-  (verifying the posted asset actually belongs to that character first);
-  a manual-upload fallback; `/projects/:id/characters` shows every take
-  as a real thumbnail (not a placeholder) with lock/generate/regenerate
-  controls.
-- **SCENE_IMAGE pipeline** (Task 6): `POST /api/projects/:id/scenes/run
-  {stages:["image"]}` enqueues one job per scene; the processor builds
-  the scene-image prompt using each scene's **locked** character
-  reference images (a scene referencing an unlocked character is
-  skipped with a warning, never a hard failure, per ARCHITECTURE.md
-  §8.4 D7), crops/resizes the result to the video-input size, and
-  auto-selects the first generated take.
-- **Scene retry/upload/select + board** (Task 7): `POST
-  /api/projects/:id/scenes/:sid/image/{retry,upload,select}`;
-  `/projects/:id/scenes` shows real thumbnails with retry (optionally
-  editing the prompt), manual upload, and take-selection controls.
-- **Asset-serving route** (added during Task 5's review, not a
-  numbered task): `GET /api/projects/:id/assets/:assetId` 307-redirects
-  to a short-lived presigned GET URL — without this, no generated or
-  uploaded image was viewable anywhere in the app. Both character and
-  scene boards render real pixels through it.
-- **Review-round fixes**: a Redis connection leak across 3 new routes
-  (closed properly after a first attempt only moved it — see the plan's
-  Final branch review for the JS default-parameter gotcha that caused
-  this); `Scene.imageStatus` now reaches `FAILED` on a real processing
-  error and `PENDING` (not stuck `QUEUED`) on a `CHARACTER_NOT_LOCKED`
-  skip; "Retry"/"Regenerate" now always produces a genuinely new take
-  (an explicit `force`/`forceRegenerate` flag bypasses the dedup
-  guarantee only on that deliberate path); `GeminiImageProvider` no
-  longer sends a per-reference "Reference for X" line for character-sheet
-  refs (AGENT_PROMPTS §7.1 specifies no such line — only §7.2 scene
-  images need it); all three BullMQ Workers (`story`/`character-image`/
-  `scene-image`) now run with `concurrency: 4` instead of defaulting to
-  1, so the credential pool's parallelism is actually used.
+- **Burmese text normalization** (Task 1): `packages/core/src/text/burmeseNormalize.ts`
+  implements ARCHITECTURE.md §6.2 — Zawgyi detection + conversion
+  (`myanmar-tools`), digit-to-Burmese-word conversion (digit-by-digit,
+  a documented simplification), emoji stripping, and explicit pause
+  markers for `။`/`၊`. Also fixed `countBurmeseSyllables`'s known kinzi/
+  stacked-final-conjunct overcounting bug from M2.
+- **VO-Fitter + fit-strategy decision logic** (Task 2):
+  `packages/core/src/pipeline/fitStrategy.ts`'s `decideFitAction` is a
+  pure function implementing §6.3's exact ordered strategy (accept /
+  rate up +10 then +20 / shorten, max 2 attempts / extend-scene if
+  allowed / accept-short as the last resort), tested as a 7-branch
+  decision table.
+- **Real Azure + edge-tts adapters** (Task 3): `AzureTTSProvider` and
+  `EdgeTTSProvider` implement `TTSProvider`; `apps/worker/src/providers/ttsProviders.ts`
+  dispatches mock-or-real the same way M3's image pipeline does, Azure
+  first then edge-tts as the free fallback, per §8.3.
+- **TTS+FIT_CHECK job** (Task 4): `scenes/run` now accepts
+  `{stages:["audio"]}`. The processor normalizes the voiceover,
+  synthesizes, and runs the whole §6.3 loop in one job — rate-up
+  re-synthesizes, shorten calls the VO-Fitter LLM and persists the
+  edited voiceover with a `VO_SHORTENED` JobEvent, extend-scene is
+  flagged (not implemented — needs M6's EDL work) — then persists an
+  `Asset(AUDIO)` + `Asset(SUBTITLE)` (one SRT cue from word-boundary
+  data) and auto-selects the first take. Dedupes via `inputHash` unless
+  `forceRegenerate` bypasses it.
+- **Audio retry/upload/select** (Task 5) and **scene board audio UI**
+  (Task 6): the same lock/retry/upload/select shape M3 built for images,
+  now for audio — a real `<audio>` player, SRT text shown alongside,
+  retry with an optional voiceover edit, manual upload, and a
+  take-selector.
 
-### Milestone 2 (Story)
+### Milestones 1-3
 
-Real STORY_PLAN + SCENE_SCRIPT pipeline (full Zod contracts, server-side
-validation, one automatic repair call on failure), setup wizard,
-review/edit screens, and a cost/time estimate — see
-`docs/rolepod/plans/2026-12-07-m2-story.md` for the full task list and
-review trail.
-
-### Milestone 1 (Foundation)
-
-Monorepo scaffold, Prisma schema + Zod types, Docker infra (Postgres/
-Redis/MinIO), provider interfaces + mock providers + a Redis-backed
-credential scheduler with an atomic circuit breaker, a BullMQ worker
-skeleton, Next.js app (Auth.js, projects API, SSE), admin credentials
-CRUD with AES-256-GCM encryption, and a seed + smoke-test script — see
-`docs/rolepod/plans/2026-12-06-m1-foundation.md`.
+- **M3 (Images)**: real Gemini adapter wired to the credential
+  scheduler, CHARACTER_IMAGE/SCENE_IMAGE pipelines with dedup/
+  idempotency, crop/resize to video-input size, lock/retry/upload/
+  select UI. See `docs/rolepod/plans/2026-12-07-m3-images.md`.
+- **M2 (Story)**: real STORY_PLAN + SCENE_SCRIPT pipeline, setup
+  wizard, review/edit screens, cost/time estimate. See
+  `docs/rolepod/plans/2026-12-07-m2-story.md`.
+- **M1 (Foundation)**: monorepo scaffold, Prisma schema, Docker infra,
+  provider interfaces + credential scheduler, BullMQ worker skeleton,
+  Next.js app (Auth.js, projects API, SSE), admin credentials CRUD. See
+  `docs/rolepod/plans/2026-12-06-m1-foundation.md`.
 
 ## How to run locally
 
@@ -134,12 +100,14 @@ pnpm --filter @storyreel/worker dev  # tsx watch src/index.ts
 # 6. Prove the M1 slice end to end
 pnpm run smoke:m1
 
-# 7. Try the full M2+M3 flow manually: sign in, visit /projects/new,
+# 7. Try the full M2+M3+M4 flow manually: sign in, visit /projects/new,
 #    create a project, follow the wizard to /projects/:id/story
 #    ("Generate story"), approve characters, review scenes at
 #    /projects/:id/scenes, approve scenes, then /projects/:id/characters
-#    to generate + lock character images, and back to /projects/:id/scenes
-#    to generate scene images (all on MOCK_PROVIDERS=true fixtures).
+#    to generate + lock character images, back to /projects/:id/scenes
+#    to generate scene images, and generate audio per scene (play it,
+#    see the SRT text, try retry/select) — all on MOCK_PROVIDERS=true
+#    fixtures.
 ```
 
 Postgres is mapped to host port **5434** (not 5432 — a native, non-Docker
@@ -149,81 +117,91 @@ another project's container). Redis is 6379, MinIO API 9000 / console
 
 ## What's mocked
 
-`LLMProvider`, `VideoProvider`, and `TTSProvider` still run as fixture
-implementations under `MOCK_PROVIDERS=true` (the active default).
-`ImageProvider` now has a real adapter (`GeminiImageProvider`) behind the
-same flag — it is fully built and unit-tested against a fake client, but
-has never made a real network call: no Gemini API key has been supplied
-yet. The first time a user adds a real `gemini` credential via the admin
+`LLMProvider` and `VideoProvider` still run as fixture implementations
+under `MOCK_PROVIDERS=true` (the active default). `ImageProvider`
+(`GeminiImageProvider`) and `TTSProvider` (`AzureTTSProvider`/
+`EdgeTTSProvider`) both now have real adapters behind the same flag —
+fully built and unit-tested against fake clients, but neither has ever
+made a real network call: no Gemini or Azure credential has been
+supplied yet. The first time a user adds a real credential via the admin
 UI and flips `MOCK_PROVIDERS=false`, a smoke call against the real API
-should be the first thing done (AGENT_PROMPTS.md §7.3's own note: "verify
-field names against the current SDK version"). Real adapters for Azure/
-edge-tts (voice) and fal/Replicate/HF Space (video) are parked for
-M4/M5; OpenAI (story) has no adapter and no milestone currently assigned.
+should be the first thing done for whichever provider that is (both
+adapters' own field-name choices are unverified against a live service).
+A real fal/Replicate/HF Space video adapter is parked for M5; OpenAI
+(story) has no adapter and no milestone currently assigned.
 
 ## Known gaps
 
-Pulled from the M1/M2/M3 plans' Follow-ups sections, not invented:
+Pulled from the M1/M2/M3/M4 plans' Follow-ups sections, not invented:
 
-- **Gemini chat-mode and Batch API** (ARCHITECTURE.md §4.2/§4.4's
-  optional modes) are not built — M3 always uses the normal, stateless,
-  parallel-calls API.
-- **Consistency QA vision check** (AGENT_PROMPTS.md §6, an optional
-  post-generation character-drift check) is not built.
-- **Prompt auto-rewrite after a safety block** (AGENT_PROMPTS.md §5) is
-  not built — a `SAFETY_BLOCKED` result just surfaces the block today.
-- **Credential health-check cron** (ARCHITECTURE.md §8.1, "every 10 min:
-  cheap ping per credential") is not built — health only updates via the
-  admin "test now" button or the scheduler's own circuit breaker during
-  real traffic.
-- **No 720p-tier processed scene-image variant** — only the
-  `hfSpace480p` tier is produced; a 720p variant is a cheap addition once
-  M5 picks a real video provider tier.
-- **Worker concurrency is a fixed `4`**, not dynamically derived from how
-  many credentials are actually enabled for a given provider — simplest
-  viable for now; revisit if a real deployment's credential count varies
-  a lot.
-- **The two "approve" routes** (`/projects/:id/story/approve`,
-  `/projects/:id/scenes/approve`, from M2) still live outside the `/api`
-  tree ARCHITECTURE.md §11 documents — accepted deviation, harmless
-  today, revisit if `/api`-scoped middleware (rate limiting, logging,
-  CSRF) is ever added.
-- **VO-budget calibration** and **`countBurmeseSyllables`'s kinzi/
-  stacked-final-conjunct simplification** (both from M2) are deferred
-  until M4 builds real TTS.
-- **No relational `Setting` model** (from M2) — scene locations live only
+- **Real scene-extend** (ARCHITECTURE.md §6.3 point 3: 0.8× playback,
+  hold-last-frame, or chain a second clip) is not implemented — M4 only
+  flags `SCENE_EXTEND_NEEDED` via JobEvent. Needs M6's EDL/timeline work.
+- **Real VO-budget calibration** ("synthesise 50 sample lines... set the
+  default") is still blocked on a real Azure credential;
+  `VO_MAX_UNITS_PER_SCENE = 14` remains a documented placeholder.
+- **`ALLOW_SCENE_EXTEND` has no config/env wiring** — `decideFitAction`
+  accepts it as a parameter but nothing sets it true yet.
+- **`EdgeTTSProvider` never honors a WAV format request** (the
+  `msedge-tts` package has no WAV output) — always emits MP3 regardless
+  of the caller's requested `format`.
+- **`MockTTSProvider`'s fixture isn't decodable audio** (same class of
+  issue M3 hit with `MockImageProvider`) — every test needing real audio
+  bytes works around it with a per-test spy.
+- **`inputHash` for audio is keyed on the initial voiceover only**, not
+  the post-shorten text — a re-run after a prior fit-loop shorten always
+  redoes the whole loop instead of hitting dedupe (deterministic under
+  mocks, so no observed instability, but worth revisiting).
+- **Gemini chat-mode and Batch API** (M3, ARCHITECTURE.md §4.2/§4.4's
+  optional modes) are not built.
+- **Consistency QA vision check** and **prompt auto-rewrite after a
+  safety block** (M3, AGENT_PROMPTS.md §5/§6) are not built.
+- **Credential health-check cron** (§8.1, "every 10 min") is not built —
+  health only updates via the admin "test now" button or the scheduler's
+  own circuit breaker during real traffic.
+- **No 720p-tier processed scene-image variant** (M3) — only the
+  `hfSpace480p` tier is produced.
+- **Worker concurrency is a fixed `4`** (M3), not dynamically derived
+  from enabled-credential count.
+- **The two "approve" routes** (M2) still live outside the `/api` tree
+  §11 documents — accepted deviation, revisit if `/api`-scoped
+  middleware is ever added.
+- **No relational `Setting` model** (M2) — scene locations live only
   inside `Project.story`'s JSON blob.
-- **Scene-edit staleness marking** (ARCHITECTURE.md §5) is still only a
-  code comment, not an enforcement, even though `Asset` rows now exist —
-  M3's own PATCH routes don't mark downstream assets `STALE` on an
-  upstream edit yet.
-- **No Prisma migration history** (`prisma/migrations`) — all schema
-  changes so far used `prisma db push`. Fine for pre-production dev;
-  introduce real migrations before any production deploy.
+- **Scene-edit staleness marking** (§5) is still only a code comment,
+  not an enforcement, even though `Asset` rows now exist.
+- **No Prisma migration history** — all schema changes so far used
+  `prisma db push`. Introduce real migrations before any production
+  deploy.
 - Auth is still a dev/test stub (email-only, no password) — must not
   reach a real deploy.
 - Admin credentials page is still read-only (no add/edit/test-now UI).
-- SSE still has no reconnect replay (`Last-Event-ID` is acknowledged,
-  not replayed).
+- SSE still has no reconnect replay.
 - Rate limiting per user, moderation pipeline, budget cap enforcement are
   scheduled for M8 Hardening.
 
-## Next milestone plan (M4 Voice, per ARCHITECTURE.md §15)
+## Next milestone plan (M5 Video, per ARCHITECTURE.md §15)
 
-M4 adds text normalization and the real TTS pipeline:
+M5 adds the real video-clip pipeline, closing the loop from still images
+to animated scenes:
 
-- Burmese text normalization: Zawgyi → Unicode detection/conversion,
-  digit/date/currency-to-words, emoji stripping, `။`/`၊` pause mapping
-  (ARCHITECTURE.md §6.2) — needed before any real TTS call.
-- Real Azure Speech adapter (primary) and an edge-tts adapter (fallback)
-  behind the existing `TTSProvider` interface, following M3's pattern:
-  build the real adapter, keep `MOCK_PROVIDERS=true` as the active
+- Real fal/Replicate adapters (primary paid video providers) and an HF
+  Space adapter (free, quota-limited fallback) behind the existing
+  `VideoProvider` interface — following the now-established pattern:
+  build the real adapters, keep `MOCK_PROVIDERS=true` as the active
   default, no real credential/network call until the user supplies one.
-- TTS + FIT_CHECK job: synthesize each scene's voiceover, measure
-  duration, and run the §6.3 fit strategy in order (rate up to +25%,
-  shorten via the VO-Fitter LLM agent, extend the scene/chain a clip,
-  or accept a shorter-than-clip voiceover as-is).
-- Per-scene SRT subtitle cues from TTS word-boundary data.
-- This is also the natural point to revisit the VO-budget calibration
-  and `countBurmeseSyllables` Known gaps above, now that real TTS exists
-  to calibrate against.
+- §8.4's HF Space contract check (`view_api()` compared against the
+  expected parameter list on boot/health-check; mismatch →
+  `CONTRACT_CHANGED`).
+- The `VIDEO_CLIP` job: scene image + motion prompt + negative prompt →
+  a ~5-second clip, probed with ffprobe (duration/fps/resolution) per
+  §4.5, with the AGENT_PROMPTS §8 motion-prompt defaults and camera-move
+  phrase mapping.
+- The credential scheduler's real multi-provider fallback ladder
+  exercised for the first time across three different video providers
+  (fal → Replicate → HF Space), per §8.3.
+- Ken Burns fallback (FFmpeg zoompan + subtle parallax) as the video
+  pipeline's last resort when every real provider fails — ARCHITECTURE's
+  own D7 ("pipeline never blocks on one failed asset").
+- A generation board with per-scene retry/upload, mirroring the
+  image/audio slot UI this milestone and M3 already established.
