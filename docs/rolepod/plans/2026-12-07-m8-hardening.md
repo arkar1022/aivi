@@ -8,13 +8,13 @@
 ---
 
 ## Status
-5/7 done · 0 running
+6/7 done · 0 running
 - Task 1 — UsageLedger write-through + budget cap enforcement: done (`bfd78cb`)
 - Task 2 — Rate limiting per user: done (`2caf090`)
 - Task 3 — Moderation pass before generation: done (`e105e7f`)
 - Task 4 — Structured observability: done (`4ecf77d`)
 - Task 5 — Cheap wins — credential health-check cron, ALLOW_SCENE_EXTEND wiring, real test-flake root cause fix: done (`8f9d8f9`)
-- Task 6 — Load test script: ready
+- Task 6 — Load test script: done (`7963637`, fixes `f65f39f`)
 - Task 7 — Burmese QA pass: ready
 
 ## Source spec
@@ -192,6 +192,8 @@ Default: a failing **Command** → debug-issue (reproduce → minimal fix → re
 - Task 4 (`4ecf77d`): structured observability (pino), worker 47/47 green, grep confirms zero console.error/log in processors, lint clean gate: soft · tests 7 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-07-m8-hardening/task-04.md
 
 - Task 5 (`8f9d8f9`): health-check cron + ALLOW_SCENE_EXTEND resolution + real test-flake fix, both suites 100% green across 3 Lead-independent default runs each gate: soft · tests 15 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-07-m8-hardening/task-05.md
+
+- Task 6 (`f65f39f`): load test script + 3 real bugs found+fixed (story/generate missing type field, MockImage/VideoProvider undecodable fixtures); Lead re-ran for real: 10/10 projects PASS, 6.6s, all background processes confirmed stopped gate: soft · tests 5 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-07-m8-hardening/task-06.md
 
 ## Follow-ups
 - Real email notification (carried from M7) — still SSE/JobEvent only.
