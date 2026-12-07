@@ -181,6 +181,8 @@ Default: a failing **Command** → debug-issue (reproduce → minimal fix → re
 ## Changes during build
 - Plan base: `0e2c003`
 
+- Unplanned Lead fix (`755b62c`), dispatched directly after Task 2 surfaced it: `Job.status` was never updated anywhere in this codebase after creation (always `"QUEUED"`), which would have made Task 2's `checkConcurrentPipelines` block real users forever after their first hit. Added `updateJobStatus` alongside `safeAppendJobEvent`, wired into all 8 worker processors at every RUNNING/SUCCEEDED/FAILED point plus 3 skip-return branches sharing the same bug class. worker 37/37 + web 174/174 green under `--pool=forks --poolOptions.forks.singleFork`, lint/tsc clean.
+
 - Task 1 (`bfd78cb`): UsageLedger write-through + budget enforcement, worker 37/37 + web 166/166 real assertions green (verified clean under --pool=forks --poolOptions.forks.singleFork, confirming the suites' only flake source is test-file parallelism vs shared dev DB, not this diff), lint/tsc clean gate: soft · tests 25 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-07-m8-hardening/task-01.md
 
 - Task 2 (`2caf090`): rate limiting per user, web 174/174 green under singleFork, tsc clean; found Job.status is never updated anywhere (always QUEUED) -- fixing before review gate: soft · tests 31 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-07-m8-hardening/task-02.md
