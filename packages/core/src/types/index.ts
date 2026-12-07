@@ -27,6 +27,25 @@ export { AzureTTSProvider, buildAzureSsml } from "../providers/azure/AzureTTSPro
 export type { AzureSpeechClient } from "../providers/azure/AzureTTSProvider";
 export { EdgeTTSProvider } from "../providers/edge/EdgeTTSProvider";
 export type { EdgeSpeechClient } from "../providers/edge/EdgeTTSProvider";
+
+// Task 1 (M5 Video): real VideoProvider adapters -- fal (first rung of
+// §8.3's video fallback ladder), Replicate (second rung) and the HF Space
+// pool (third rung, via @gradio/client) -- plus apps/worker's dispatcher
+// (videoProviders.ts) reuses the same CredentialScheduler/decrypt
+// primitives exported above.
+export { FalVideoProvider } from "../providers/fal/FalVideoProvider";
+export type { FalClient, FalVideoResult } from "../providers/fal/FalVideoProvider";
+export { ReplicateVideoProvider } from "../providers/replicate/ReplicateVideoProvider";
+export type { ReplicateClient, ReplicateVideoResult } from "../providers/replicate/ReplicateVideoProvider";
+export {
+  HF_SPACE_EXPECTED_PARAMETERS,
+  HfSpaceVideoProvider,
+} from "../providers/hfSpace/HfSpaceVideoProvider";
+export type {
+  HfSpaceApiInfo,
+  HfSpaceClient,
+  HfSpaceVideoResult,
+} from "../providers/hfSpace/HfSpaceVideoProvider";
 export { CredentialScheduler, CredentialSchedulerRedisError } from "../pipeline/credentialScheduler";
 export type {
   AcquireLease,
