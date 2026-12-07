@@ -1,59 +1,59 @@
 # StoryReel — Status
 
-Milestone 4 (Voice) is complete and has passed its final branch review:
-Burmese text normalization, real Azure Speech + edge-tts adapters wired
-to the credential scheduler (still `MOCK_PROVIDERS=true` — no real
-credential supplied yet), the full TTS+FIT_CHECK job (synthesize →
-measure → the §6.3 rate-up/shorten/extend-flag loop), SRT subtitle
-generation, and audio retry/upload/select UI. A 3-lens track-end round
-(spec + standards + a dedicated security lens for the second real
-credential-decrypt/external-API surface) found 0 raw BLOCKER / 1
-duplication-threshold BLOCKER / 2 MAJOR / 2 MINOR, including a genuine
-SSML-injection vulnerability (an unescaped, user-controlled voice-ID
-field) and a UI bug where "Regenerate audio" silently did nothing — the
-same bug class M3 had already fixed once for characters, reintroduced
-here in a new spot. One fix round + one re-check closed everything. See
-`docs/rolepod/plans/2026-12-07-m4-voice.md`'s "Final branch review"
-section for the full trail. Milestones 1-3 remain complete per their own
-plans and review trails.
+Milestone 5 (Video) is complete and has passed its final branch review:
+real fal + Replicate + HF Space video adapters wired to the credential
+scheduler (still `MOCK_PROVIDERS=true` — no real credential supplied
+yet), the full VIDEO_CLIP job (motion-prompt build → provider fallback
+ladder → ffprobe validation → Ken Burns last resort), and clip
+retry/upload/select UI. A 3-lens track-end round (spec + standards + a
+dedicated security lens for the third real credential-decrypt/
+external-API surface) found 0 BLOCKER / 1 MAJOR / 2 MINOR: the one
+MAJOR was a Ken Burns fallback gap (it triggered only on
+`PROVIDER_UNAVAILABLE`/`QUOTA_EXHAUSTED`, not on `AUTH_INVALID`/
+`CONTRACT_CHANGED`, both of which can also be the terminal post-
+exhaustion error), fixed and re-checked ADDRESSED. See
+`docs/rolepod/plans/2026-12-07-m5-video.md`'s "Final branch review"
+section for the full trail. Milestones 1-4 remain complete per their
+own plans and review trails.
 
 ## What works
 
-### Milestone 4 (Voice)
+### Milestone 5 (Video)
 
-- **Burmese text normalization** (Task 1): `packages/core/src/text/burmeseNormalize.ts`
-  implements ARCHITECTURE.md §6.2 — Zawgyi detection + conversion
-  (`myanmar-tools`), digit-to-Burmese-word conversion (digit-by-digit,
-  a documented simplification), emoji stripping, and explicit pause
-  markers for `။`/`၊`. Also fixed `countBurmeseSyllables`'s known kinzi/
-  stacked-final-conjunct overcounting bug from M2.
-- **VO-Fitter + fit-strategy decision logic** (Task 2):
-  `packages/core/src/pipeline/fitStrategy.ts`'s `decideFitAction` is a
-  pure function implementing §6.3's exact ordered strategy (accept /
-  rate up +10 then +20 / shorten, max 2 attempts / extend-scene if
-  allowed / accept-short as the last resort), tested as a 7-branch
-  decision table.
-- **Real Azure + edge-tts adapters** (Task 3): `AzureTTSProvider` and
-  `EdgeTTSProvider` implement `TTSProvider`; `apps/worker/src/providers/ttsProviders.ts`
-  dispatches mock-or-real the same way M3's image pipeline does, Azure
-  first then edge-tts as the free fallback, per §8.3.
-- **TTS+FIT_CHECK job** (Task 4): `scenes/run` now accepts
-  `{stages:["audio"]}`. The processor normalizes the voiceover,
-  synthesizes, and runs the whole §6.3 loop in one job — rate-up
-  re-synthesizes, shorten calls the VO-Fitter LLM and persists the
-  edited voiceover with a `VO_SHORTENED` JobEvent, extend-scene is
-  flagged (not implemented — needs M6's EDL work) — then persists an
-  `Asset(AUDIO)` + `Asset(SUBTITLE)` (one SRT cue from word-boundary
-  data) and auto-selects the first take. Dedupes via `inputHash` unless
-  `forceRegenerate` bypasses it.
-- **Audio retry/upload/select** (Task 5) and **scene board audio UI**
-  (Task 6): the same lock/retry/upload/select shape M3 built for images,
-  now for audio — a real `<audio>` player, SRT text shown alongside,
-  retry with an optional voiceover edit, manual upload, and a
-  take-selector.
+- **Real fal/Replicate/HF Space adapters + scheduler wiring** (Task 1,
+  R4): `FalVideoProvider`, `ReplicateVideoProvider`, `HfSpaceVideoProvider`
+  implement `VideoProvider`; `apps/worker/src/providers/videoProviders.ts`
+  dispatches mock-or-real the same way M3/M4's pipelines do, fal →
+  Replicate → HF Space per §8.3. `HfSpaceVideoProvider.checkContract`
+  implements §8.4's `view_api()` parameter-list check (not yet called on
+  a schedule — see Known gaps).
+- **ffprobe prober + Ken Burns fallback** (Task 2):
+  `packages/core/src/media/videoProbe.ts`'s `probeVideo` and
+  `kenBurns.ts`'s `renderKenBurns` — both exercised against the real
+  local ffmpeg/ffprobe binary in tests, no subprocess mocking.
+- **VIDEO_CLIP job** (Task 3): `scenes/run` now accepts
+  `{stages:["clip"]}`. The processor builds the §8 motion + negative
+  prompt, dedupes via `inputHash`, runs the fal→Replicate→HF-Space
+  ladder through `runWithProviders`, falls back to Ken Burns once the
+  ladder is fully exhausted (any of `PROVIDER_UNAVAILABLE`/
+  `QUOTA_EXHAUSTED`/`AUTH_INVALID`/`CONTRACT_CHANGED` — not a job
+  failure), probes the result and retries once on `OUTPUT_INVALID`,
+  then persists `Asset(kind=CLIP, source="GENERATED"|"FALLBACK")` and
+  auto-selects the first take. A scene with no scene-image yet is
+  skipped, not failed.
+- **Clip retry/upload/select** (Task 4) and **scene board video UI**
+  (Task 5): the same lock/retry/upload/select shape M3/M4 built for
+  images/audio, now for clips — a real `<video>` player, retry (always
+  forces a fresh non-deduped take), manual upload, and a take-selector.
+  The "Regenerate" button sends `force` from the start, applying M4's
+  track-end-review lesson proactively this time.
 
-### Milestones 1-3
+### Milestones 1-4
 
+- **M4 (Voice)**: Burmese text normalization, real Azure Speech +
+  edge-tts adapters, TTS+FIT_CHECK job (§6.3 rate-up/shorten/extend-flag
+  loop), SRT subtitles, audio retry/upload/select UI. See
+  `docs/rolepod/plans/2026-12-07-m4-voice.md`.
 - **M3 (Images)**: real Gemini adapter wired to the credential
   scheduler, CHARACTER_IMAGE/SCENE_IMAGE pipelines with dedup/
   idempotency, crop/resize to video-input size, lock/retry/upload/
@@ -100,14 +100,16 @@ pnpm --filter @storyreel/worker dev  # tsx watch src/index.ts
 # 6. Prove the M1 slice end to end
 pnpm run smoke:m1
 
-# 7. Try the full M2+M3+M4 flow manually: sign in, visit /projects/new,
+# 7. Try the full M2+M3+M4+M5 flow manually: sign in, visit /projects/new,
 #    create a project, follow the wizard to /projects/:id/story
 #    ("Generate story"), approve characters, review scenes at
 #    /projects/:id/scenes, approve scenes, then /projects/:id/characters
 #    to generate + lock character images, back to /projects/:id/scenes
-#    to generate scene images, and generate audio per scene (play it,
-#    see the SRT text, try retry/select) — all on MOCK_PROVIDERS=true
-#    fixtures.
+#    to generate scene images, generate audio per scene (play it, see
+#    the SRT text, try retry/select), then generate a clip per scene
+#    (play it, try retry/select — exercises the Ken Burns fallback path
+#    when every mock provider is forced to fail) — all on
+#    MOCK_PROVIDERS=true fixtures.
 ```
 
 Postgres is mapped to host port **5434** (not 5432 — a native, non-Docker
@@ -117,23 +119,45 @@ another project's container). Redis is 6379, MinIO API 9000 / console
 
 ## What's mocked
 
-`LLMProvider` and `VideoProvider` still run as fixture implementations
-under `MOCK_PROVIDERS=true` (the active default). `ImageProvider`
-(`GeminiImageProvider`) and `TTSProvider` (`AzureTTSProvider`/
-`EdgeTTSProvider`) both now have real adapters behind the same flag —
-fully built and unit-tested against fake clients, but neither has ever
-made a real network call: no Gemini or Azure credential has been
-supplied yet. The first time a user adds a real credential via the admin
-UI and flips `MOCK_PROVIDERS=false`, a smoke call against the real API
-should be the first thing done for whichever provider that is (both
-adapters' own field-name choices are unverified against a live service).
-A real fal/Replicate/HF Space video adapter is parked for M5; OpenAI
+`LLMProvider` still runs as a fixture implementation under
+`MOCK_PROVIDERS=true` (the active default). `ImageProvider`
+(`GeminiImageProvider`), `TTSProvider` (`AzureTTSProvider`/
+`EdgeTTSProvider`), and `VideoProvider` (`FalVideoProvider`/
+`ReplicateVideoProvider`/`HfSpaceVideoProvider`) all now have real
+adapters behind the same flag — fully built and unit-tested against
+fake clients, but none has ever made a real network call: no Gemini,
+Azure, fal, Replicate, or HF Space credential has been supplied yet.
+The first time a user adds a real credential via the admin UI and
+flips `MOCK_PROVIDERS=false`, a smoke call against the real API should
+be the first thing done for whichever provider that is (every adapter's
+field-name choices are unverified against a live service). OpenAI
 (story) has no adapter and no milestone currently assigned.
 
 ## Known gaps
 
-Pulled from the M1/M2/M3/M4 plans' Follow-ups sections, not invented:
+Pulled from the M1/M2/M3/M4/M5 plans' Follow-ups sections, not invented:
 
+- **Automated face/limb-warp detection + seed-retry** (M5, §14) — no
+  vision QA pass exists; `probeVideo` only checks duration/fps/
+  resolution, not visual content. Same class of deferral as M3's
+  Consistency QA.
+- **HF Space health-check cron** (M5, §8.4: "on worker boot and every
+  health check") — `checkContract` exists as a callable method but
+  nothing calls it on a schedule yet. Same deferral as M3/M4's
+  credential health-check cron gap.
+- **No real smoke-test against fal/Replicate/HF Space's actual APIs**
+  (M5) — recommended the first time any of the three gets a real
+  credential and `MOCK_PROVIDERS=false`.
+- **`MockVideoProvider`'s fixture isn't decodable video** (M5), same
+  class of issue M3/M4 hit with their own mock fixtures.
+- **`VIDEO_PROVIDER_ORDER` has no env override** (M5, §4.5 names the
+  env var) — Task 1 hardcodes the fal→replicate→hf_space order.
+- **Clip `inputHash` is keyed on the raw `motionPrompt` only** (M5), not
+  the fully composed prompt with camera/style folded in — a camera-only
+  or style-only edit won't bust the clip cache.
+- **`videoProviders.test.ts`'s lease-release-on-throw path is untested**
+  (M5, security-lens finding) — code correct by inspection, coverage
+  gap only.
 - **Real scene-extend** (ARCHITECTURE.md §6.3 point 3: 0.8× playback,
   hold-last-frame, or chain a second clip) is not implemented — M4 only
   flags `SCENE_EXTEND_NEEDED` via JobEvent. Needs M6's EDL/timeline work.
@@ -180,28 +204,21 @@ Pulled from the M1/M2/M3/M4 plans' Follow-ups sections, not invented:
 - Rate limiting per user, moderation pipeline, budget cap enforcement are
   scheduled for M8 Hardening.
 
-## Next milestone plan (M5 Video, per ARCHITECTURE.md §15)
+## Next milestone plan (M6 Editor, per ARCHITECTURE.md §15)
 
-M5 adds the real video-clip pipeline, closing the loop from still images
-to animated scenes:
+M6 adds the timeline/EDL editing layer that turns per-scene assets into
+an assembled draft:
 
-- Real fal/Replicate adapters (primary paid video providers) and an HF
-  Space adapter (free, quota-limited fallback) behind the existing
-  `VideoProvider` interface — following the now-established pattern:
-  build the real adapters, keep `MOCK_PROVIDERS=true` as the active
-  default, no real credential/network call until the user supplies one.
-- §8.4's HF Space contract check (`view_api()` compared against the
-  expected parameter list on boot/health-check; mismatch →
-  `CONTRACT_CHANGED`).
-- The `VIDEO_CLIP` job: scene image + motion prompt + negative prompt →
-  a ~5-second clip, probed with ffprobe (duration/fps/resolution) per
-  §4.5, with the AGENT_PROMPTS §8 motion-prompt defaults and camera-move
-  phrase mapping.
-- The credential scheduler's real multi-provider fallback ladder
-  exercised for the first time across three different video providers
-  (fal → Replicate → HF Space), per §8.3.
-- Ken Burns fallback (FFmpeg zoompan + subtle parallax) as the video
-  pipeline's last resort when every real provider fails — ARCHITECTURE's
-  own D7 ("pipeline never blocks on one failed asset").
-- A generation board with per-scene retry/upload, mirroring the
-  image/audio slot UI this milestone and M3 already established.
+- An EDL (edit decision list) data model tying each scene's selected
+  clip/audio/subtitle assets into one ordered sequence, with per-scene
+  trim/offset.
+- A timeline UI: scrub, reorder scenes, preview the assembled sequence
+  (likely client-side composition, not yet a rendered file — that's
+  M7's job).
+- A media library view across all of a project's assets (images, clips,
+  audio) for manual swap-in.
+- Background music track + ducking under voiceover.
+- Subtitle burn-in options / styling, building on M4's SRT generation.
+- Real scene-extend (§6.3 point 3) — 0.8× playback, hold-last-frame, or
+  chain a second clip — finally implemented here, closing M4's deferred
+  `SCENE_EXTEND_NEEDED` flag.
