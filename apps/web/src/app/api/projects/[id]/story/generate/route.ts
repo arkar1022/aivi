@@ -68,7 +68,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   });
 
   const queue = getStoryQueue();
-  await queue.add("story-job", { jobId, projectId });
+  await queue.add("story-job", { jobId, projectId, type: "STORY_PLAN" });
 
   return NextResponse.json({ job }, { status: 202 });
 }
