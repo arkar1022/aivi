@@ -3,6 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { Edl, EdlVideoClip } from "@storyreel/core";
 import { createReorderScenesCommand, createTrimClipCommand, useEdlHistory } from "./useEdlHistory";
+import type { EdlCommand } from "./useEdlHistory";
+import { MediaLibraryPanel } from "./MediaLibraryPanel";
+import type { ArmedReplaceTarget } from "./MediaLibraryPanel";
+import { MusicPanel } from "./MusicPanel";
+import { SubtitleStylePanel } from "./SubtitleStylePanel";
 
 /**
  * `/projects/:id/editor` board (ARCHITECTURE.md §9 "Editor & EDL"). Plain
@@ -109,6 +114,54 @@ export function EditorBoard({ projectId, initialEdl, initialVersion, scenes, ass
 
 const AUTOSAVE_DELAY_MS = 1500;
 
+/**
+ * §9's own documented `subtitleStyles.default` values (same literal values
+ * `assembleEdl.ts` seeds a freshly-assembled EDL with) -- a fallback only
+ * for the belt-and-suspenders case where `subtitleStyles.default` is
+ * somehow absent from a stored EDL (every writer sets it).
+ */
+const DEFAULT_SUBTITLE_STYLE = {
+  font: "Noto Sans Myanmar",
+  size: 42,
+  color: "#FFFFFF",
+  outline: 3,
+  position: "bottom",
+};
+
+/**
+ * Swaps the `assetId` on one track entry (`trackKind`/`entryId`), by id --
+ * the "replace media from asset library" editor feature (§9). Only the
+ * four track kinds whose entries carry an `assetId` field are supported
+ * (`subtitle` cues don't -- they reference `style`, not an asset). Defined
+ * here rather than in `useEdlHistory.ts` (out of this task's Files
+ * allowed) but follows that module's exact `{apply, invert}` pure-function
+ * shape, same "caller supplies the prior value" convention as
+ * `createTrimClipCommand`.
+ */
+function createSwapAssetCommand(
+  trackKind: ArmedReplaceTarget["trackKind"],
+  entryId: string,
+  fromAssetId: string,
+  toAssetId: string,
+): EdlCommand {
+  function setAssetId(edl: Edl, assetId: string): Edl {
+    return {
+      ...edl,
+      tracks: {
+        ...edl.tracks,
+        [trackKind]: edl.tracks[trackKind].map((entry) =>
+          entry.id === entryId ? { ...entry, assetId } : entry,
+        ),
+      },
+    };
+  }
+
+  return {
+    apply: (edl) => setAssetId(edl, toAssetId),
+    invert: (edl) => setAssetId(edl, fromAssetId),
+  };
+}
+
 function EditorWorkspace({
   projectId,
   initialEdl,
@@ -126,11 +179,19 @@ function EditorWorkspace({
   const versionRef = useRef(initialVersion);
   const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [armed, setArmed] = useState<ArmedReplaceTarget | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef(history.state);
   stateRef.current = history.state;
 
   const assetById = new Map(assets.map((asset) => [asset.id, asset] as const));
+
+  function handlePickFromLibrary(target: ArmedReplaceTarget, newAssetId: string) {
+    const entry = history.state.tracks[target.trackKind].find((item) => item.id === target.entryId);
+    if (!entry) return;
+    history.dispatch(createSwapAssetCommand(target.trackKind, target.entryId, entry.assetId, newAssetId));
+    setArmed(null);
+  }
 
   useEffect(() => {
     if (conflict) return;
@@ -230,6 +291,13 @@ function EditorWorkspace({
                 >
                   Move down
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setArmed({ trackKind: "video", entryId: entry.id })}
+                  disabled={armed?.entryId === entry.id}
+                >
+                  {armed?.entryId === entry.id ? "Armed — pick from library below" : "Replace"}
+                </button>
               </div>
               <label>
                 In
@@ -257,6 +325,25 @@ function EditorWorkspace({
           );
         })}
       </ol>
+
+      <MediaLibraryPanel
+        projectId={projectId}
+        assets={assets}
+        armed={armed}
+        onPick={handlePickFromLibrary}
+      />
+
+      <MusicPanel
+        projectId={projectId}
+        assets={assets}
+        music={history.state.tracks.music[0] ?? null}
+        dispatch={history.dispatch}
+      />
+
+      <SubtitleStylePanel
+        style={history.state.subtitleStyles.default ?? DEFAULT_SUBTITLE_STYLE}
+        dispatch={history.dispatch}
+      />
     </div>
   );
 }
