@@ -22,6 +22,21 @@ const cases: Array<[string, number]> = [
   // pre-fix counter counted it as a separate cluster start, overcounting
   // to 5 (docs/STATUS.md's Known gaps, now fixed).
   ["မင်္ဂလာပါ", 4],
+  // Task 7 audit fixture (distinct conjunct pattern from kinzi): plain
+  // consonant-stacking via a bare virama U+1039 with NO asat in between
+  // (ဒ + virama + ဓ in "ဗုဒ္ဓ"), used in Pali/Sanskrit loanwords. Per the
+  // Unicode Myanmar block description, the upper consonant (ဒ) is the
+  // FINAL/coda of the preceding syllable ("ဗုဒ်"), and the lower,
+  // subjoined consonant (ဓ) starts the NEXT syllable -- confirmed against
+  // a dictionary IPA for ဗုဒ္ဓ: /boʊʔda̰/, two syllables. Expected: 2
+  // (ဗု + ဒ္ဓ). This exposed a genuine, distinct overcount bug: before the
+  // task 7 fix, the counter had no backward-looking case for a bare
+  // virama (only forward-looking for kinzi's asat+virama), so BOTH ဒ and
+  // ဓ fell through as separate cluster starts, giving 3 instead of 2.
+  ["ဗုဒ္ဓ", 2],
+  // Same stacked-conjunct pattern inside a longer, real compound word
+  // ("Buddhism"): ဗု (1) + ဒ္ဓ (1, stacked coda+onset) + ဘာ (1) + သာ (1) = 4.
+  ["ဗုဒ္ဓဘာသာ", 4],
 ];
 
 describe("countBurmeseSyllables", () => {

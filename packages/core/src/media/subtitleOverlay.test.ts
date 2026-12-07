@@ -66,6 +66,46 @@ describe("renderSubtitleOverlayPng", () => {
     expect(meta.height).toBe(HEIGHT);
   });
 
+  // Task 7 audit: harder fixtures than the single-word kinzi case above --
+  // a longer real sentence (not one word), a sentence with digit runs
+  // already spelled out as Burmese words (as `normalizeBurmeseText` would
+  // produce for TTS -- subtitles keep the original per §6.2, but a
+  // digits-as-words line could still appear as literal subtitle text),
+  // and a genuinely different conjunct pattern (plain virama stacking,
+  // not kinzi -- "ဗုဒ္ဓဘာသာ" / Buddhism, see burmeseSyllables.test.ts for
+  // the stacking-pattern distinction). All three render real glyph
+  // content with no overflow past the frame edges (checked manually via
+  // a one-off column-range probe during this audit: minCol=46,
+  // maxCol=1233 of 1280 for the long-sentence fixture -- not asserted
+  // here since the pixel-count/band checks below are the project's
+  // existing, maintained proof technique).
+  it("renders a longer real Burmese sentence with glyph content in the bottom band", async () => {
+    const cue = makeCue("မနက်ဖြန် မနက် ကိုးနာရီတွင် ရုံးသို့ စောစောရောက်ရန် လိုအပ်ပါသည်");
+    const out = await renderSubtitleOverlayPng(cue, defaultStyle, WIDTH, HEIGHT);
+
+    expect(out.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    const bottomCount = await countNonTransparentPixelsInBand(out, 2 / 3, 1);
+    expect(bottomCount).toBeGreaterThan(50);
+  });
+
+  it("renders a sentence containing digits already spelled out as Burmese words", async () => {
+    const cue = makeCue("၂၀၂၄ ခုနှစ် ဇန်နဝါရီလ တစ် ရက်နေ့တွင် ကျပ် ငါး သုည သုည ကျသင့်မည်");
+    const out = await renderSubtitleOverlayPng(cue, defaultStyle, WIDTH, HEIGHT);
+
+    expect(out.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    const bottomCount = await countNonTransparentPixelsInBand(out, 2 / 3, 1);
+    expect(bottomCount).toBeGreaterThan(50);
+  });
+
+  it("renders a word with a plain-virama stacked conjunct (not kinzi) as real glyph content", async () => {
+    const cue = makeCue("ဗုဒ္ဓဘာသာ");
+    const out = await renderSubtitleOverlayPng(cue, defaultStyle, WIDTH, HEIGHT);
+
+    expect(out.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    const bottomCount = await countNonTransparentPixelsInBand(out, 2 / 3, 1);
+    expect(bottomCount).toBeGreaterThan(50);
+  });
+
   it("places glyphs in the top band, not the bottom band, when style.position is \"top\"", async () => {
     const cue = makeCue("Hello World");
     const topStyle: EdlSubtitleStyle = { ...defaultStyle, position: "top" };

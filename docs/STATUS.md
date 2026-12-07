@@ -158,6 +158,35 @@ provider exists anywhere in this codebase.
 
 Pulled from the M1-M7 plans' Follow-ups sections, not invented:
 
+- ~~**`countBurmeseSyllables` overcounted plain-virama stacked conjuncts**
+  (M4, surfaced by M8 Hardening Task 7's adversarial audit)~~ —
+  **Fixed (M8 Hardening Task 7)**: the M4 kinzi fix only handled the
+  consonant+asat+virama pattern; a bare consonant+virama+consonant
+  conjunct (no asat — e.g. "ဒ္ဓ" in "ဗုဒ္ဓ", Pali/Sanskrit loanword
+  stacking) fell through uncaught, overcounting by 1 per occurrence
+  (3 instead of 2 for "ဗုဒ္ဓ"). `packages/core/src/text/burmeseSyllables.ts`
+  now folds the upper (virama-prefixed) consonant into the preceding
+  syllable as its coda, per the Unicode Myanmar block description and a
+  dictionary IPA for ဗုဒ္ဓ (/boʊʔda̰/, 2 syllables).
+- **Mixed Zawgyi+Unicode text in one line corrupts the Unicode part**
+  (M4, found by M8 Hardening Task 7's adversarial audit, not fixed) —
+  `myanmar-tools`' detector/converter operate on the whole string with
+  no per-segment concept; a line combining an already-Unicode segment
+  with a genuinely Zawgyi one gets the WHOLE string converted once the
+  Zawgyi segment pushes the probability over threshold, garbling the
+  Unicode segment. Fixing this needs a segment-aware (e.g. per-sentence
+  or per-chunk) detection/conversion pass — a product/design decision
+  (chunking granularity, confidence on short chunks) out of scope for a
+  narrow bug fix; pinned as a regression test documenting the current
+  behaviour in `burmeseNormalize.test.ts`.
+- **Mixed Burmese/English VO lines are not normalised or transliterated**
+  (M4, ARCHITECTURE.md §14's own named edge case; confirmed still open
+  by M8 Hardening Task 7's audit) — `normalizeBurmeseText` passes
+  embedded English words/abbreviations through completely unchanged for
+  TTS; §6.2's "spell out common English abbreviations" has no
+  implementation anywhere in the file either (no abbreviation table
+  exists). Needs a product decision on which abbreviations and what
+  transliteration rule before this can be built.
 - **`streamToBuffer`/`fetchAssetBytes` is still duplicated in
   `sceneImage.ts`/`characterImage.ts`** (M7, surfaced by the
   fix-verify re-check) — the M7 fix round only centralized the 3 files

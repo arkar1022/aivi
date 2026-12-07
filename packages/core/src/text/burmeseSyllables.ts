@@ -41,6 +41,34 @@ const MYANMAR_BLOCK_END = 0x109f;
 const KINZI_ASAT = 0x103a;
 const KINZI_VIRAMA = 0x1039;
 
+// Plain consonant stacking (consonant + U+1039 virama directly, with NO
+// U+103A asat in between -- that combination is kinzi, handled above) is a
+// DIFFERENT conjunct pattern: it subjoins the second consonant beneath the
+// first within the same orthographic syllable, used mainly in Pali/Sanskrit
+// loanwords (e.g. "ဗုဒ္ဓ" buddha, spelled ဗ-ု-ဒ-္-ဓ). Per the Unicode
+// Myanmar block description, the consonant directly ABOVE the virama is the
+// FINAL of the syllable that precedes it (ဒ closes "ဗုဒ်"), and the
+// subjoined consonant BELOW the virama starts the NEXT syllable (ဓ opens
+// the second syllable) -- confirmed against Unicode's own Myanmar block
+// description and a dictionary IPA for ဗုဒ္ဓ (/boʊʔda̰/, two syllables).
+// So the upper consonant must NOT be counted as its own cluster start (it
+// is absorbed as a coda into the preceding syllable); the lower consonant
+// after the virama is counted normally via the regular fall-through path --
+// no special-casing needed for it.
+//
+// Before this fix, `isClusterStart`'s forward-looking kinzi check only
+// matched `next1 === ASAT`, so a bare consonant+virama+consonant run (no
+// asat) fell through to the normal per-character count, double-counting
+// the upper consonant AND the lower one as two separate syllable starts
+// (3 for "ဗုဒ္ဓ": ဗ, ဒ, ဓ) instead of 2 (ဗု, ဒ္ဓ) -- a distinct overcount
+// bug from the kinzi one fixed earlier, caught by a stacked-conjunct
+// fixture the kinzi-only test suite never exercised.
+function isStackedConjunctCoda(chars: string[], index: number): boolean {
+  const next1 = chars[index + 1]?.codePointAt(0);
+  const next2 = chars[index + 2]?.codePointAt(0);
+  return next1 === KINZI_VIRAMA && next2 !== undefined && isClusterStart(next2);
+}
+
 function isClusterStart(codepoint: number): boolean {
   if (codepoint < MYANMAR_BLOCK_START || codepoint > MYANMAR_BLOCK_END) return false;
   if (COMBINING_CODEPOINTS.has(codepoint)) return false;
@@ -51,10 +79,15 @@ function isClusterStart(codepoint: number): boolean {
 /**
  * Counts Burmese syllable clusters in `text`: each Myanmar-block codepoint
  * that is not a combining mark, digit, or punctuation mark starts a new
- * syllable cluster -- except a consonant that prefixes a kinzi (itself
+ * syllable cluster -- except (a) a consonant that prefixes a kinzi (itself
  * immediately followed by asat U+103A + virama U+1039 + another
  * consonant), which is folded into the following consonant's cluster
- * rather than counted as its own. Non-Myanmar text contributes 0.
+ * rather than counted as its own, and (b) a consonant immediately
+ * followed by a bare virama U+1039 + another consonant (plain stacking,
+ * no asat -- e.g. the "ဒ္ဓ" in "ဗုဒ္ဓ"), which is folded into the
+ * PRECEDING syllable as its coda rather than counted as a new start; the
+ * subjoined consonant after the virama starts the next syllable normally.
+ * Non-Myanmar text contributes 0.
  */
 export function countBurmeseSyllables(text: string): number {
   const chars = Array.from(text);
@@ -70,6 +103,7 @@ export function countBurmeseSyllables(text: string): number {
     const isKinziPrefix =
       next1 === KINZI_ASAT && next2 === KINZI_VIRAMA && next3 !== undefined && isClusterStart(next3);
     if (isKinziPrefix) continue;
+    if (isStackedConjunctCoda(chars, i)) continue;
 
     count += 1;
   }
