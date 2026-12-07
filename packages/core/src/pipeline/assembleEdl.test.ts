@@ -49,7 +49,7 @@ function makeAsset(overrides: Partial<Asset> & { id: string; kind: Asset["kind"]
     params: null,
     costUsd: null,
     version: 1,
-    createdAt: new Date("2026-01-01"),
+    createdAt: new Date(),
     ...overrides,
   };
 }
