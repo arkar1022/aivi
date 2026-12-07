@@ -106,10 +106,15 @@ function CharacterCard({
     onError(null);
     setGenerating(true);
     try {
+      // "Regenerate" (an existing take already exists) always forces a new
+      // version; plain "Generate" (no assets yet) keeps the existing-Job
+      // reuse behavior, per fix-track-end finding 4c.
+      const body =
+        character.assets.length > 0 ? { ids: [character.id], force: true } : { ids: [character.id] };
       const res = await fetch(`/api/projects/${projectId}/characters/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: [character.id] }),
+        body: JSON.stringify(body),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);

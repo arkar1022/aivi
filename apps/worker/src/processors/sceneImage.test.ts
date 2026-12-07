@@ -272,4 +272,89 @@ describe("processSceneImage", () => {
     const assetCount = await prisma.asset.count({ where: { sceneId: sceneWithUnlockedCharacterId } });
     expect(assetCount).toBe(0);
   });
+
+  it("forceRegenerate: true skips the inputHash dedupe and always creates a new Asset version", async () => {
+    const callsBefore = generateSpy.mock.calls.length;
+
+    const jobId1 = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId1,
+        projectId,
+        sceneId: sceneWithLockedCharacterId,
+        type: "SCENE_IMAGE",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `SCENE_IMAGE:${sceneWithLockedCharacterId}:force-1`,
+      },
+    });
+    const payload1 = sceneImagePayloadSchema.parse({
+      jobId: jobId1,
+      projectId,
+      sceneId: sceneWithLockedCharacterId,
+      forceRegenerate: true,
+    });
+    const result1 = await processSceneImage(payload1, { prisma, publisher, s3 });
+    expect(result1.deduped).toBe(false);
+
+    const jobId2 = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId2,
+        projectId,
+        sceneId: sceneWithLockedCharacterId,
+        type: "SCENE_IMAGE",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `SCENE_IMAGE:${sceneWithLockedCharacterId}:force-2`,
+      },
+    });
+    const payload2 = sceneImagePayloadSchema.parse({
+      jobId: jobId2,
+      projectId,
+      sceneId: sceneWithLockedCharacterId,
+      forceRegenerate: true,
+    });
+    const result2 = await processSceneImage(payload2, { prisma, publisher, s3 });
+    expect(result2.deduped).toBe(false);
+    expect(result2.assetId).not.toBe(result1.assetId);
+
+    expect(generateSpy.mock.calls.length).toBe(callsBefore + 2); // each force run called the provider
+
+    const asset1 = await prisma.asset.findUniqueOrThrow({ where: { id: result1.assetId! } });
+    const asset2 = await prisma.asset.findUniqueOrThrow({ where: { id: result2.assetId! } });
+    expect(asset2.version).toBeGreaterThan(asset1.version);
+  });
+
+  it("marks Scene.imageStatus FAILED when the provider call throws", async () => {
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        sceneId: sceneWithLockedCharacterId,
+        type: "SCENE_IMAGE",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `SCENE_IMAGE:${sceneWithLockedCharacterId}:fail-1`,
+      },
+    });
+    const payload = sceneImagePayloadSchema.parse({
+      jobId,
+      projectId,
+      sceneId: sceneWithLockedCharacterId,
+      forceRegenerate: true,
+    });
+
+    generateSpy.mockImplementationOnce(async () => {
+      throw new Error("simulated provider failure");
+    });
+
+    await expect(processSceneImage(payload, { prisma, publisher, s3 })).rejects.toThrow(
+      "simulated provider failure",
+    );
+
+    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneWithLockedCharacterId } });
+    expect(scene.imageStatus).toBe("FAILED");
+  });
 });

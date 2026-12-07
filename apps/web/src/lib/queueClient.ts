@@ -21,3 +21,23 @@ export function getStoryQueue(connection: IORedis = createConnection()): Queue {
   }
   return storyQueue;
 }
+
+let characterImageQueue: Queue | undefined;
+
+/** Lazily-created singleton `character-image` queue, same shape as `getStoryQueue()`. */
+export function getCharacterImageQueue(connection: IORedis = createConnection()): Queue {
+  if (!characterImageQueue) {
+    characterImageQueue = new Queue("character-image", { connection });
+  }
+  return characterImageQueue;
+}
+
+let sceneImageQueue: Queue | undefined;
+
+/** Lazily-created singleton `scene-image` queue, same shape as `getStoryQueue()`. */
+export function getSceneImageQueue(connection: IORedis = createConnection()): Queue {
+  if (!sceneImageQueue) {
+    sceneImageQueue = new Queue("scene-image", { connection });
+  }
+  return sceneImageQueue;
+}

@@ -1,10 +1,9 @@
 import { randomUUID, createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { Queue } from "bullmq";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
-import { createConnection } from "../../../../../../lib/queueClient";
+import { getCharacterImageQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
 /**
@@ -19,13 +18,21 @@ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess"
  * provider call).
  *
  * Enqueues onto the `character-image` BullMQ queue (apps/worker/src/queues.ts
- * `QUEUE_NAMES`, already named since M1) -- a separate `Queue` instance from
- * `queueClient.ts`'s `story` queue since this route targets a different
- * queue name; `createConnection` is reused as-is (no `queueClient.ts` edit
- * needed for a second queue name).
+ * `QUEUE_NAMES`, already named since M1) via `queueClient.ts`'s
+ * `getCharacterImageQueue()` singleton (same shape as `getStoryQueue()`),
+ * never a fresh `Queue`/connection per request.
+ *
+ * `force: true` (fix-track-end finding 4a) bypasses the per-character
+ * idempotency-key reuse below: it always creates a fresh `Job` row (keyed
+ * with a `randomUUID()` uniquifier, same pattern as
+ * `scenes/[sid]/image/retry/route.ts`) and enqueues `forceRegenerate: true`
+ * so `characterImage.ts`'s own inputHash dedupe is skipped too -- a
+ * "Regenerate" click always produces a new take, while a plain "Generate"
+ * (`force` false/omitted) keeps today's existing-Job-reuse behavior.
  */
 const bodySchema = z.object({
   ids: z.array(z.string()).optional(),
+  force: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -53,16 +60,39 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     orderBy: { order: "asc" },
   });
 
-  const queue = new Queue("character-image", { connection: createConnection() });
+  const queue = getCharacterImageQueue();
+  const force = parsed.data.force === true;
 
   const jobs = await Promise.all(
     characters.map(async (character) => {
-      const idempotencyKey = createHash("sha256").update(`CHARACTER_IMAGE:${character.id}`).digest("hex");
+      if (!force) {
+        const idempotencyKey = createHash("sha256").update(`CHARACTER_IMAGE:${character.id}`).digest("hex");
 
-      const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
-      if (existing) {
-        return existing;
+        const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
+        if (existing) {
+          return existing;
+        }
+
+        const jobId = randomUUID();
+        const job = await prisma.job.create({
+          data: {
+            id: jobId,
+            projectId,
+            type: "CHARACTER_IMAGE",
+            status: "QUEUED",
+            maxAttempts: 4,
+            idempotencyKey,
+          },
+        });
+
+        await queue.add("character-image-job", { jobId, projectId, characterId: character.id });
+
+        return job;
       }
+
+      const idempotencyKey = createHash("sha256")
+        .update(`CHARACTER_IMAGE:${character.id}:${randomUUID()}`)
+        .digest("hex");
 
       const jobId = randomUUID();
       const job = await prisma.job.create({
@@ -76,7 +106,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         },
       });
 
-      await queue.add("character-image-job", { jobId, projectId, characterId: character.id });
+      await queue.add("character-image-job", {
+        jobId,
+        projectId,
+        characterId: character.id,
+        forceRegenerate: true,
+      });
 
       return job;
     }),

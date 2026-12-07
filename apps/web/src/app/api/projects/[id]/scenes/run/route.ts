@@ -1,10 +1,9 @@
 import { randomUUID, createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { Queue } from "bullmq";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
-import { createConnection } from "../../../../../../lib/queueClient";
+import { getSceneImageQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
 /**
@@ -20,9 +19,9 @@ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess"
  * (apps/worker/src/processors/sceneImage.ts's own inputHash dedupe then
  * decides whether a re-run actually spends a provider call). Enqueues onto
  * the `scene-image` BullMQ queue (apps/worker/src/queues.ts `QUEUE_NAMES`,
- * already named since M1) -- a separate `Queue` instance from
- * `queueClient.ts`'s `story` queue, same precedent as
- * `characters/generate/route.ts`'s own `character-image` queue.
+ * already named since M1) via `queueClient.ts`'s `getSceneImageQueue()`
+ * singleton (same shape as `getStoryQueue()`), never a fresh
+ * `Queue`/connection per request.
  *
  * Each selected scene's `imageStatus` is set to `"QUEUED"` before the Job
  * row + enqueue (brief's Change line), so a client polling the project
@@ -59,7 +58,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     orderBy: { index: "asc" },
   });
 
-  const queue = new Queue("scene-image", { connection: createConnection() });
+  const queue = getSceneImageQueue();
 
   const jobs = await Promise.all(
     scenes.map(async (scene) => {

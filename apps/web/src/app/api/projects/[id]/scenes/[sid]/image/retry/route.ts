@@ -1,10 +1,9 @@
 import { randomUUID, createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { Queue } from "bullmq";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../../../auth";
-import { createConnection } from "../../../../../../../../lib/queueClient";
+import { getSceneImageQueue } from "../../../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../../../lib/requireProjectAccess";
 
 /**
@@ -22,7 +21,12 @@ import { requireProjectOwner } from "../../../../../../../../lib/requireProjectA
  * dedupes repeat calls against the same prior Job), a retry is deliberately
  * keyed with a fresh `randomUUID()` per call so it is NEVER deduped against
  * the prior job -- the brief's Change line is explicit that a retry must
- * always enqueue a new Job, even with an unchanged prompt.
+ * always enqueue a new Job, even with an unchanged prompt. The enqueued
+ * payload also carries `forceRegenerate: true` so `sceneImage.ts`'s own
+ * inputHash dedupe (which would otherwise return the same Asset for an
+ * unedited prompt) is skipped on this path too (fix-track-end finding 4d).
+ * Enqueues via `queueClient.ts`'s `getSceneImageQueue()` singleton, never a
+ * fresh `Queue`/connection per request.
  */
 const bodySchema = z.object({
   editPrompt: z.string().optional(),
@@ -76,8 +80,8 @@ export async function POST(
     },
   });
 
-  const queue = new Queue("scene-image", { connection: createConnection() });
-  await queue.add("scene-image-job", { jobId, projectId, sceneId });
+  const queue = getSceneImageQueue();
+  await queue.add("scene-image-job", { jobId, projectId, sceneId, forceRegenerate: true });
 
   return NextResponse.json({ job }, { status: 202 });
 }

@@ -25,6 +25,8 @@ export const sceneImagePayloadSchema = z.object({
   jobId: z.string(),
   projectId: z.string(),
   sceneId: z.string(),
+  /** Set by `scenes/[sid]/image/retry/route.ts` -- skips the inputHash dedupe check below so a retry/regenerate click always produces a new version. */
+  forceRegenerate: z.boolean().optional(),
 });
 export type SceneImagePayload = z.infer<typeof sceneImagePayloadSchema>;
 
@@ -150,7 +152,7 @@ export async function processSceneImage(
   payload: SceneImagePayload,
   deps: SceneImageDeps,
 ): Promise<ProcessSceneImageResult> {
-  const { jobId, projectId, sceneId } = payload;
+  const { jobId, projectId, sceneId, forceRegenerate } = payload;
   const { prisma, publisher } = deps;
   const s3 = deps.s3 ?? createS3Client();
 
@@ -182,6 +184,7 @@ export async function processSceneImage(
         message: "CHARACTER_NOT_LOCKED",
         data: { characterSlugs: unlocked.map((c) => c.slug) },
       });
+      await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "PENDING" } });
       await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SKIPPED", sceneId });
       return { deduped: false, skipped: true };
     }
@@ -201,10 +204,12 @@ export async function processSceneImage(
       .update(["gemini-image", GEMINI_IMAGE_MODEL, prompt, sortedLockedAssetIds.join(","), aspectRatio].join("|"))
       .digest("hex");
 
-    const existingAsset = await prisma.asset.findFirst({
-      where: { sceneId, kind: "SCENE_IMAGE", inputHash },
-      orderBy: { version: "desc" },
-    });
+    const existingAsset = forceRegenerate
+      ? null
+      : await prisma.asset.findFirst({
+          where: { sceneId, kind: "SCENE_IMAGE", inputHash },
+          orderBy: { version: "desc" },
+        });
 
     if (existingAsset) {
       await safeAppendJobEvent(prisma, {
@@ -327,6 +332,12 @@ export async function processSceneImage(
       message: "FAILED",
       data: { errorCode },
     });
+
+    try {
+      await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "FAILED" } });
+    } catch (updateErr) {
+      console.error(`Scene.imageStatus FAILED update failed (job ${jobId})`, updateErr);
+    }
 
     try {
       await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "FAILED", sceneId });

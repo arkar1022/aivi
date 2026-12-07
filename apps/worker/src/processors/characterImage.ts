@@ -20,6 +20,8 @@ export const characterImagePayloadSchema = z.object({
   jobId: z.string(),
   projectId: z.string(),
   characterId: z.string(),
+  /** Set by `characters/generate/route.ts` when the caller posted `force: true` -- skips the inputHash dedupe check below so a "Regenerate" click always produces a new version. */
+  forceRegenerate: z.boolean().optional(),
 });
 export type CharacterImagePayload = z.infer<typeof characterImagePayloadSchema>;
 
@@ -139,7 +141,7 @@ export async function processCharacterImage(
   payload: CharacterImagePayload,
   deps: CharacterImageDeps,
 ): Promise<ProcessCharacterImageResult> {
-  const { jobId, projectId, characterId } = payload;
+  const { jobId, projectId, characterId, forceRegenerate } = payload;
   const { prisma, publisher } = deps;
   const s3 = deps.s3 ?? createS3Client();
 
@@ -168,10 +170,12 @@ export async function processCharacterImage(
       .update(["gemini-image", GEMINI_IMAGE_MODEL, prompt, sortedRefIds.join(","), aspectRatio].join("|"))
       .digest("hex");
 
-    const existingAsset = await prisma.asset.findFirst({
-      where: { characterId, kind: "CHARACTER_IMAGE", inputHash },
-      orderBy: { version: "desc" },
-    });
+    const existingAsset = forceRegenerate
+      ? null
+      : await prisma.asset.findFirst({
+          where: { characterId, kind: "CHARACTER_IMAGE", inputHash },
+          orderBy: { version: "desc" },
+        });
 
     if (existingAsset) {
       await safeAppendJobEvent(prisma, {
@@ -186,7 +190,11 @@ export async function processCharacterImage(
 
     const refs = await Promise.all(
       referenceImages.map(async (ref) => ({
-        label: character.nameEn ?? character.name,
+        // §7.1's character-sheet refs are the character's OWN photos being
+        // matched -- no per-ref "Reference for X" label text applies (that
+        // line is §7.2's scene-image convention only); `label: ""` tells
+        // `GeminiImageProvider` to send the inlineData part alone.
+        label: "",
         mime: "image/png",
         data: await fetchReferenceBytes(s3, ref.storageKey),
       })),

@@ -66,6 +66,48 @@ describe("GeminiImageProvider", () => {
     ]);
   });
 
+  it("omits the 'Reference for X' text part when a ref's label is empty (§7.1 character-sheet refs)", async () => {
+    const generateContent = vi.fn().mockResolvedValue(okResponse());
+    const provider = new GeminiImageProvider({ apiKey: "unused", client: fakeClient(generateContent) });
+
+    await provider.generate(
+      {
+        prompt: "character sheet prompt",
+        refs: [{ label: "", mime: "image/png", data: Buffer.from("ref-bytes") }],
+        aspectRatio: "1:1",
+      },
+      ctx,
+    );
+
+    const call = generateContent.mock.calls[0]![0];
+    expect(call.contents).toEqual([
+      {
+        role: "user",
+        parts: [
+          { inlineData: { mimeType: "image/png", data: Buffer.from("ref-bytes").toString("base64") } },
+          { text: "character sheet prompt" },
+        ],
+      },
+    ]);
+  });
+
+  it("still sends the 'Reference for X' text part when a ref's label is non-empty (§7.2 scene-image refs)", async () => {
+    const generateContent = vi.fn().mockResolvedValue(okResponse());
+    const provider = new GeminiImageProvider({ apiKey: "unused", client: fakeClient(generateContent) });
+
+    await provider.generate(
+      {
+        prompt: "scene prompt text",
+        refs: [{ label: "Grandma Daw Hla", mime: "image/png", data: Buffer.from("ref-bytes") }],
+        aspectRatio: "9:16",
+      },
+      ctx,
+    );
+
+    const call = generateContent.mock.calls[0]![0];
+    expect(call.contents[0].parts[0]).toEqual({ text: "Reference for Grandma Daw Hla: keep this exact appearance." });
+  });
+
   it("sends the bare prompt-only form when there are no refs", async () => {
     const generateContent = vi.fn().mockResolvedValue(okResponse());
     const provider = new GeminiImageProvider({ apiKey: "unused", client: fakeClient(generateContent) });

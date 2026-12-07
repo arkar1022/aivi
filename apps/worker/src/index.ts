@@ -47,7 +47,10 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
           }
           return undefined;
         },
-        { connection },
+        // `concurrency: 4` (ARCHITECTURE.md §4.2's "run in parallel up to
+        // the credential pool's concurrency") -- a simple fixed pool size,
+        // not dynamically derived from the enabled credential count.
+        { connection, concurrency: 4 },
       );
     } else if (name === "character-image") {
       workers[name] = new Worker(
@@ -56,7 +59,7 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
           const payload = characterImagePayloadSchema.parse(job.data);
           return processCharacterImage(payload, { prisma, publisher });
         },
-        { connection },
+        { connection, concurrency: 4 },
       );
     } else if (name === "scene-image") {
       workers[name] = new Worker(
@@ -65,7 +68,7 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
           const payload = sceneImagePayloadSchema.parse(job.data);
           return processSceneImage(payload, { prisma, publisher });
         },
-        { connection },
+        { connection, concurrency: 4 },
       );
     } else {
       workers[name] = new Worker(name, async () => undefined, { connection });

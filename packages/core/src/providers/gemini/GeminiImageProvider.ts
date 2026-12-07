@@ -54,10 +54,15 @@ function classifySdkError(err: unknown): ProviderError {
 /**
  * Real `ImageProvider` for Gemini image generation (AGENT_PROMPTS.md
  * §7.1-7.3). Builds the `contents` array in the exact part order §7.3's
- * example call uses: for each `req.refs` entry, a text part ("Reference
- * for {label}: keep this exact appearance.") followed by its `inlineData`
- * part, then the scene/character prompt text last. With no refs (the bare
- * character-sheet form, §7.1) only the prompt text part is sent.
+ * example call uses: for each `req.refs` entry, an optional text part
+ * ("Reference for {label}: keep this exact appearance.") followed by its
+ * `inlineData` part, then the scene/character prompt text last. With no
+ * refs (the bare character-sheet form, §7.1) only the prompt text part is
+ * sent. The per-ref "Reference for X" text part is sent only when
+ * `ref.label` is a non-empty string -- §7.2 (scene image) needs it for each
+ * referenced character, but §7.1 (character reference sheet, own-photo
+ * refs) specifies no per-ref label text, so `characterImage.ts` passes
+ * `label: ""` for those refs and gets no text part.
  */
 export class GeminiImageProvider implements ImageProvider {
   id = "gemini";
@@ -78,7 +83,9 @@ export class GeminiImageProvider implements ImageProvider {
   ): ReturnType<ImageProvider["generate"]> {
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
     for (const ref of req.refs) {
-      parts.push({ text: `Reference for ${ref.label}: keep this exact appearance.` });
+      if (ref.label !== "") {
+        parts.push({ text: `Reference for ${ref.label}: keep this exact appearance.` });
+      }
       parts.push({ inlineData: { mimeType: ref.mime, data: ref.data.toString("base64") } });
     }
     parts.push({ text: req.prompt });
