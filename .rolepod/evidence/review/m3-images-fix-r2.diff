@@ -1,0 +1,622 @@
+diff --git a/apps/web/src/app/api/projects/[id]/characters/generate/route.ts b/apps/web/src/app/api/projects/[id]/characters/generate/route.ts
+index 9b65126..b559b4d 100644
+--- a/apps/web/src/app/api/projects/[id]/characters/generate/route.ts
++++ b/apps/web/src/app/api/projects/[id]/characters/generate/route.ts
+@@ -1,10 +1,9 @@
+ import { randomUUID, createHash } from "node:crypto";
+ import { NextRequest, NextResponse } from "next/server";
+ import { z } from "zod";
+-import { Queue } from "bullmq";
+ import { prisma } from "@storyreel/db";
+ import { auth } from "../../../../../../auth";
+-import { createConnection } from "../../../../../../lib/queueClient";
++import { getCharacterImageQueue } from "../../../../../../lib/queueClient";
+ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
+ 
+ /**
+@@ -19,13 +18,21 @@ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess"
+  * provider call).
+  *
+  * Enqueues onto the `character-image` BullMQ queue (apps/worker/src/queues.ts
+- * `QUEUE_NAMES`, already named since M1) -- a separate `Queue` instance from
+- * `queueClient.ts`'s `story` queue since this route targets a different
+- * queue name; `createConnection` is reused as-is (no `queueClient.ts` edit
+- * needed for a second queue name).
++ * `QUEUE_NAMES`, already named since M1) via `queueClient.ts`'s
++ * `getCharacterImageQueue()` singleton (same shape as `getStoryQueue()`),
++ * never a fresh `Queue`/connection per request.
++ *
++ * `force: true` (fix-track-end finding 4a) bypasses the per-character
++ * idempotency-key reuse below: it always creates a fresh `Job` row (keyed
++ * with a `randomUUID()` uniquifier, same pattern as
++ * `scenes/[sid]/image/retry/route.ts`) and enqueues `forceRegenerate: true`
++ * so `characterImage.ts`'s own inputHash dedupe is skipped too -- a
++ * "Regenerate" click always produces a new take, while a plain "Generate"
++ * (`force` false/omitted) keeps today's existing-Job-reuse behavior.
+  */
+ const bodySchema = z.object({
+   ids: z.array(z.string()).optional(),
++  force: z.boolean().optional(),
+ });
+ 
+ export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+@@ -53,17 +60,40 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
+     orderBy: { order: "asc" },
+   });
+ 
+-  const queue = new Queue("character-image", { connection: createConnection() });
++  const queue = getCharacterImageQueue();
++  const force = parsed.data.force === true;
+ 
+   const jobs = await Promise.all(
+     characters.map(async (character) => {
+-      const idempotencyKey = createHash("sha256").update(`CHARACTER_IMAGE:${character.id}`).digest("hex");
++      if (!force) {
++        const idempotencyKey = createHash("sha256").update(`CHARACTER_IMAGE:${character.id}`).digest("hex");
++
++        const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
++        if (existing) {
++          return existing;
++        }
++
++        const jobId = randomUUID();
++        const job = await prisma.job.create({
++          data: {
++            id: jobId,
++            projectId,
++            type: "CHARACTER_IMAGE",
++            status: "QUEUED",
++            maxAttempts: 4,
++            idempotencyKey,
++          },
++        });
+ 
+-      const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
+-      if (existing) {
+-        return existing;
++        await queue.add("character-image-job", { jobId, projectId, characterId: character.id });
++
++        return job;
+       }
+ 
++      const idempotencyKey = createHash("sha256")
++        .update(`CHARACTER_IMAGE:${character.id}:${randomUUID()}`)
++        .digest("hex");
++
+       const jobId = randomUUID();
+       const job = await prisma.job.create({
+         data: {
+@@ -76,7 +106,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
+         },
+       });
+ 
+-      await queue.add("character-image-job", { jobId, projectId, characterId: character.id });
++      await queue.add("character-image-job", {
++        jobId,
++        projectId,
++        characterId: character.id,
++        forceRegenerate: true,
++      });
+ 
+       return job;
+     }),
+diff --git a/apps/web/src/app/api/projects/[id]/scenes/[sid]/image/retry/route.ts b/apps/web/src/app/api/projects/[id]/scenes/[sid]/image/retry/route.ts
+index 64c8be5..e7daa4f 100644
+--- a/apps/web/src/app/api/projects/[id]/scenes/[sid]/image/retry/route.ts
++++ b/apps/web/src/app/api/projects/[id]/scenes/[sid]/image/retry/route.ts
+@@ -1,10 +1,9 @@
+ import { randomUUID, createHash } from "node:crypto";
+ import { NextRequest, NextResponse } from "next/server";
+ import { z } from "zod";
+-import { Queue } from "bullmq";
+ import { prisma } from "@storyreel/db";
+ import { auth } from "../../../../../../../../auth";
+-import { createConnection } from "../../../../../../../../lib/queueClient";
++import { getSceneImageQueue } from "../../../../../../../../lib/queueClient";
+ import { requireProjectOwner } from "../../../../../../../../lib/requireProjectAccess";
+ 
+ /**
+@@ -22,7 +21,12 @@ import { requireProjectOwner } from "../../../../../../../../lib/requireProjectA
+  * dedupes repeat calls against the same prior Job), a retry is deliberately
+  * keyed with a fresh `randomUUID()` per call so it is NEVER deduped against
+  * the prior job -- the brief's Change line is explicit that a retry must
+- * always enqueue a new Job, even with an unchanged prompt.
++ * always enqueue a new Job, even with an unchanged prompt. The enqueued
++ * payload also carries `forceRegenerate: true` so `sceneImage.ts`'s own
++ * inputHash dedupe (which would otherwise return the same Asset for an
++ * unedited prompt) is skipped on this path too (fix-track-end finding 4d).
++ * Enqueues via `queueClient.ts`'s `getSceneImageQueue()` singleton, never a
++ * fresh `Queue`/connection per request.
+  */
+ const bodySchema = z.object({
+   editPrompt: z.string().optional(),
+@@ -76,8 +80,8 @@ export async function POST(
+     },
+   });
+ 
+-  const queue = new Queue("scene-image", { connection: createConnection() });
+-  await queue.add("scene-image-job", { jobId, projectId, sceneId });
++  const queue = getSceneImageQueue();
++  await queue.add("scene-image-job", { jobId, projectId, sceneId, forceRegenerate: true });
+ 
+   return NextResponse.json({ job }, { status: 202 });
+ }
+diff --git a/apps/web/src/app/api/projects/[id]/scenes/run/route.ts b/apps/web/src/app/api/projects/[id]/scenes/run/route.ts
+index e9ab8d1..24629b7 100644
+--- a/apps/web/src/app/api/projects/[id]/scenes/run/route.ts
++++ b/apps/web/src/app/api/projects/[id]/scenes/run/route.ts
+@@ -1,10 +1,9 @@
+ import { randomUUID, createHash } from "node:crypto";
+ import { NextRequest, NextResponse } from "next/server";
+ import { z } from "zod";
+-import { Queue } from "bullmq";
+ import { prisma } from "@storyreel/db";
+ import { auth } from "../../../../../../auth";
+-import { createConnection } from "../../../../../../lib/queueClient";
++import { getSceneImageQueue } from "../../../../../../lib/queueClient";
+ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
+ 
+ /**
+@@ -20,9 +19,9 @@ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess"
+  * (apps/worker/src/processors/sceneImage.ts's own inputHash dedupe then
+  * decides whether a re-run actually spends a provider call). Enqueues onto
+  * the `scene-image` BullMQ queue (apps/worker/src/queues.ts `QUEUE_NAMES`,
+- * already named since M1) -- a separate `Queue` instance from
+- * `queueClient.ts`'s `story` queue, same precedent as
+- * `characters/generate/route.ts`'s own `character-image` queue.
++ * already named since M1) via `queueClient.ts`'s `getSceneImageQueue()`
++ * singleton (same shape as `getStoryQueue()`), never a fresh
++ * `Queue`/connection per request.
+  *
+  * Each selected scene's `imageStatus` is set to `"QUEUED"` before the Job
+  * row + enqueue (brief's Change line), so a client polling the project
+@@ -59,7 +58,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
+     orderBy: { index: "asc" },
+   });
+ 
+-  const queue = new Queue("scene-image", { connection: createConnection() });
++  const queue = getSceneImageQueue();
+ 
+   const jobs = await Promise.all(
+     scenes.map(async (scene) => {
+diff --git a/apps/web/src/app/projects/[id]/characters/CharacterBoard.tsx b/apps/web/src/app/projects/[id]/characters/CharacterBoard.tsx
+index ef6d632..b816035 100644
+--- a/apps/web/src/app/projects/[id]/characters/CharacterBoard.tsx
++++ b/apps/web/src/app/projects/[id]/characters/CharacterBoard.tsx
+@@ -106,10 +106,15 @@ function CharacterCard({
+     onError(null);
+     setGenerating(true);
+     try {
++      // "Regenerate" (an existing take already exists) always forces a new
++      // version; plain "Generate" (no assets yet) keeps the existing-Job
++      // reuse behavior, per fix-track-end finding 4c.
++      const body =
++        character.assets.length > 0 ? { ids: [character.id], force: true } : { ids: [character.id] };
+       const res = await fetch(`/api/projects/${projectId}/characters/generate`, {
+         method: "POST",
+         headers: { "Content-Type": "application/json" },
+-        body: JSON.stringify({ ids: [character.id] }),
++        body: JSON.stringify(body),
+       });
+       if (!res.ok) {
+         const data = await res.json().catch(() => null);
+diff --git a/apps/web/src/lib/queueClient.ts b/apps/web/src/lib/queueClient.ts
+index 866a2cb..2996e28 100644
+--- a/apps/web/src/lib/queueClient.ts
++++ b/apps/web/src/lib/queueClient.ts
+@@ -21,3 +21,23 @@ export function getStoryQueue(connection: IORedis = createConnection()): Queue {
+   }
+   return storyQueue;
+ }
++
++let characterImageQueue: Queue | undefined;
++
++/** Lazily-created singleton `character-image` queue, same shape as `getStoryQueue()`. */
++export function getCharacterImageQueue(connection: IORedis = createConnection()): Queue {
++  if (!characterImageQueue) {
++    characterImageQueue = new Queue("character-image", { connection });
++  }
++  return characterImageQueue;
++}
++
++let sceneImageQueue: Queue | undefined;
++
++/** Lazily-created singleton `scene-image` queue, same shape as `getStoryQueue()`. */
++export function getSceneImageQueue(connection: IORedis = createConnection()): Queue {
++  if (!sceneImageQueue) {
++    sceneImageQueue = new Queue("scene-image", { connection });
++  }
++  return sceneImageQueue;
++}
+diff --git a/apps/worker/src/index.ts b/apps/worker/src/index.ts
+index ff7019f..c20adad 100644
+--- a/apps/worker/src/index.ts
++++ b/apps/worker/src/index.ts
+@@ -47,7 +47,10 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
+           }
+           return undefined;
+         },
+-        { connection },
++        // `concurrency: 4` (ARCHITECTURE.md §4.2's "run in parallel up to
++        // the credential pool's concurrency") -- a simple fixed pool size,
++        // not dynamically derived from the enabled credential count.
++        { connection, concurrency: 4 },
+       );
+     } else if (name === "character-image") {
+       workers[name] = new Worker(
+@@ -56,7 +59,7 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
+           const payload = characterImagePayloadSchema.parse(job.data);
+           return processCharacterImage(payload, { prisma, publisher });
+         },
+-        { connection },
++        { connection, concurrency: 4 },
+       );
+     } else if (name === "scene-image") {
+       workers[name] = new Worker(
+@@ -65,7 +68,7 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
+           const payload = sceneImagePayloadSchema.parse(job.data);
+           return processSceneImage(payload, { prisma, publisher });
+         },
+-        { connection },
++        { connection, concurrency: 4 },
+       );
+     } else {
+       workers[name] = new Worker(name, async () => undefined, { connection });
+diff --git a/apps/worker/src/processors/characterImage.test.ts b/apps/worker/src/processors/characterImage.test.ts
+index 3e3a0fe..37ae5a5 100644
+--- a/apps/worker/src/processors/characterImage.test.ts
++++ b/apps/worker/src/processors/characterImage.test.ts
+@@ -185,4 +185,59 @@ describe("processCharacterImage", () => {
+     const after = await prisma.asset.count({ where: { characterId, kind: "CHARACTER_IMAGE" } });
+     expect(after).toBe(1);
+   });
++
++  it("forceRegenerate: true skips the inputHash dedupe and always creates a new Asset version", async () => {
++    const before = await prisma.asset.count({ where: { characterId, kind: "CHARACTER_IMAGE" } });
++    const callsBefore = generateSpy.mock.calls.length;
++
++    const jobId1 = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId1,
++        projectId,
++        type: "CHARACTER_IMAGE",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `CHARACTER_IMAGE:${characterId}:force-1`,
++      },
++    });
++    const payload1 = characterImagePayloadSchema.parse({
++      jobId: jobId1,
++      projectId,
++      characterId,
++      forceRegenerate: true,
++    });
++    const result1 = await processCharacterImage(payload1, { prisma, publisher, s3 });
++    expect(result1.deduped).toBe(false);
++
++    const jobId2 = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId2,
++        projectId,
++        type: "CHARACTER_IMAGE",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `CHARACTER_IMAGE:${characterId}:force-2`,
++      },
++    });
++    const payload2 = characterImagePayloadSchema.parse({
++      jobId: jobId2,
++      projectId,
++      characterId,
++      forceRegenerate: true,
++    });
++    const result2 = await processCharacterImage(payload2, { prisma, publisher, s3 });
++    expect(result2.deduped).toBe(false);
++    expect(result2.assetId).not.toBe(result1.assetId);
++
++    expect(generateSpy.mock.calls.length).toBe(callsBefore + 2); // each force run called the provider
++
++    const after = await prisma.asset.count({ where: { characterId, kind: "CHARACTER_IMAGE" } });
++    expect(after).toBe(before + 2);
++
++    const asset1 = await prisma.asset.findUniqueOrThrow({ where: { id: result1.assetId } });
++    const asset2 = await prisma.asset.findUniqueOrThrow({ where: { id: result2.assetId } });
++    expect(asset2.version).toBeGreaterThan(asset1.version);
++  });
+ });
+diff --git a/apps/worker/src/processors/characterImage.ts b/apps/worker/src/processors/characterImage.ts
+index d8b77f9..4c87591 100644
+--- a/apps/worker/src/processors/characterImage.ts
++++ b/apps/worker/src/processors/characterImage.ts
+@@ -20,6 +20,8 @@ export const characterImagePayloadSchema = z.object({
+   jobId: z.string(),
+   projectId: z.string(),
+   characterId: z.string(),
++  /** Set by `characters/generate/route.ts` when the caller posted `force: true` -- skips the inputHash dedupe check below so a "Regenerate" click always produces a new version. */
++  forceRegenerate: z.boolean().optional(),
+ });
+ export type CharacterImagePayload = z.infer<typeof characterImagePayloadSchema>;
+ 
+@@ -139,7 +141,7 @@ export async function processCharacterImage(
+   payload: CharacterImagePayload,
+   deps: CharacterImageDeps,
+ ): Promise<ProcessCharacterImageResult> {
+-  const { jobId, projectId, characterId } = payload;
++  const { jobId, projectId, characterId, forceRegenerate } = payload;
+   const { prisma, publisher } = deps;
+   const s3 = deps.s3 ?? createS3Client();
+ 
+@@ -168,10 +170,12 @@ export async function processCharacterImage(
+       .update(["gemini-image", GEMINI_IMAGE_MODEL, prompt, sortedRefIds.join(","), aspectRatio].join("|"))
+       .digest("hex");
+ 
+-    const existingAsset = await prisma.asset.findFirst({
+-      where: { characterId, kind: "CHARACTER_IMAGE", inputHash },
+-      orderBy: { version: "desc" },
+-    });
++    const existingAsset = forceRegenerate
++      ? null
++      : await prisma.asset.findFirst({
++          where: { characterId, kind: "CHARACTER_IMAGE", inputHash },
++          orderBy: { version: "desc" },
++        });
+ 
+     if (existingAsset) {
+       await safeAppendJobEvent(prisma, {
+@@ -186,7 +190,11 @@ export async function processCharacterImage(
+ 
+     const refs = await Promise.all(
+       referenceImages.map(async (ref) => ({
+-        label: character.nameEn ?? character.name,
++        // §7.1's character-sheet refs are the character's OWN photos being
++        // matched -- no per-ref "Reference for X" label text applies (that
++        // line is §7.2's scene-image convention only); `label: ""` tells
++        // `GeminiImageProvider` to send the inlineData part alone.
++        label: "",
+         mime: "image/png",
+         data: await fetchReferenceBytes(s3, ref.storageKey),
+       })),
+diff --git a/apps/worker/src/processors/sceneImage.test.ts b/apps/worker/src/processors/sceneImage.test.ts
+index 74ebeb5..c0455d1 100644
+--- a/apps/worker/src/processors/sceneImage.test.ts
++++ b/apps/worker/src/processors/sceneImage.test.ts
+@@ -272,4 +272,89 @@ describe("processSceneImage", () => {
+     const assetCount = await prisma.asset.count({ where: { sceneId: sceneWithUnlockedCharacterId } });
+     expect(assetCount).toBe(0);
+   });
++
++  it("forceRegenerate: true skips the inputHash dedupe and always creates a new Asset version", async () => {
++    const callsBefore = generateSpy.mock.calls.length;
++
++    const jobId1 = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId1,
++        projectId,
++        sceneId: sceneWithLockedCharacterId,
++        type: "SCENE_IMAGE",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `SCENE_IMAGE:${sceneWithLockedCharacterId}:force-1`,
++      },
++    });
++    const payload1 = sceneImagePayloadSchema.parse({
++      jobId: jobId1,
++      projectId,
++      sceneId: sceneWithLockedCharacterId,
++      forceRegenerate: true,
++    });
++    const result1 = await processSceneImage(payload1, { prisma, publisher, s3 });
++    expect(result1.deduped).toBe(false);
++
++    const jobId2 = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId2,
++        projectId,
++        sceneId: sceneWithLockedCharacterId,
++        type: "SCENE_IMAGE",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `SCENE_IMAGE:${sceneWithLockedCharacterId}:force-2`,
++      },
++    });
++    const payload2 = sceneImagePayloadSchema.parse({
++      jobId: jobId2,
++      projectId,
++      sceneId: sceneWithLockedCharacterId,
++      forceRegenerate: true,
++    });
++    const result2 = await processSceneImage(payload2, { prisma, publisher, s3 });
++    expect(result2.deduped).toBe(false);
++    expect(result2.assetId).not.toBe(result1.assetId);
++
++    expect(generateSpy.mock.calls.length).toBe(callsBefore + 2); // each force run called the provider
++
++    const asset1 = await prisma.asset.findUniqueOrThrow({ where: { id: result1.assetId! } });
++    const asset2 = await prisma.asset.findUniqueOrThrow({ where: { id: result2.assetId! } });
++    expect(asset2.version).toBeGreaterThan(asset1.version);
++  });
++
++  it("marks Scene.imageStatus FAILED when the provider call throws", async () => {
++    const jobId = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId,
++        projectId,
++        sceneId: sceneWithLockedCharacterId,
++        type: "SCENE_IMAGE",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `SCENE_IMAGE:${sceneWithLockedCharacterId}:fail-1`,
++      },
++    });
++    const payload = sceneImagePayloadSchema.parse({
++      jobId,
++      projectId,
++      sceneId: sceneWithLockedCharacterId,
++      forceRegenerate: true,
++    });
++
++    generateSpy.mockImplementationOnce(async () => {
++      throw new Error("simulated provider failure");
++    });
++
++    await expect(processSceneImage(payload, { prisma, publisher, s3 })).rejects.toThrow(
++      "simulated provider failure",
++    );
++
++    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneWithLockedCharacterId } });
++    expect(scene.imageStatus).toBe("FAILED");
++  });
+ });
+diff --git a/apps/worker/src/processors/sceneImage.ts b/apps/worker/src/processors/sceneImage.ts
+index edd3dae..7d70aff 100644
+--- a/apps/worker/src/processors/sceneImage.ts
++++ b/apps/worker/src/processors/sceneImage.ts
+@@ -25,6 +25,8 @@ export const sceneImagePayloadSchema = z.object({
+   jobId: z.string(),
+   projectId: z.string(),
+   sceneId: z.string(),
++  /** Set by `scenes/[sid]/image/retry/route.ts` -- skips the inputHash dedupe check below so a retry/regenerate click always produces a new version. */
++  forceRegenerate: z.boolean().optional(),
+ });
+ export type SceneImagePayload = z.infer<typeof sceneImagePayloadSchema>;
+ 
+@@ -150,7 +152,7 @@ export async function processSceneImage(
+   payload: SceneImagePayload,
+   deps: SceneImageDeps,
+ ): Promise<ProcessSceneImageResult> {
+-  const { jobId, projectId, sceneId } = payload;
++  const { jobId, projectId, sceneId, forceRegenerate } = payload;
+   const { prisma, publisher } = deps;
+   const s3 = deps.s3 ?? createS3Client();
+ 
+@@ -182,6 +184,7 @@ export async function processSceneImage(
+         message: "CHARACTER_NOT_LOCKED",
+         data: { characterSlugs: unlocked.map((c) => c.slug) },
+       });
++      await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "PENDING" } });
+       await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SKIPPED", sceneId });
+       return { deduped: false, skipped: true };
+     }
+@@ -201,10 +204,12 @@ export async function processSceneImage(
+       .update(["gemini-image", GEMINI_IMAGE_MODEL, prompt, sortedLockedAssetIds.join(","), aspectRatio].join("|"))
+       .digest("hex");
+ 
+-    const existingAsset = await prisma.asset.findFirst({
+-      where: { sceneId, kind: "SCENE_IMAGE", inputHash },
+-      orderBy: { version: "desc" },
+-    });
++    const existingAsset = forceRegenerate
++      ? null
++      : await prisma.asset.findFirst({
++          where: { sceneId, kind: "SCENE_IMAGE", inputHash },
++          orderBy: { version: "desc" },
++        });
+ 
+     if (existingAsset) {
+       await safeAppendJobEvent(prisma, {
+@@ -328,6 +333,12 @@ export async function processSceneImage(
+       data: { errorCode },
+     });
+ 
++    try {
++      await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "FAILED" } });
++    } catch (updateErr) {
++      console.error(`Scene.imageStatus FAILED update failed (job ${jobId})`, updateErr);
++    }
++
+     try {
+       await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "FAILED", sceneId });
+     } catch (publishErr) {
+diff --git a/packages/core/src/providers/gemini/GeminiImageProvider.test.ts b/packages/core/src/providers/gemini/GeminiImageProvider.test.ts
+index e5b10f4..11d56ae 100644
+--- a/packages/core/src/providers/gemini/GeminiImageProvider.test.ts
++++ b/packages/core/src/providers/gemini/GeminiImageProvider.test.ts
+@@ -66,6 +66,48 @@ describe("GeminiImageProvider", () => {
+     ]);
+   });
+ 
++  it("omits the 'Reference for X' text part when a ref's label is empty (§7.1 character-sheet refs)", async () => {
++    const generateContent = vi.fn().mockResolvedValue(okResponse());
++    const provider = new GeminiImageProvider({ apiKey: "unused", client: fakeClient(generateContent) });
++
++    await provider.generate(
++      {
++        prompt: "character sheet prompt",
++        refs: [{ label: "", mime: "image/png", data: Buffer.from("ref-bytes") }],
++        aspectRatio: "1:1",
++      },
++      ctx,
++    );
++
++    const call = generateContent.mock.calls[0]![0];
++    expect(call.contents).toEqual([
++      {
++        role: "user",
++        parts: [
++          { inlineData: { mimeType: "image/png", data: Buffer.from("ref-bytes").toString("base64") } },
++          { text: "character sheet prompt" },
++        ],
++      },
++    ]);
++  });
++
++  it("still sends the 'Reference for X' text part when a ref's label is non-empty (§7.2 scene-image refs)", async () => {
++    const generateContent = vi.fn().mockResolvedValue(okResponse());
++    const provider = new GeminiImageProvider({ apiKey: "unused", client: fakeClient(generateContent) });
++
++    await provider.generate(
++      {
++        prompt: "scene prompt text",
++        refs: [{ label: "Grandma Daw Hla", mime: "image/png", data: Buffer.from("ref-bytes") }],
++        aspectRatio: "9:16",
++      },
++      ctx,
++    );
++
++    const call = generateContent.mock.calls[0]![0];
++    expect(call.contents[0].parts[0]).toEqual({ text: "Reference for Grandma Daw Hla: keep this exact appearance." });
++  });
++
+   it("sends the bare prompt-only form when there are no refs", async () => {
+     const generateContent = vi.fn().mockResolvedValue(okResponse());
+     const provider = new GeminiImageProvider({ apiKey: "unused", client: fakeClient(generateContent) });
+diff --git a/packages/core/src/providers/gemini/GeminiImageProvider.ts b/packages/core/src/providers/gemini/GeminiImageProvider.ts
+index 4a6c07e..737bb4c 100644
+--- a/packages/core/src/providers/gemini/GeminiImageProvider.ts
++++ b/packages/core/src/providers/gemini/GeminiImageProvider.ts
+@@ -54,10 +54,15 @@ function classifySdkError(err: unknown): ProviderError {
+ /**
+  * Real `ImageProvider` for Gemini image generation (AGENT_PROMPTS.md
+  * §7.1-7.3). Builds the `contents` array in the exact part order §7.3's
+- * example call uses: for each `req.refs` entry, a text part ("Reference
+- * for {label}: keep this exact appearance.") followed by its `inlineData`
+- * part, then the scene/character prompt text last. With no refs (the bare
+- * character-sheet form, §7.1) only the prompt text part is sent.
++ * example call uses: for each `req.refs` entry, an optional text part
++ * ("Reference for {label}: keep this exact appearance.") followed by its
++ * `inlineData` part, then the scene/character prompt text last. With no
++ * refs (the bare character-sheet form, §7.1) only the prompt text part is
++ * sent. The per-ref "Reference for X" text part is sent only when
++ * `ref.label` is a non-empty string -- §7.2 (scene image) needs it for each
++ * referenced character, but §7.1 (character reference sheet, own-photo
++ * refs) specifies no per-ref label text, so `characterImage.ts` passes
++ * `label: ""` for those refs and gets no text part.
+  */
+ export class GeminiImageProvider implements ImageProvider {
+   id = "gemini";
+@@ -78,7 +83,9 @@ export class GeminiImageProvider implements ImageProvider {
+   ): ReturnType<ImageProvider["generate"]> {
+     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+     for (const ref of req.refs) {
+-      parts.push({ text: `Reference for ${ref.label}: keep this exact appearance.` });
++      if (ref.label !== "") {
++        parts.push({ text: `Reference for ${ref.label}: keep this exact appearance.` });
++      }
+       parts.push({ inlineData: { mimeType: ref.mime, data: ref.data.toString("base64") } });
+     }
+     parts.push({ text: req.prompt });
