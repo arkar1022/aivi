@@ -18,6 +18,15 @@ export { MockTTSProvider } from "../providers/mock/mockTTSProvider";
 // needs to acquire/release leases and decrypt a `ProviderCredential.secretEnc`.
 export { GeminiImageProvider } from "../providers/gemini/GeminiImageProvider";
 export type { GeminiContentClient } from "../providers/gemini/GeminiImageProvider";
+
+// Task 3 (M4 Voice): real TTSProvider adapters -- Azure Cognitive Services
+// Speech (first rung of §8.3's audio fallback ladder) and edge-tts (second/
+// last-resort rung) -- plus apps/worker's dispatcher (ttsProviders.ts) reuses
+// the same CredentialScheduler/decrypt primitives exported above.
+export { AzureTTSProvider, buildAzureSsml } from "../providers/azure/AzureTTSProvider";
+export type { AzureSpeechClient } from "../providers/azure/AzureTTSProvider";
+export { EdgeTTSProvider } from "../providers/edge/EdgeTTSProvider";
+export type { EdgeSpeechClient } from "../providers/edge/EdgeTTSProvider";
 export { CredentialScheduler, CredentialSchedulerRedisError } from "../pipeline/credentialScheduler";
 export type {
   AcquireLease,

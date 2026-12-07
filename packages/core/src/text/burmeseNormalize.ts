@@ -10,6 +10,23 @@
 //
 // This function is the TTS-input side only: callers keep the caller's
 // original (un-normalised) text for subtitles, per §6.2's own instruction.
+//
+// `myanmar-tools` ships no type declarations and no `@types/myanmar-tools`
+// package exists (confirmed via `npm view @types/myanmar-tools` -> 404).
+// The ambient declaration lives in the sibling `myanmar-tools.d.ts`; the
+// triple-slash reference below is load-bearing, not decorative -- a
+// standalone ambient `.d.ts` is only picked up by a TypeScript program
+// whose own `tsconfig.json#include` glob happens to reach it, and
+// apps/worker's/apps/web's tsconfigs each `include` only their own `src`,
+// so neither saw this sibling file and failed with "Could not find a
+// declaration file for module 'myanmar-tools'" the moment either
+// compilation pulled this file in transitively via `@storyreel/core`'s
+// package root. A triple-slash reference is followed by every consumer's
+// compilation that reaches *this* file through the import graph,
+// regardless of that consumer's own `include` glob (unlike a `declare
+// module` augmentation written directly in this file, which TypeScript
+// rejects for an untyped module with no existing declaration to augment).
+/// <reference path="../types/myanmar-tools.d.ts" />
 import { ZawgyiConverter, ZawgyiDetector } from "myanmar-tools";
 
 export interface BurmeseNormalizeResult {
