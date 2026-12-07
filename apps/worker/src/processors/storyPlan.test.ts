@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Queue, QueueEvents, Worker } from "bullmq";
-import { MockLLMProvider } from "@storyreel/core";
+import { MockLLMProvider, MockModerationProvider } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { createConnection } from "../queues";
 import { RedisPublisher, projectEventsChannel } from "../lib/redisPubSub";
@@ -98,6 +98,9 @@ describe("story queue worker (storyPlan)", () => {
   it("builds the story plan, persists Character rows + Project.story/status, and writes RUNNING/SUCCEEDED JobEvents", async () => {
     const publisher = new RedisPublisher(connection.duplicate());
     const llm = new MockLLMProvider();
+    // Non-regression: an unflagged (default-mock) moderation result still
+    // proceeds to generate the story exactly as before Task 3's gate.
+    const moderation = new MockModerationProvider();
 
     const subscriber = connection.duplicate();
     await subscriber.subscribe(projectEventsChannel(projectId));
@@ -113,7 +116,7 @@ describe("story queue worker (storyPlan)", () => {
       QUEUE_NAME,
       async (job) => {
         const payload = storyPlanPayloadSchema.parse(job.data);
-        return processStoryPlan(payload, { prisma, llm, publisher });
+        return processStoryPlan(payload, { prisma, llm, publisher, moderation });
       },
       { connection },
     );
@@ -182,6 +185,7 @@ describe("story queue worker (storyPlan)", () => {
     // call using the fixture `processStoryPlan` queues internally -- this
     // asserts the FAILED path for a non-repairable provider error instead.
     llm.queueError("PROVIDER_UNAVAILABLE", "mock provider failure");
+    const moderation = new MockModerationProvider();
 
     const subscriber = connection.duplicate();
     await subscriber.subscribe(projectEventsChannel(projectId));
@@ -197,7 +201,7 @@ describe("story queue worker (storyPlan)", () => {
       QUEUE_NAME,
       async (job) => {
         const payload = storyPlanPayloadSchema.parse(job.data);
-        return processStoryPlan(payload, { prisma, llm, publisher });
+        return processStoryPlan(payload, { prisma, llm, publisher, moderation });
       },
       { connection },
     );
@@ -229,6 +233,80 @@ describe("story queue worker (storyPlan)", () => {
       await failWorker.close();
       await prisma.jobEvent.deleteMany({ where: { jobId: failJobId } });
       await prisma.job.deleteMany({ where: { id: failJobId } });
+    }
+  }, 15_000);
+
+  it("ARCHITECTURE.md §12: a flagged moderation result writes RUNNING/MODERATION_BLOCKED/FAILED JobEvents, sets Job.status FAILED with errorCode BAD_INPUT, publishes FAILED, creates no Character rows, and never reaches the LLM call", async () => {
+    const modJobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: modJobId,
+        projectId,
+        type: "STORY_PLAN",
+        status: "QUEUED",
+        maxAttempts: 3,
+        idempotencyKey: `test-${modJobId}`,
+      },
+    });
+
+    const publisher = new RedisPublisher(connection.duplicate());
+    const llm = new MockLLMProvider();
+    // Forced flagged -- proves the gate blocks before any LLM call: if the
+    // processor ever reached `llm.json`, there is no fixture queued here,
+    // so MockLLMProvider would throw its own "no result queued" error
+    // instead of the moderation-gate's BAD_INPUT ProviderError.
+    const moderation = new MockModerationProvider({
+      forceResult: { flagged: true, categories: ["sexual/minors", "violence"] },
+    });
+
+    const subscriber = connection.duplicate();
+    await subscriber.subscribe(projectEventsChannel(projectId));
+    const received: unknown[] = [];
+    const gotMessage = new Promise<void>((resolve) => {
+      subscriber.on("message", (_channel, message) => {
+        received.push(JSON.parse(message));
+        resolve();
+      });
+    });
+
+    const modWorker = new Worker(
+      QUEUE_NAME,
+      async (job) => {
+        const payload = storyPlanPayloadSchema.parse(job.data);
+        return processStoryPlan(payload, { prisma, llm, publisher, moderation });
+      },
+      { connection },
+    );
+
+    try {
+      const job = await queue.add("story-job-moderation-blocked", { jobId: modJobId, projectId });
+      await expect(job.waitUntilFinished(queueEvents, 10_000)).rejects.toThrow();
+      await gotMessage;
+
+      const events = await prisma.jobEvent.findMany({
+        where: { jobId: modJobId },
+        orderBy: { at: "asc" },
+      });
+      expect(events.map((e) => e.message)).toEqual(["RUNNING", "MODERATION_BLOCKED", "FAILED"]);
+      const blockedEvent = events.find((e) => e.message === "MODERATION_BLOCKED");
+      expect(blockedEvent?.data).toEqual({ categories: ["sexual/minors", "violence"] });
+
+      expect(received).toEqual([{ projectId, type: "STORY_PLAN", status: "FAILED" }]);
+
+      const characters = await prisma.character.findMany({ where: { projectId } });
+      expect(characters).toHaveLength(0);
+
+      const modJobRow = await prisma.job.findUniqueOrThrow({ where: { id: modJobId } });
+      expect(modJobRow.status).toBe("FAILED");
+      expect(modJobRow.finishedAt).toBeInstanceOf(Date);
+      expect(modJobRow.errorCode).toBe("BAD_INPUT");
+      expect(modJobRow.errorMessage).toBeTruthy();
+    } finally {
+      await subscriber.unsubscribe();
+      await subscriber.quit();
+      await modWorker.close();
+      await prisma.jobEvent.deleteMany({ where: { jobId: modJobId } });
+      await prisma.job.deleteMany({ where: { id: modJobId } });
     }
   }, 15_000);
 });

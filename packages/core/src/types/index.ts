@@ -91,6 +91,14 @@ export type { KenBurnsOptions } from "../media/kenBurns";
 // Task 1 (M4 Voice): §6.2's Burmese text-normalisation pipeline, re-exported
 // so apps/worker's TTS processor (a later M4 task) can import it from the
 // package root.
+// Task 3 (M8 Hardening): ARCHITECTURE.md §12's pre-generation moderation
+// gate -- the `ModerationProvider` interface, its mock fixture, and the
+// real OpenAI moderation adapter -- re-exported so apps/worker's dispatcher
+// (moderationProviders.ts) and storyPlan.ts can import from the package root.
+export { MockModerationProvider } from "../providers/mock/MockModerationProvider";
+export { OpenAIModerationProvider } from "../providers/openai/OpenAIModerationProvider";
+export type { OpenAIModerationClient } from "../providers/openai/OpenAIModerationProvider";
+
 export { normalizeBurmeseText } from "../text/burmeseNormalize";
 export type { BurmeseNormalizeResult } from "../text/burmeseNormalize";
 

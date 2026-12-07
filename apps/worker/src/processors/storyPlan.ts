@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { PrismaClient } from "@storyreel/db";
-import type { ProviderContext } from "@storyreel/core";
+import type { ModerationProvider, ProviderContext } from "@storyreel/core";
 import { MockLLMProvider, ProviderError, buildStoryPlanSchema, callWithRepair } from "@storyreel/core";
 import type { StoryPlan } from "@storyreel/core";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
+import { getModerationProvider } from "../providers/moderationProviders";
 
 /**
  * Real STORY_PLAN payload (AGENT_PROMPTS.md §2 / ARCHITECTURE.md §4.1).
@@ -25,6 +26,11 @@ export interface StoryPlanDeps {
   // (MOCK_PROVIDERS=true for all of M2 -- no real OpenAI adapter yet).
   llm: MockLLMProvider;
   publisher: RedisPublisher;
+  // ARCHITECTURE.md §12: moderation gate before the STORY_PLAN LLM call.
+  // Defaults to `getModerationProvider()` (MOCK_PROVIDERS dispatcher) so
+  // existing callers need no change; storyPlan.test.ts injects a forced-
+  // flagged provider to exercise the MODERATION_BLOCKED path.
+  moderation?: ModerationProvider;
 }
 
 /** AGENT_PROMPTS.md §4.1 / §2: a 5-second scene, 10-character cap. */
@@ -322,12 +328,38 @@ export async function processStoryPlan(
 ): Promise<{ story: StoryPlan }> {
   const { jobId, projectId } = payload;
   const { prisma, llm, publisher } = deps;
+  const moderation = deps.moderation ?? getModerationProvider();
 
   await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
   await updateJobStatus(prisma, { jobId, status: "RUNNING" });
 
   try {
     const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+
+    // ARCHITECTURE.md §12: "run user brief + prompts through OpenAI
+    // moderation before generation" -- checked before any LLM call, never
+    // bypassed. A flagged result never proceeds to STORY_PLAN generation:
+    // it appends its own MODERATION_BLOCKED JobEvent (with the flagged
+    // categories) and throws, so the catch block below's existing
+    // FAILED-path JobEvent/updateJobStatus/publish handling (the same path
+    // every other unrecoverable error in this processor already takes)
+    // ends the job FAILED with `errorCode: "BAD_INPUT"`.
+    const moderationResult = await moderation.checkText(`${project.brief} ${project.characterNotes ?? ""}`, {
+      log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+    });
+    if (moderationResult.flagged) {
+      await safeAppendJobEvent(prisma, {
+        jobId,
+        level: "error",
+        message: "MODERATION_BLOCKED",
+        data: { categories: moderationResult.categories },
+      });
+      throw new ProviderError(
+        "BAD_INPUT",
+        `Content blocked by moderation (categories: ${moderationResult.categories.join(", ")})`,
+      );
+    }
+
     const referenceImages = await prisma.referenceImage.findMany({ where: { projectId }, orderBy: { id: "asc" } });
     const referenceImageIds = referenceImages.map((ref) => ref.id);
     // AGENT_PROMPTS.md §2's `reference_image_ids` per character links the

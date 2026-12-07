@@ -69,4 +69,21 @@ export interface LLMProvider {
   ): Promise<T>;
 }
 
+/**
+ * ARCHITECTURE.md §12: run user brief + prompts through OpenAI moderation
+ * before generation. Not in SKILL.md's "Provider interfaces" block (added
+ * for M8 hardening) -- deliberately deviates from the other provider
+ * interfaces' `ctx: ProviderContext` second argument: moderation is a single
+ * safety-check API call keyed off `OPENAI_API_KEY` (an env var), never a
+ * `ProviderCredential` row, so it needs no `credential`/`signal` to acquire
+ * a scheduler lease against and no `AbortSignal` a caller has to thread in.
+ * It keeps `log: Logger` (every provider call still deserves the same
+ * debug/info/warn/error hook), named directly rather than wrapped in
+ * `ProviderContext` since that type's other two fields don't apply here.
+ */
+export interface ModerationProvider {
+  id: string; // "openai-moderation"
+  checkText(text: string, ctx: { log: Logger }): Promise<{ flagged: boolean; categories: string[] }>;
+}
+
 export { ProviderError } from "./ProviderError";
