@@ -24,6 +24,11 @@ import { SceneBoard } from "./SceneBoard";
  * plus each scene's `AUDIO`/`SUBTITLE` `Asset` rows, merged into the same
  * per-scene `assets` array the image task-07 snapshot already builds (one
  * widened `kind` filter, one grouping pass -- no second query needed).
+ *
+ * Task 5 (M5 Video): widened further with `clipStatus`/`selectedClipId`
+ * plus each scene's `CLIP` `Asset` rows, same "one widened `kind` filter,
+ * one grouping pass" merge into `assets` -- no second query, no new
+ * relation.
  */
 export default async function ScenesPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -56,6 +61,8 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
           selectedImageId: true,
           audioStatus: true,
           selectedAudioId: true,
+          clipStatus: true,
+          selectedClipId: true,
         },
         orderBy: { index: "asc" },
       },
@@ -69,7 +76,7 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
   const assets = await prisma.asset.findMany({
     where: {
       projectId,
-      kind: { in: ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED", "AUDIO", "SUBTITLE"] },
+      kind: { in: ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED", "AUDIO", "SUBTITLE", "CLIP"] },
       sceneId: { in: sceneIds },
     },
     select: {

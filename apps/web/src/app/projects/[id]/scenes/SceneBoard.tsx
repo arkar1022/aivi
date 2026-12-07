@@ -64,6 +64,23 @@ import { useRouter } from "next/navigation";
  * - Per-scene select-a-take control among `AUDIO` assets (shown once more
  *   than one exists): `POST .../audio/select` body `{ assetId }`
  *   (task-05's route).
+ *
+ * Task 5 (M5 Video) adds the same mirrored shape again for clips, reusing
+ * Task 4's three routes:
+ * - Per-scene "Generate clip"/"Regenerate" button: `POST .../scenes/run`
+ *   body `{ stages: ["clip"], ids: [scene.id], force: clipTakes.length > 0
+ *   }` -- `force` sent from the start this time (the M4 track-end review
+ *   had to catch and fix "Regenerate audio" silently no-op'ing without
+ *   it).
+ * - `<video controls src="/api/projects/:id/assets/:assetId">` for the
+ *   selected/latest `CLIP` take, same 307-redirect-to-presigned-URL
+ *   contract as the `<img>`/`<audio>` tags.
+ * - Per-scene retry: `POST .../clip/retry`, no body (task-04's route takes
+ *   none -- a clip retry is just "try again").
+ * - Per-scene upload fallback: presign -> direct `PUT`, same two-step
+ *   pattern as the audio upload (no client-side dimension measurement).
+ * - Per-scene select-a-take control among `CLIP` assets (shown once more
+ *   than one exists): `POST .../clip/select` body `{ assetId }`.
  */
 
 interface SceneTake {
@@ -87,6 +104,8 @@ interface SceneCard {
   selectedImageId?: string | null;
   audioStatus?: string;
   selectedAudioId?: string | null;
+  clipStatus?: string;
+  selectedClipId?: string | null;
   assets?: SceneTake[];
 }
 
@@ -123,8 +142,9 @@ export function SceneBoard({ projectId, initialStatus, initialScenes }: SceneBoa
 
   // Same "project-wide, not per-scene" SSE refresh as `CharacterBoard.tsx`:
   // the payload carries no per-scene id, only `type: "SCENE_IMAGE"` /
-  // `type: "TTS"` (apps/worker/src/processors/ttsFitCheck.ts), so any
-  // finished SCENE_IMAGE or TTS job refreshes the whole board.
+  // `type: "TTS"` / `type: "VIDEO_CLIP"` (apps/worker/src/processors/
+  // videoClip.ts / ttsFitCheck.ts), so any finished SCENE_IMAGE, TTS or
+  // VIDEO_CLIP job refreshes the whole board.
   useEffect(() => {
     const source = new EventSource(`/api/projects/${projectId}/events`);
     source.onmessage = (event) => {
@@ -134,7 +154,7 @@ export function SceneBoard({ projectId, initialStatus, initialScenes }: SceneBoa
       } catch {
         return;
       }
-      if (message.type !== "SCENE_IMAGE" && message.type !== "TTS") return;
+      if (message.type !== "SCENE_IMAGE" && message.type !== "TTS" && message.type !== "VIDEO_CLIP") return;
       if (message.status === "SUCCEEDED" || message.status === "FAILED") {
         router.refresh();
       }
@@ -252,6 +272,11 @@ function SceneCardItem({
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const [subtitleText, setSubtitleText] = useState<string | null>(null);
   const subtitleAssetIdRef = useRef<string | null>(null);
+  const [clipGenerating, setClipGenerating] = useState(false);
+  const [clipRetrying, setClipRetrying] = useState(false);
+  const [clipSelecting, setClipSelecting] = useState<string | null>(null);
+  const [clipUploading, setClipUploading] = useState(false);
+  const clipFileInputRef = useRef<HTMLInputElement | null>(null);
   // Avoids re-saving on every blur when the field didn't actually change.
   const saved = useRef({
     voiceover: scene.voiceover,
@@ -498,6 +523,109 @@ function SceneCardItem({
     }
   }
 
+  async function handleGenerateClip() {
+    onError(null);
+    setClipGenerating(true);
+    try {
+      // `force: clipTakes.length > 0` from the start -- `handleGenerateAudio`
+      // above only grew this after the M4 track-end review caught
+      // "Regenerate audio" silently no-op'ing against `scenes/run`'s own
+      // idempotency key without it; same reasoning applies to clips.
+      const res = await fetch(`/api/projects/${projectId}/scenes/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stages: ["clip"], ids: [scene.id], force: clipTakes.length > 0 }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        onError(data?.error ?? `Request failed: ${res.status}`);
+        return;
+      }
+      router.refresh();
+    } catch {
+      onError("Network error — please try again.");
+    } finally {
+      setClipGenerating(false);
+    }
+  }
+
+  async function handleClipRetry() {
+    onError(null);
+    setClipRetrying(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/clip/retry`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        onError(data?.error ?? `Request failed: ${res.status}`);
+        return;
+      }
+      router.refresh();
+    } catch {
+      onError("Network error — please try again.");
+    } finally {
+      setClipRetrying(false);
+    }
+  }
+
+  async function handleClipSelect(assetId: string) {
+    onError(null);
+    setClipSelecting(assetId);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/clip/select`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assetId }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        onError(data?.error ?? `Request failed: ${res.status}`);
+        return;
+      }
+      router.refresh();
+    } catch {
+      onError("Network error — please try again.");
+    } finally {
+      setClipSelecting(null);
+    }
+  }
+
+  async function handleClipUpload(file: File) {
+    onError(null);
+    setClipUploading(true);
+    try {
+      const presignRes = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/clip/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: file.name, mime: file.type || "application/octet-stream" }),
+      });
+      if (!presignRes.ok) {
+        const data = await presignRes.json().catch(() => null);
+        onError(data?.error ?? `Request failed: ${presignRes.status}`);
+        return;
+      }
+      const { url } = (await presignRes.json()) as { url: string };
+
+      const putRes = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": file.type || "application/octet-stream" },
+        body: file,
+      });
+      if (!putRes.ok) {
+        onError(`Upload failed: ${putRes.status}`);
+        return;
+      }
+
+      router.refresh();
+    } catch {
+      onError("Network error — please try again.");
+    } finally {
+      setClipUploading(false);
+      if (clipFileInputRef.current) clipFileInputRef.current.value = "";
+    }
+  }
+
   const assets = scene.assets ?? [];
   // Per §4.4 "keep the original": the processed take is the "real" preview
   // for a given version, the raw SCENE_IMAGE is only its fallback when no
@@ -512,6 +640,10 @@ function SceneCardItem({
   const selectedAudio =
     audioTakes.find((a) => a.id === scene.selectedAudioId) ?? audioTakes[audioTakes.length - 1] ?? null;
   const subtitleAsset = assets.find((a) => a.kind === "SUBTITLE") ?? null;
+
+  const clipTakes = assets.filter((a) => a.kind === "CLIP");
+  const selectedClip =
+    clipTakes.find((a) => a.id === scene.selectedClipId) ?? clipTakes[clipTakes.length - 1] ?? null;
 
   useEffect(() => {
     if (!subtitleAsset) {
@@ -657,6 +789,61 @@ function SceneCardItem({
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) void handleAudioUpload(file);
+          }}
+        />
+      </label>
+
+      {scene.clipStatus && <p>Clip status: {scene.clipStatus}</p>}
+
+      <button type="button" onClick={handleGenerateClip} disabled={clipGenerating}>
+        {clipGenerating ? "Generating…" : clipTakes.length > 0 ? "Regenerate" : "Generate clip"}
+      </button>
+
+      {selectedClip && (
+        // eslint-disable-next-line jsx-a11y/media-has-caption -- the SRT text is rendered alongside separately, not as a <track>
+        <video controls src={`/api/projects/${projectId}/assets/${selectedClip.id}`} width={320} />
+      )}
+
+      <button type="button" onClick={handleClipRetry} disabled={clipRetrying}>
+        {clipRetrying ? "Retrying…" : "Retry clip"}
+      </button>
+
+      {clipTakes.length > 1 && (
+        <ul>
+          {clipTakes.map((take) => {
+            const isSelected = scene.selectedClipId === take.id;
+            return (
+              <li key={take.id}>
+                <span>
+                  v{take.version} ({take.source})
+                </span>
+                {isSelected ? (
+                  <span>Selected</span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleClipSelect(take.id)}
+                    disabled={clipSelecting === take.id}
+                  >
+                    {clipSelecting === take.id ? "Selecting…" : "Select this take"}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <label>
+        Upload a replacement clip
+        <input
+          ref={clipFileInputRef}
+          type="file"
+          accept="video/*"
+          disabled={clipUploading}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void handleClipUpload(file);
           }}
         />
       </label>
