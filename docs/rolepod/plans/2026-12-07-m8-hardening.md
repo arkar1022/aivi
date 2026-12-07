@@ -8,9 +8,9 @@
 ---
 
 ## Status
-1/7 done · 0 running
+2/7 done · 0 running
 - Task 1 — UsageLedger write-through + budget cap enforcement: done (`bfd78cb`)
-- Task 2 — Rate limiting per user: ready
+- Task 2 — Rate limiting per user: done (`2caf090`)
 - Task 3 — Moderation pass before generation: todo
 - Task 4 — Structured observability: todo
 - Task 5 — Cheap wins — credential health-check cron, ALLOW_SCENE_EXTEND wiring, real test-flake root cause fix: todo
@@ -182,6 +182,8 @@ Default: a failing **Command** → debug-issue (reproduce → minimal fix → re
 - Plan base: `0e2c003`
 
 - Task 1 (`bfd78cb`): UsageLedger write-through + budget enforcement, worker 37/37 + web 166/166 real assertions green (verified clean under --pool=forks --poolOptions.forks.singleFork, confirming the suites' only flake source is test-file parallelism vs shared dev DB, not this diff), lint/tsc clean gate: soft · tests 25 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-07-m8-hardening/task-01.md
+
+- Task 2 (`2caf090`): rate limiting per user, web 174/174 green under singleFork, tsc clean; found Job.status is never updated anywhere (always QUEUED) -- fixing before review gate: soft · tests 31 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-07-m8-hardening/task-02.md
 
 ## Follow-ups
 - Real email notification (carried from M7) — still SSE/JobEvent only.
