@@ -123,3 +123,11 @@ export type { AssembleEdlResult } from "../pipeline/assembleEdl";
 // machine's FFmpeg has no ass/subtitles/drawtext filter), re-exported so
 // a later M7 compositing task can import it from the package root.
 export { renderSubtitleOverlayPng } from "../media/subtitleOverlay";
+
+// Task 2 (M7 Export): §9/§10's single-pass FFmpeg `-filter_complex` EDL
+// renderer (concat/xfade for video, adelay+amix for voice,
+// sidechaincompress for ducking, overlay for Task 1's subtitle PNGs),
+// re-exported so a later M7 export-route task can import it from the
+// package root.
+export { renderEdl } from "../media/renderEdl";
+export type { RenderOptions } from "../media/renderEdl";
