@@ -33,19 +33,44 @@ const NON_CLUSTER_START = new Set<number>([
 const MYANMAR_BLOCK_START = 0x1000;
 const MYANMAR_BLOCK_END = 0x109f;
 
+// Kinzi (consonant + U+103A asat + U+1039 virama, e.g. the "င်္" in
+// "မင်္ဂလာပါ") renders as a mark stacked over the FOLLOWING consonant, and
+// is pronounced as part of that following consonant's syllable, not as a
+// syllable of its own (fixed: the M2-era counter double-counted it --
+// docs/STATUS.md's Known gaps, deferred to "alongside M4").
+const KINZI_ASAT = 0x103a;
+const KINZI_VIRAMA = 0x1039;
+
+function isClusterStart(codepoint: number): boolean {
+  if (codepoint < MYANMAR_BLOCK_START || codepoint > MYANMAR_BLOCK_END) return false;
+  if (COMBINING_CODEPOINTS.has(codepoint)) return false;
+  if (NON_CLUSTER_START.has(codepoint)) return false;
+  return true;
+}
+
 /**
  * Counts Burmese syllable clusters in `text`: each Myanmar-block codepoint
  * that is not a combining mark, digit, or punctuation mark starts a new
- * syllable cluster. Non-Myanmar text contributes 0.
+ * syllable cluster -- except a consonant that prefixes a kinzi (itself
+ * immediately followed by asat U+103A + virama U+1039 + another
+ * consonant), which is folded into the following consonant's cluster
+ * rather than counted as its own. Non-Myanmar text contributes 0.
  */
 export function countBurmeseSyllables(text: string): number {
+  const chars = Array.from(text);
   let count = 0;
-  for (const char of text) {
-    const codepoint = char.codePointAt(0);
+  for (let i = 0; i < chars.length; i++) {
+    const codepoint = chars[i]?.codePointAt(0);
     if (codepoint === undefined) continue;
-    if (codepoint < MYANMAR_BLOCK_START || codepoint > MYANMAR_BLOCK_END) continue;
-    if (COMBINING_CODEPOINTS.has(codepoint)) continue;
-    if (NON_CLUSTER_START.has(codepoint)) continue;
+    if (!isClusterStart(codepoint)) continue;
+
+    const next1 = chars[i + 1]?.codePointAt(0);
+    const next2 = chars[i + 2]?.codePointAt(0);
+    const next3 = chars[i + 3]?.codePointAt(0);
+    const isKinziPrefix =
+      next1 === KINZI_ASAT && next2 === KINZI_VIRAMA && next3 !== undefined && isClusterStart(next3);
+    if (isKinziPrefix) continue;
+
     count += 1;
   }
   return count;

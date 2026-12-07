@@ -16,6 +16,12 @@ const cases: Array<[string, number]> = [
   ["ပန်းပွင့်", 4],
   ["တစ်ခါက ရွာလေးတစ်ရွာမှာ...", 10], // includes a space and ASCII ellipsis, neither counted
   ["၁၂၃", 0], // Myanmar digits are not syllable starts
+  // Kinzi fix: "မင်္ဂလာပါ" (mingalarpa, "auspicious") is hand-verified as
+  // 4 syllables -- min-ga-la-pa. The kinzi "င်္" (consonant + asat U+103A +
+  // virama U+1039) stacks onto the following "ဂ" as ONE cluster; the
+  // pre-fix counter counted it as a separate cluster start, overcounting
+  // to 5 (docs/STATUS.md's Known gaps, now fixed).
+  ["မင်္ဂလာပါ", 4],
 ];
 
 describe("countBurmeseSyllables", () => {

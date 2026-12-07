@@ -51,3 +51,9 @@ export {
   generateThumbnail,
   normalizeToPng,
 } from "../media/imageProcessing";
+
+// Task 1 (M4 Voice): §6.2's Burmese text-normalisation pipeline, re-exported
+// so apps/worker's TTS processor (a later M4 task) can import it from the
+// package root.
+export { normalizeBurmeseText } from "../text/burmeseNormalize";
+export type { BurmeseNormalizeResult } from "../text/burmeseNormalize";
