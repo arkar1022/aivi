@@ -8,6 +8,7 @@ import type { PrismaClient } from "@storyreel/db";
 import { edlSchema } from "@storyreel/core";
 import type { Edl, EdlSubtitleStyle } from "@storyreel/core";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
+import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, fetchAssetBytes, s3Bucket } from "../lib/s3";
 
@@ -490,7 +491,7 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
     try {
       await publisher.publishJobProgress({ projectId, type: "ZIP", status: "FAILED" });
     } catch (publishErr) {
-      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
+      logger.error({ jobId, projectId, err: publishErr }, "FAILED progress publish failed");
     }
 
     throw err;

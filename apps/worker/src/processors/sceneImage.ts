@@ -16,6 +16,7 @@ import {
 // this task's Files allowed.
 import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
+import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject, s3Bucket } from "../lib/s3";
 import { parseProviderId, recordUsage } from "../lib/usageLedger";
@@ -344,13 +345,13 @@ export async function processSceneImage(
     try {
       await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "FAILED" } });
     } catch (updateErr) {
-      console.error(`Scene.imageStatus FAILED update failed (job ${jobId})`, updateErr);
+      logger.error({ jobId, projectId, sceneId, err: updateErr }, "Scene.imageStatus FAILED update failed");
     }
 
     try {
       await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "FAILED", sceneId });
     } catch (publishErr) {
-      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
+      logger.error({ jobId, projectId, sceneId, err: publishErr }, "FAILED progress publish failed");
     }
 
     throw err;

@@ -5,6 +5,7 @@ import type { ModerationProvider, ProviderContext } from "@storyreel/core";
 import { MockLLMProvider, ProviderError, buildStoryPlanSchema, callWithRepair } from "@storyreel/core";
 import type { StoryPlan } from "@storyreel/core";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
+import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { getModerationProvider } from "../providers/moderationProviders";
 
@@ -460,7 +461,7 @@ export async function processStoryPlan(
     try {
       await publisher.publishJobProgress({ projectId, type: "STORY_PLAN", status: "FAILED" });
     } catch (publishErr) {
-      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
+      logger.error({ jobId, projectId, err: publishErr }, "FAILED progress publish failed");
     }
 
     throw err;

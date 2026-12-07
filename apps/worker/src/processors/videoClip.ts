@@ -10,6 +10,7 @@ import { ProviderError, VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER, renderKenBurns, pro
 // task's Files allowed).
 import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
+import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, fetchAssetBytes, putObject } from "../lib/s3";
 import { parseProviderId, recordUsage } from "../lib/usageLedger";
@@ -409,13 +410,13 @@ export async function processVideoClip(
     try {
       await prisma.scene.update({ where: { id: sceneId }, data: { clipStatus: "FAILED" } });
     } catch (updateErr) {
-      console.error(`Scene.clipStatus FAILED update failed (job ${jobId})`, updateErr);
+      logger.error({ jobId, projectId, sceneId, err: updateErr }, "Scene.clipStatus FAILED update failed");
     }
 
     try {
       await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "FAILED", sceneId });
     } catch (publishErr) {
-      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
+      logger.error({ jobId, projectId, sceneId, err: publishErr }, "FAILED progress publish failed");
     }
 
     throw err;

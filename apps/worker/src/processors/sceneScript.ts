@@ -6,6 +6,7 @@ import { MockLLMProvider, ProviderError, buildSceneBatchSchema, callWithRepair }
 import type { SceneBatch, SceneBatchScene } from "@storyreel/core";
 import { countBurmeseSyllables, VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
+import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
 
 /**
@@ -398,7 +399,7 @@ export async function processSceneScript(
     try {
       await publisher.publishJobProgress({ projectId, type: "SCENE_SCRIPT", status: "FAILED" });
     } catch (publishErr) {
-      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
+      logger.error({ jobId, projectId, err: publishErr }, "FAILED progress publish failed");
     }
 
     throw err;

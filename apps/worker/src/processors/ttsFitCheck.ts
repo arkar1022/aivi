@@ -18,6 +18,7 @@ import { VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/b
 // task's Files allowed).
 import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
+import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject } from "../lib/s3";
 import { getTTSProviders } from "../providers/ttsProviders";
@@ -430,13 +431,13 @@ export async function processTtsFitCheck(
     try {
       await prisma.scene.update({ where: { id: sceneId }, data: { audioStatus: "FAILED" } });
     } catch (updateErr) {
-      console.error(`Scene.audioStatus FAILED update failed (job ${jobId})`, updateErr);
+      logger.error({ jobId, projectId, sceneId, err: updateErr }, "Scene.audioStatus FAILED update failed");
     }
 
     try {
       await publisher.publishJobProgress({ projectId, type: "TTS", status: "FAILED", sceneId });
     } catch (publishErr) {
-      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
+      logger.error({ jobId, projectId, sceneId, err: publishErr }, "FAILED progress publish failed");
     }
 
     throw err;

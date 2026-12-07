@@ -5,6 +5,7 @@ import type { PrismaClient } from "@storyreel/db";
 import { edlSchema, renderEdl } from "@storyreel/core";
 import type { RenderOptions } from "@storyreel/core";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
+import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, fetchAssetBytes, putObject } from "../lib/s3";
 
@@ -122,7 +123,7 @@ export async function processRender(payload: RenderPayload, deps: RenderDeps): P
     try {
       await publisher.publishJobProgress({ projectId, type: "RENDER", status: "FAILED" });
     } catch (publishErr) {
-      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
+      logger.error({ jobId, projectId, err: publishErr }, "FAILED progress publish failed");
     }
 
     throw err;
