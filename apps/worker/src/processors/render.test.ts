@@ -236,4 +236,52 @@ describe("processRender", () => {
     expect(jobRow.startedAt).toBeInstanceOf(Date);
     expect(jobRow.finishedAt).toBeInstanceOf(Date);
   }, 60_000);
+
+  // M8 Hardening fix-track-end finding 3: render.ts must pass errorCode to
+  // updateJobStatus on failure, same as the other 6 (non-zip) processors --
+  // a project with no `Project.edl` set fails `edlSchema.parse` before any
+  // render work starts, a real, deterministic failure (no mocking).
+  it("sets Job.errorCode (not just errorMessage) on FAILED", async () => {
+    const failProjectId = randomUUID();
+    await prisma.project.create({
+      data: {
+        id: failProjectId,
+        userId,
+        title: "Task 7 fix render errorCode test project",
+        status: "EDITING",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      },
+    });
+
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId: failProjectId,
+        type: "RENDER",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `RENDER:${jobId}`,
+      },
+    });
+    const payload = renderPayloadSchema.parse({ jobId, projectId: failProjectId });
+
+    try {
+      await expect(processRender(payload, { prisma, publisher, s3 })).rejects.toThrow();
+
+      const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+      expect(jobRow.status).toBe("FAILED");
+      expect(jobRow.errorCode).toBe("UNKNOWN");
+      expect(jobRow.errorMessage).toBeTruthy();
+    } finally {
+      await prisma.jobEvent.deleteMany({ where: { job: { projectId: failProjectId } } });
+      await prisma.job.deleteMany({ where: { projectId: failProjectId } });
+      await prisma.project.deleteMany({ where: { id: failProjectId } });
+    }
+  }, 30_000);
 });

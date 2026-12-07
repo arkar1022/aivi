@@ -12,6 +12,7 @@ import { videoClipPayloadSchema, processVideoClip } from "./processors/videoClip
 import { renderPayloadSchema, processRender } from "./processors/render";
 import { zipPayloadSchema, processZip } from "./processors/zip";
 import { runHealthCheck } from "./lib/credentialHealthCheck";
+import { logger } from "./lib/logger";
 
 /** ARCHITECTURE.md §8.1: "Health check cron every 10 min". A plain
  * `setInterval`, not a dedicated BullMQ repeatable job -- this is a periodic
@@ -145,7 +146,7 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
   // timer below); `shutdown()` still clears it explicitly on graceful exit.
   const healthCheckInterval = setInterval(() => {
     runHealthCheck(prisma).catch((err) => {
-      console.error("credential health-check cron failed", err);
+      logger.error({ err }, "credential health-check cron failed");
     });
   }, HEALTH_CHECK_INTERVAL_MS).unref();
 

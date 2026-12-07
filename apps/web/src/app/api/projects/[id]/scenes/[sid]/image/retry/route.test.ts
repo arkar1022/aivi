@@ -122,6 +122,119 @@ describe("POST /api/projects/:id/scenes/:sid/image/retry", () => {
     expect(new Set(jobs.map((j) => j.idempotencyKey)).size).toBe(2);
   });
 
+  async function createBudgetedProjectWithScene(budgetCapUsd: number | null): Promise<{
+    projectId: string;
+    sceneId: string;
+  }> {
+    const pid = randomUUID();
+    await prisma.project.create({
+      data: {
+        id: pid,
+        userId,
+        title: "Task 7 fix retry budget/rate-limit test project",
+        status: "CHARACTERS_READY",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+        budgetCapUsd: budgetCapUsd ?? undefined,
+      },
+    });
+    const sid = randomUUID();
+    await prisma.scene.create({
+      data: {
+        id: sid,
+        projectId: pid,
+        index: 0,
+        act: 1,
+        durationSec: 5,
+        characterSlugs: [],
+        setting: "A forest clearing",
+        voiceover: "Original voiceover",
+        imagePrompt: "Original image prompt",
+        motionPrompt: "Original motion prompt",
+        shotType: "wide",
+        mood: "calm",
+        imageStatus: "PENDING",
+        clipStatus: "PENDING",
+        audioStatus: "PENDING",
+      },
+    });
+    return { projectId: pid, sceneId: sid };
+  }
+
+  // M8 Hardening fix-track-end finding 1: a retry is a job-creation route
+  // like `scenes/run/route.ts`, so it needs the same budget/rate-limit
+  // gates. Mirrors `scenes/run/route.test.ts`'s own 402/429 test shape.
+  it("returns 402 BUDGET_EXCEEDED and creates no Job when the project is at/over its budget cap", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const { projectId: pid, sceneId: sid } = await createBudgetedProjectWithScene(1);
+    await prisma.usageLedger.create({
+      data: { id: randomUUID(), projectId: pid, provider: "gemini", unitType: "image", units: 1, costUsd: 1 },
+    });
+
+    const req = new NextRequest(`http://localhost/api/projects/${pid}/scenes/${sid}/image/retry`, {
+      method: "POST",
+      body: JSON.stringify({}),
+      headers: { "content-type": "application/json" },
+    });
+    const res = await retrySceneImage(req, { params: Promise.resolve({ id: pid, sid }) });
+    expect(res.status).toBe(402);
+    const body = await res.json();
+    expect(body.error).toBe("BUDGET_EXCEEDED");
+
+    const jobs = await prisma.job.findMany({ where: { projectId: pid } });
+    expect(jobs).toHaveLength(0);
+
+    await prisma.usageLedger.deleteMany({ where: { projectId: pid } });
+    await prisma.scene.deleteMany({ where: { projectId: pid } });
+    await prisma.project.deleteMany({ where: { id: pid } });
+  });
+
+  it("returns 429 RATE_LIMITED and creates no Job when the concurrent-pipeline limit is reached", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const { projectId: pid, sceneId: sid } = await createBudgetedProjectWithScene(null);
+
+    const existing = await prisma.job.count({
+      where: { status: { in: ["QUEUED", "RUNNING"] }, project: { userId } },
+    });
+    const seeded: string[] = [];
+    for (let i = existing; i < 3; i++) {
+      const seededId = randomUUID();
+      seeded.push(seededId);
+      await prisma.job.create({
+        data: {
+          id: seededId,
+          projectId: pid,
+          type: "STORY_PLAN",
+          status: "QUEUED",
+          maxAttempts: 3,
+          idempotencyKey: randomUUID(),
+        },
+      });
+    }
+
+    const req = new NextRequest(`http://localhost/api/projects/${pid}/scenes/${sid}/image/retry`, {
+      method: "POST",
+      body: JSON.stringify({}),
+      headers: { "content-type": "application/json" },
+    });
+    const res = await retrySceneImage(req, { params: Promise.resolve({ id: pid, sid }) });
+    expect(res.status).toBe(429);
+    const body = await res.json();
+    expect(body.error).toBe("RATE_LIMITED");
+    expect(body.reason).toBe("concurrent_pipelines");
+
+    const sceneImageJobs = await prisma.job.findMany({ where: { projectId: pid, type: "SCENE_IMAGE" } });
+    expect(sceneImageJobs).toHaveLength(0);
+
+    await prisma.job.deleteMany({ where: { id: { in: seeded } } });
+    await prisma.scene.deleteMany({ where: { projectId: pid } });
+    await prisma.project.deleteMany({ where: { id: pid } });
+  });
+
   it("returns 404 (not 403) when a second user requests another user's scene", async () => {
     const otherUserId = randomUUID();
     await prisma.user.create({

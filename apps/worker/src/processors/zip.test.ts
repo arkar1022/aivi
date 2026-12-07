@@ -517,4 +517,92 @@ describe("processZip", () => {
     expect(srt).toContain("Scene 1 subtitle text");
     expect(srt).toContain("Scene 2 subtitle text");
   });
+
+  // M8 Hardening fix-track-end finding 3: zip.ts must pass errorCode to
+  // updateJobStatus on failure, same as the other 6 (non-render) processors
+  // -- a scene whose `selectedClipId` Asset row points at a storageKey that
+  // was never uploaded to S3 makes `fetchAssetBytes` fail deterministically
+  // partway through the real archive build (no mocking).
+  it("sets Job.errorCode (not just errorMessage) on FAILED", async () => {
+    const failProjectId = randomUUID();
+    const failSceneId = randomUUID();
+    const brokenClipAssetId = randomUUID();
+
+    await prisma.project.create({
+      data: {
+        id: failProjectId,
+        userId,
+        title: "Task 7 fix zip errorCode test project",
+        status: "EDITING",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        targetSeconds: 10,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      },
+    });
+    await prisma.scene.create({
+      data: {
+        id: failSceneId,
+        projectId: failProjectId,
+        index: 0,
+        durationSec: 2,
+        characterSlugs: [],
+        setting: "a village square",
+        voiceover: "Once upon a time.",
+        imagePrompt: "p",
+        motionPrompt: "m",
+        shotType: "wide",
+        mood: "neutral",
+        imageStatus: "PENDING",
+        clipStatus: "PENDING",
+        audioStatus: "PENDING",
+        selectedClipId: brokenClipAssetId,
+      },
+    });
+    await prisma.asset.create({
+      data: {
+        id: brokenClipAssetId,
+        projectId: failProjectId,
+        sceneId: failSceneId,
+        kind: "CLIP",
+        source: "GENERATED",
+        storageKey: `projects/${failProjectId}/scenes/${failSceneId}/never-uploaded.mp4`,
+        mime: "video/mp4",
+        durationSec: 2,
+        inputHash: "broken-clip-hash",
+        params: {},
+        version: 1,
+      },
+    });
+
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId: failProjectId,
+        type: "ZIP",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `ZIP:${jobId}`,
+      },
+    });
+    const payload = zipPayloadSchema.parse({ jobId, projectId: failProjectId });
+
+    try {
+      await expect(processZip(payload, { prisma, publisher, s3 })).rejects.toThrow();
+
+      const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+      expect(jobRow.status).toBe("FAILED");
+      expect(jobRow.errorCode).toBe("UNKNOWN");
+      expect(jobRow.errorMessage).toBeTruthy();
+    } finally {
+      await prisma.jobEvent.deleteMany({ where: { job: { projectId: failProjectId } } });
+      await prisma.job.deleteMany({ where: { projectId: failProjectId } });
+      await prisma.asset.deleteMany({ where: { projectId: failProjectId } });
+      await prisma.scene.deleteMany({ where: { projectId: failProjectId } });
+      await prisma.project.deleteMany({ where: { id: failProjectId } });
+    }
+  }, 30_000);
 });

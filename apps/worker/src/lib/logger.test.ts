@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import pino from "pino";
-import { logger } from "./logger";
+import { logger, createLogger } from "./logger";
 
 describe("logger", () => {
   it("is a real configured pino instance", () => {
@@ -45,15 +45,11 @@ describe("logger", () => {
 
     it("does not include the raw value of a redacted-field-name key in the output", () => {
       const { chunks, stream } = captureWrites();
-      const testLogger = pino(
-        {
-          redact: {
-            paths: ["apiKey", "*.apiKey", "secret", "*.secret", "secretEnc", "*.secretEnc", "token", "*.token", "password", "*.password"],
-            censor: "[Redacted]",
-          },
-        },
-        stream,
-      );
+      // Exercises the REAL exported `logger`'s own redact config via
+      // `createLogger`, the factory `./logger`'s module-level `logger`
+      // export itself calls -- not a hand-copied duplicate config -- so a
+      // future edit to the real redact list is caught here.
+      const testLogger = createLogger(stream);
 
       testLogger.info({ apiKey: "sk-super-secret-raw-value", jobId: "job-1" }, "test message");
 

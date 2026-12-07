@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
-import { edlSchema, renderEdl } from "@storyreel/core";
+import { ProviderError, edlSchema, renderEdl } from "@storyreel/core";
 import type { RenderOptions } from "@storyreel/core";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { logger } from "../lib/logger";
@@ -114,11 +114,12 @@ export async function processRender(payload: RenderPayload, deps: RenderDeps): P
 
     return { assetId: renderAsset.id };
   } catch (err) {
+    const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
     const errorMessage = err instanceof Error ? err.message : String(err);
 
-    await safeAppendJobEvent(prisma, { jobId, level: "error", message: "FAILED", data: { errorMessage } });
-    await safeAppendJobEvent(prisma, { jobId, level: "error", message: "RENDER_FAILED", data: { errorMessage } });
-    await updateJobStatus(prisma, { jobId, status: "FAILED", errorMessage });
+    await safeAppendJobEvent(prisma, { jobId, level: "error", message: "FAILED", data: { errorCode, errorMessage } });
+    await safeAppendJobEvent(prisma, { jobId, level: "error", message: "RENDER_FAILED", data: { errorCode, errorMessage } });
+    await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
       await publisher.publishJobProgress({ projectId, type: "RENDER", status: "FAILED" });

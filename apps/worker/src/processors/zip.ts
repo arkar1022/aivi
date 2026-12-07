@@ -5,7 +5,7 @@ import { ZipArchive } from "archiver";
 import { S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import type { PrismaClient } from "@storyreel/db";
-import { edlSchema } from "@storyreel/core";
+import { ProviderError, edlSchema } from "@storyreel/core";
 import type { Edl, EdlSubtitleStyle } from "@storyreel/core";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { logger } from "../lib/logger";
@@ -236,6 +236,17 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
     });
 
     const archiveErrorPromise = new Promise<never>((_, reject) => archive.on("error", reject));
+    // M8 Hardening fix-track-end finding 3 (test-rigor side effect): the
+    // `buildAndUploadArchive()` failure path below calls `archive.destroy(buildErr)`,
+    // which re-emits that same error on `archive`'s own `"error"` event --
+    // rejecting `archiveErrorPromise` a second time, via a path that never
+    // reaches the `Promise.race` near the end of this function that is its
+    // only other consumer. Without a handler attached here, that becomes an
+    // unhandled rejection (surfaced by this task's own new zip.ts failure
+    // test). A no-op `.catch` on a second reference does not change
+    // `archiveErrorPromise`'s behavior in the success-path `Promise.race`
+    // below -- promises support multiple independent consumers.
+    archiveErrorPromise.catch(() => {});
 
     // ARCHITECTURE.md §10's documented layout nests every entry under one
     // top-level `{project-slug}/` directory (not at the archive root).
@@ -482,11 +493,12 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
 
     return { assetId: zipAsset.id };
   } catch (err) {
+    const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
     const errorMessage = err instanceof Error ? err.message : String(err);
 
-    await safeAppendJobEvent(prisma, { jobId, level: "error", message: "FAILED", data: { errorMessage } });
-    await safeAppendJobEvent(prisma, { jobId, level: "error", message: "ZIP_FAILED", data: { errorMessage } });
-    await updateJobStatus(prisma, { jobId, status: "FAILED", errorMessage });
+    await safeAppendJobEvent(prisma, { jobId, level: "error", message: "FAILED", data: { errorCode, errorMessage } });
+    await safeAppendJobEvent(prisma, { jobId, level: "error", message: "ZIP_FAILED", data: { errorCode, errorMessage } });
+    await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
       await publisher.publishJobProgress({ projectId, type: "ZIP", status: "FAILED" });

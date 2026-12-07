@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@storyreel/db";
+import { logger } from "./logger";
 
 /**
  * Thin Prisma-backed helper to append a JobEvent row (schema.prisma
@@ -78,6 +79,6 @@ export async function updateJobStatus(
     }
     await prisma.job.update({ where: { id: params.jobId }, data });
   } catch (writeErr) {
-    console.error(`Job.status update failed (job ${params.jobId}, status ${params.status})`, writeErr);
+    logger.error({ jobId: params.jobId, status: params.status, err: writeErr }, "Job.status update failed");
   }
 }

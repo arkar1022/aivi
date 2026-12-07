@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../../../auth";
+import { checkBudget } from "../../../../../../../../lib/budget";
+import { checkConcurrentPipelines } from "../../../../../../../../lib/rateLimit";
 import { getTtsQueue } from "../../../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../../../lib/requireProjectAccess";
 
@@ -47,6 +49,23 @@ export async function POST(
   const scene = await prisma.scene.findUnique({ where: { id: sceneId, projectId } });
   if (!scene) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
+  // M8 Hardening fix: a retry is as much a job-creation route as
+  // scenes/run/route.ts, so it gets the same budget-first,
+  // concurrent-pipelines-second gate, in the same order, before any Job is
+  // created.
+  const budget = await checkBudget(prisma, projectId);
+  if (!budget.withinBudget) {
+    return NextResponse.json(
+      { error: "BUDGET_EXCEEDED", spentUsd: budget.spentUsd, capUsd: budget.capUsd },
+      { status: 402 },
+    );
+  }
+
+  const withinConcurrencyLimit = await checkConcurrentPipelines(prisma, access.project.userId);
+  if (!withinConcurrencyLimit) {
+    return NextResponse.json({ error: "RATE_LIMITED", reason: "concurrent_pipelines" }, { status: 429 });
   }
 
   const parsed = bodySchema.safeParse(await req.json().catch(() => ({})));
