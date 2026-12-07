@@ -102,7 +102,12 @@ const DEFAULT_STEPS = 4;
 const DURATION_TOLERANCE_SEC = 1.0;
 
 /** Codes `runWithProviders` surfaces only once its own fallback ladder is fully exhausted across every provider (not a single provider's transient error) -- §8.3's documented trigger for the Ken Burns last resort. */
-const LADDER_EXHAUSTED_CODES = new Set(["PROVIDER_UNAVAILABLE", "QUOTA_EXHAUSTED"]);
+const LADDER_EXHAUSTED_CODES = new Set([
+  "PROVIDER_UNAVAILABLE",
+  "QUOTA_EXHAUSTED",
+  "AUTH_INVALID",
+  "CONTRACT_CHANGED",
+]);
 
 function providerContext(): ProviderContext {
   return {

@@ -230,6 +230,62 @@ describe("processVideoClip", () => {
     }
   }, 30_000);
 
+  it("falls back to Ken Burns when every provider in the ladder is exhausted via AUTH_INVALID (every video credential invalid)", async () => {
+    const { sceneId } = await seedSceneWithProcessedImage(4);
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        sceneId,
+        type: "VIDEO_CLIP",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `VIDEO_CLIP:${sceneId}`,
+      },
+    });
+    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId });
+
+    // Same single-MockVideoProvider shape as the PROVIDER_UNAVAILABLE ladder
+    // test above, but AUTH_INVALID is one of `runWithProviders`'s own
+    // IMMEDIATE_FALLBACK_CODES: it moves to the next provider right away (no
+    // same-provider retry), and with only one provider configured, that one
+    // immediate failure is itself "every provider in the ladder exhausted" --
+    // the real-world "every configured video credential invalid/revoked"
+    // scenario (§8.3's Ken Burns last resort).
+    const { ProviderError } = await import("@storyreel/core");
+    generateSpy.mockImplementation(async () => {
+      throw new ProviderError("AUTH_INVALID", "mock credential invalid");
+    });
+
+    try {
+      const result = await processVideoClip(payload, { prisma, publisher, s3, sleep: noSleep });
+
+      expect(result.skipped).toBe(false);
+      expect(result.source).toBe("FALLBACK");
+      expect(result.assetId).toBeDefined();
+
+      const asset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
+      expect(asset.kind).toBe("CLIP");
+      expect(asset.source).toBe("FALLBACK");
+
+      const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
+      const bytes = await object.Body!.transformToByteArray();
+      const probe = await probeVideo(Buffer.from(bytes));
+      expect(Math.abs(probe.durationSec - SCENE_DURATION_SEC)).toBeLessThanOrEqual(1);
+
+      const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+      expect(scene.clipStatus).toBe("SUCCEEDED");
+    } finally {
+      generateSpy.mockImplementation(async (req) => ({
+        video: realClipVideo,
+        seed: req.seed ?? 42,
+        meta: { mock: true, prompt: req.prompt },
+        costUsd: 0.02,
+      }));
+    }
+  }, 30_000);
+
   it("forceRegenerate: true bypasses the inputHash dedupe and always creates a new CLIP Asset version", async () => {
     const { sceneId } = await seedSceneWithProcessedImage(2);
     const callsBefore = generateSpy.mock.calls.length;
