@@ -1,0 +1,325 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
+import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { MockVideoProvider, probeVideo, renderKenBurns } from "@storyreel/core";
+import { prisma } from "@storyreel/db";
+import { createConnection } from "../queues";
+import { RedisPublisher } from "../lib/redisPubSub";
+import { createS3Client, putObject, s3Bucket } from "../lib/s3";
+import { videoClipPayloadSchema, processVideoClip } from "./videoClip";
+
+const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
+
+// Local dev values matching infra/docker-compose.yml's `minio` service --
+// same precedent as sceneImage.test.ts.
+process.env.S3_ENDPOINT ??= "http://localhost:9000";
+process.env.S3_BUCKET ??= "storyreel";
+process.env.S3_ACCESS_KEY ??= "storyreel";
+process.env.S3_SECRET_KEY ??= "storyreel123";
+
+// An 8x8 solid-color PNG, base64-encoded -- same fixture bytes as
+// sceneImage.test.ts, used both as the scene's processed image and as
+// `renderKenBurns`'s own input.
+const FIXTURE_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWPgEpHDihiGlgQA2BMPAd5/wNEAAAAASUVORK5CYII=",
+  "base64",
+);
+
+const SCENE_DURATION_SEC = 5;
+
+describe("processVideoClip", () => {
+  const previousMock = process.env.MOCK_PROVIDERS;
+  const connection = createConnection(REDIS_URL);
+  const publisher = new RedisPublisher(connection);
+  const s3 = createS3Client();
+  // No real backoff sleeps in these tests (video's base backoff is 20s,
+  // §8.2) -- same seam `VideoClipDeps.sleep` documents for test use only.
+  const noSleep = async () => {};
+
+  let userId: string;
+  let projectId: string;
+  let generateSpy: MockInstance;
+  let realClipVideo: Buffer;
+
+  beforeAll(async () => {
+    process.env.MOCK_PROVIDERS = "true";
+
+    // A real, ffprobe-decodable MP4 (unlike MockVideoProvider's own
+    // plain-text fixture bytes) -- built once from the same still image the
+    // Ken Burns fallback itself renders from, same "spy returns real bytes"
+    // technique sceneImage.test.ts uses for images.
+    realClipVideo = await renderKenBurns(FIXTURE_PNG, {
+      durationSec: SCENE_DURATION_SEC,
+      width: 64,
+      height: 64,
+    });
+
+    generateSpy = vi.spyOn(MockVideoProvider.prototype, "generate").mockImplementation(async (req) => ({
+      video: realClipVideo,
+      seed: req.seed ?? 42,
+      meta: { mock: true, prompt: req.prompt },
+      costUsd: 0.02,
+    }));
+
+    userId = randomUUID();
+    projectId = randomUUID();
+
+    await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
+    await prisma.project.create({
+      data: {
+        id: projectId,
+        userId,
+        title: "Task 3 video integration test project",
+        status: "SCENES_READY",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+        story: { style_block: "Flat 2D storybook illustration, warm palette, soft lighting." },
+      },
+    });
+  });
+
+  afterAll(async () => {
+    generateSpy.mockRestore();
+    process.env.MOCK_PROVIDERS = previousMock;
+    await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
+    await prisma.job.deleteMany({ where: { projectId } });
+    await prisma.asset.deleteMany({ where: { projectId } });
+    await prisma.scene.deleteMany({ where: { projectId } });
+    await prisma.project.deleteMany({ where: { id: projectId } });
+    await prisma.user.deleteMany({ where: { id: userId } });
+    await prisma.$disconnect();
+    connection.disconnect();
+  });
+
+  async function seedSceneWithProcessedImage(index: number): Promise<{ sceneId: string; imageAssetId: string }> {
+    const sceneId = randomUUID();
+    const imageAssetId = randomUUID();
+    const imageKey = `projects/${projectId}/scenes/${sceneId}/processed.png`;
+    await putObject(imageKey, FIXTURE_PNG, "image/png", { client: s3 });
+    await prisma.asset.create({
+      data: {
+        id: imageAssetId,
+        projectId,
+        sceneId,
+        kind: "SCENE_IMAGE_PROCESSED",
+        source: "GENERATED",
+        storageKey: imageKey,
+        mime: "image/png",
+        width: 64,
+        height: 64,
+        inputHash: "fixture-image-hash",
+        params: {},
+        version: 1,
+      },
+    });
+    await prisma.scene.create({
+      data: {
+        id: sceneId,
+        projectId,
+        index,
+        durationSec: SCENE_DURATION_SEC,
+        characterSlugs: [],
+        setting: "a village square",
+        voiceover: "Once upon a time.",
+        imagePrompt: "The hero stands in a sunlit village square.",
+        motionPrompt: "The hero waves gently.",
+        camera: "slow_push_in",
+        imageStatus: "SUCCEEDED",
+        clipStatus: "PENDING",
+        audioStatus: "PENDING",
+        selectedImageId: imageAssetId,
+      },
+    });
+    return { sceneId, imageAssetId };
+  }
+
+  it("generates a CLIP Asset from the real (mock) provider with fetchable S3 bytes and marks the scene SUCCEEDED", async () => {
+    const { sceneId } = await seedSceneWithProcessedImage(0);
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        sceneId,
+        type: "VIDEO_CLIP",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `VIDEO_CLIP:${sceneId}`,
+      },
+    });
+    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId });
+
+    const result = await processVideoClip(payload, { prisma, publisher, s3, sleep: noSleep });
+
+    expect(result.skipped).toBe(false);
+    expect(result.deduped).toBe(false);
+    expect(result.source).toBe("GENERATED");
+    expect(result.assetId).toBeDefined();
+
+    const asset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
+    expect(asset.kind).toBe("CLIP");
+    expect(asset.source).toBe("GENERATED");
+    expect(asset.inputHash.length).toBeGreaterThan(0);
+
+    const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
+    expect(object.ContentLength).toBeGreaterThan(0);
+
+    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+    expect(scene.clipStatus).toBe("SUCCEEDED");
+    expect(scene.selectedClipId).toBe(asset.id);
+  });
+
+  it("falls back to Ken Burns when every provider in the ladder is exhausted, re-probed duration matches the scene", async () => {
+    const { sceneId } = await seedSceneWithProcessedImage(1);
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        sceneId,
+        type: "VIDEO_CLIP",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `VIDEO_CLIP:${sceneId}`,
+      },
+    });
+    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId });
+
+    // MOCK_PROVIDERS=true -> exactly one MockVideoProvider, constructed
+    // fresh inside `getVideoProviders` per call (so `queueError` on a
+    // specific instance can't be reached from here) -- force every
+    // `generate()` call to reject via the spy itself instead, for this
+    // test only, restored in `finally` below. `runWithProviders`'s video
+    // maxAttempts is 4 (§8.2); every attempt on that single provider fails,
+    // exhausting the whole ladder (not a single transient error).
+    const { ProviderError } = await import("@storyreel/core");
+    generateSpy.mockImplementation(async () => {
+      throw new ProviderError("PROVIDER_UNAVAILABLE", "mock provider exhausted");
+    });
+
+    try {
+      const result = await processVideoClip(payload, { prisma, publisher, s3, sleep: noSleep });
+
+      expect(result.skipped).toBe(false);
+      expect(result.source).toBe("FALLBACK");
+      expect(result.assetId).toBeDefined();
+
+      const asset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
+      expect(asset.kind).toBe("CLIP");
+      expect(asset.source).toBe("FALLBACK");
+
+      const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
+      const bytes = await object.Body!.transformToByteArray();
+      const probe = await probeVideo(Buffer.from(bytes));
+      expect(Math.abs(probe.durationSec - SCENE_DURATION_SEC)).toBeLessThanOrEqual(1);
+
+      const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+      expect(scene.clipStatus).toBe("SUCCEEDED");
+    } finally {
+      generateSpy.mockImplementation(async (req) => ({
+        video: realClipVideo,
+        seed: req.seed ?? 42,
+        meta: { mock: true, prompt: req.prompt },
+        costUsd: 0.02,
+      }));
+    }
+  }, 30_000);
+
+  it("forceRegenerate: true bypasses the inputHash dedupe and always creates a new CLIP Asset version", async () => {
+    const { sceneId } = await seedSceneWithProcessedImage(2);
+    const callsBefore = generateSpy.mock.calls.length;
+
+    const jobId1 = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId1,
+        projectId,
+        sceneId,
+        type: "VIDEO_CLIP",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `VIDEO_CLIP:${sceneId}:force-1`,
+      },
+    });
+    const payload1 = videoClipPayloadSchema.parse({ jobId: jobId1, projectId, sceneId, forceRegenerate: true });
+    const result1 = await processVideoClip(payload1, { prisma, publisher, s3, sleep: noSleep });
+    expect(result1.deduped).toBe(false);
+
+    const jobId2 = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId2,
+        projectId,
+        sceneId,
+        type: "VIDEO_CLIP",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `VIDEO_CLIP:${sceneId}:force-2`,
+      },
+    });
+    const payload2 = videoClipPayloadSchema.parse({ jobId: jobId2, projectId, sceneId, forceRegenerate: true });
+    const result2 = await processVideoClip(payload2, { prisma, publisher, s3, sleep: noSleep });
+    expect(result2.deduped).toBe(false);
+    expect(result2.assetId).not.toBe(result1.assetId);
+
+    expect(generateSpy.mock.calls.length).toBe(callsBefore + 2);
+
+    const asset1 = await prisma.asset.findUniqueOrThrow({ where: { id: result1.assetId! } });
+    const asset2 = await prisma.asset.findUniqueOrThrow({ where: { id: result2.assetId! } });
+    expect(asset2.version).toBeGreaterThan(asset1.version);
+  });
+
+  it("skips a scene with no scene-image at all yet with a SCENE_IMAGE_NOT_READY warning, clipStatus stays PENDING", async () => {
+    const sceneId = randomUUID();
+    await prisma.scene.create({
+      data: {
+        id: sceneId,
+        projectId,
+        index: 3,
+        durationSec: SCENE_DURATION_SEC,
+        characterSlugs: [],
+        setting: "a forest path",
+        voiceover: "They walked on.",
+        imagePrompt: "The sidekick walks along a forest path.",
+        motionPrompt: "slow pan",
+        imageStatus: "PENDING",
+        clipStatus: "QUEUED",
+        audioStatus: "PENDING",
+        selectedImageId: null,
+      },
+    });
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        sceneId,
+        type: "VIDEO_CLIP",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `VIDEO_CLIP:${sceneId}`,
+      },
+    });
+    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId });
+
+    const callsBefore = generateSpy.mock.calls.length;
+    const result = await processVideoClip(payload, { prisma, publisher, s3, sleep: noSleep });
+
+    expect(result.skipped).toBe(true);
+    expect(generateSpy.mock.calls.length).toBe(callsBefore);
+
+    const events = await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
+    expect(events.map((e) => e.message)).toEqual(["RUNNING", "SCENE_IMAGE_NOT_READY"]);
+
+    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+    expect(scene.clipStatus).toBe("PENDING");
+
+    const assetCount = await prisma.asset.count({ where: { sceneId, kind: "CLIP" } });
+    expect(assetCount).toBe(0);
+  });
+});

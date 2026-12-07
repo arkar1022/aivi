@@ -61,3 +61,13 @@ export function getTtsQueue(connection?: IORedis): Queue {
   }
   return ttsQueue;
 }
+
+let videoQueue: Queue | undefined;
+
+/** Lazily-created singleton `video` queue, same shape as `getStoryQueue()`. */
+export function getVideoQueue(connection?: IORedis): Queue {
+  if (!videoQueue) {
+    videoQueue = new Queue("video", { connection: connection ?? createConnection() });
+  }
+  return videoQueue;
+}

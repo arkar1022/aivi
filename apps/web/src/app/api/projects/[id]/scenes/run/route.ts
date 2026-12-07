@@ -3,16 +3,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
-import { getSceneImageQueue, getTtsQueue } from "../../../../../../lib/queueClient";
+import { getSceneImageQueue, getTtsQueue, getVideoQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
 /**
  * POST /api/projects/:id/scenes/run (ARCHITECTURE.md §11 "enqueue
- * SCENE_IMAGE"/"TTS"; this task's Goal: `{ stages: ["image","audio"],
- * ids?: string[], force?: boolean }`). `stages` is a literal-union array per
- * §11's spec even though only `"image"`/`"audio"` are implemented until M5
- * adds `"clip"` -- an unsupported stage value still 400s VALIDATION_ERROR,
- * not a silent no-op. Same shape as `characters/generate/route.ts`:
+ * SCENE_IMAGE"/"VIDEO_CLIP"/"TTS"; this task's Goal: `{ stages:
+ * ["image","clip","audio"], ids?: string[], force?: boolean }`). `stages` is
+ * a literal-union array per §11's spec -- an unsupported stage value still
+ * 400s VALIDATION_ERROR, not a silent no-op. Same shape as
+ * `characters/generate/route.ts`:
  * `requireProjectOwner`, all-or-selected `Scene` rows, one `Job` + enqueue
  * per scene per requested stage, idempotency key scoped per-scene
  * (`SCENE_IMAGE:${sceneId}` / `TTS:${sceneId}`) so scenes can be (re-)run
@@ -35,11 +35,14 @@ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess"
  * suffix so the call is never deduped against a prior Job, and the enqueued
  * payload carries `forceRegenerate: true` so `ttsFitCheck.ts`'s own
  * inputHash dedupe is skipped too -- a forced re-run always produces new
- * audio. This only affects the `"audio"` stage per this task's scope; the
- * `"image"` stage keeps its existing (force-less) behavior unchanged.
+ * audio. M5 Task 3 adds the `"clip"` stage with the exact same force-suffix
+ * precedent (`videoClip.ts`'s own inputHash dedupe skipped the same way).
+ * This only affects the `"audio"`/`"clip"` stages per this/that task's
+ * scope; the `"image"` stage keeps its existing (force-less) behavior
+ * unchanged.
  */
 const bodySchema = z.object({
-  stages: z.array(z.union([z.literal("image"), z.literal("audio")])),
+  stages: z.array(z.union([z.literal("image"), z.literal("clip"), z.literal("audio")])),
   ids: z.array(z.string()).optional(),
   force: z.boolean().optional(),
 });
@@ -72,6 +75,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const stages = parsed.data.stages;
   const force = parsed.data.force ?? false;
   const sceneImageQueue = stages.includes("image") ? getSceneImageQueue() : undefined;
+  const videoQueue = stages.includes("clip") ? getVideoQueue() : undefined;
   const ttsQueue = stages.includes("audio") ? getTtsQueue() : undefined;
 
   const jobsPerScene = await Promise.all(
@@ -101,6 +105,35 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           });
 
           await sceneImageQueue.add("scene-image-job", { jobId, projectId, sceneId: scene.id });
+          sceneJobs.push(job);
+        }
+      }
+
+      if (videoQueue) {
+        const idempotencyKey = createHash("sha256")
+          .update(force ? `VIDEO_CLIP:${scene.id}:${randomUUID()}` : `VIDEO_CLIP:${scene.id}`)
+          .digest("hex");
+
+        const existing = force ? null : await prisma.job.findUnique({ where: { idempotencyKey } });
+        if (existing) {
+          sceneJobs.push(existing);
+        } else {
+          await prisma.scene.update({ where: { id: scene.id }, data: { clipStatus: "QUEUED" } });
+
+          const jobId = randomUUID();
+          const job = await prisma.job.create({
+            data: {
+              id: jobId,
+              projectId,
+              sceneId: scene.id,
+              type: "VIDEO_CLIP",
+              status: "QUEUED",
+              maxAttempts: 4,
+              idempotencyKey,
+            },
+          });
+
+          await videoQueue.add("video-job", { jobId, projectId, sceneId: scene.id, forceRegenerate: force || undefined });
           sceneJobs.push(job);
         }
       }

@@ -8,6 +8,7 @@ import { sceneScriptPayloadSchema, processSceneScript } from "./processors/scene
 import { characterImagePayloadSchema, processCharacterImage } from "./processors/characterImage";
 import { sceneImagePayloadSchema, processSceneImage } from "./processors/sceneImage";
 import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "./processors/ttsFitCheck";
+import { videoClipPayloadSchema, processVideoClip } from "./processors/videoClip";
 
 /**
  * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). The `story`
@@ -78,6 +79,18 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
           const payload = ttsFitCheckPayloadSchema.parse(job.data);
           return processTtsFitCheck(payload, { prisma, publisher });
         },
+        { connection, concurrency: 4 },
+      );
+    } else if (name === "video") {
+      workers[name] = new Worker(
+        name,
+        async (job) => {
+          const payload = videoClipPayloadSchema.parse(job.data);
+          return processVideoClip(payload, { prisma, publisher });
+        },
+        // `concurrency: 4` -- fixed, same established convention as the
+        // other queues above (never derived from the credential pool's
+        // size; see this file's own `story` queue comment).
         { connection, concurrency: 4 },
       );
     } else {

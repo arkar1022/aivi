@@ -4,7 +4,7 @@ import type { MockInstance } from "vitest";
 import { NextRequest } from "next/server";
 import { Queue, QueueEvents, Worker } from "bullmq";
 import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
-import { MockImageProvider, MockLLMProvider } from "@storyreel/core";
+import { MockImageProvider, MockLLMProvider, MockVideoProvider, renderKenBurns } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 // Real Task 4 worker pieces — subpath imports (not the `@storyreel/worker`
 // package root, whose `main` boots process-level workers on import).
@@ -14,6 +14,7 @@ import { storyPlanPayloadSchema, processStoryPlan } from "@storyreel/worker/src/
 import { characterImagePayloadSchema, processCharacterImage } from "@storyreel/worker/src/processors/characterImage";
 import { sceneImagePayloadSchema, processSceneImage } from "@storyreel/worker/src/processors/sceneImage";
 import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "@storyreel/worker/src/processors/ttsFitCheck";
+import { videoClipPayloadSchema, processVideoClip } from "@storyreel/worker/src/processors/videoClip";
 import { createS3Client, s3Bucket, putObject } from "@storyreel/worker/src/lib/s3";
 
 import { POST as createProject } from "./route";
@@ -76,7 +77,11 @@ describe("apps/web projects API routes", () => {
   let ttsQueue: Queue;
   let ttsQueueEvents: QueueEvents;
   let ttsWorker: Worker;
+  let videoQueue: Queue;
+  let videoQueueEvents: QueueEvents;
+  let videoWorker: Worker;
   let generateImageSpy: MockInstance;
+  let generateVideoSpy: MockInstance;
   let s3: S3Client;
 
   beforeAll(async () => {
@@ -85,6 +90,16 @@ describe("apps/web projects API routes", () => {
       mime: "image/png",
       meta: { mock: true, prompt: req.prompt },
       costUsd: 0.01,
+    }));
+    // A real, ffprobe-decodable MP4 (unlike MockVideoProvider's own
+    // plain-text fixture bytes) -- same "spy returns real bytes" technique
+    // as `generateImageSpy` above, see apps/worker's videoClip.test.ts.
+    const realClipVideo = await renderKenBurns(FIXTURE_PNG, { durationSec: 5, width: 64, height: 64 });
+    generateVideoSpy = vi.spyOn(MockVideoProvider.prototype, "generate").mockImplementation(async (req) => ({
+      video: realClipVideo,
+      seed: req.seed ?? 42,
+      meta: { mock: true, prompt: req.prompt },
+      costUsd: 0.02,
     }));
     s3 = createS3Client();
     userId = randomUUID();
@@ -159,10 +174,25 @@ describe("apps/web projects API routes", () => {
       },
       { connection },
     );
+
+    videoQueue = new Queue("video", { connection });
+    videoQueueEvents = new QueueEvents("video", { connection: createConnection(REDIS_URL) });
+    await videoQueueEvents.waitUntilReady();
+
+    videoWorker = new Worker(
+      "video",
+      async (job) => {
+        const payload = videoClipPayloadSchema.parse(job.data);
+        const publisher = new RedisPublisher(connection.duplicate());
+        return processVideoClip(payload, { prisma, publisher, s3 });
+      },
+      { connection },
+    );
   });
 
   afterAll(async () => {
     generateImageSpy.mockRestore();
+    generateVideoSpy.mockRestore();
     await worker?.close();
     await queueEvents.close();
     await queue.obliterate({ force: true }).catch(() => {});
@@ -179,6 +209,10 @@ describe("apps/web projects API routes", () => {
     await ttsQueueEvents?.close();
     await ttsQueue?.obliterate({ force: true }).catch(() => {});
     await ttsQueue?.close();
+    await videoWorker?.close();
+    await videoQueueEvents?.close();
+    await videoQueue?.obliterate({ force: true }).catch(() => {});
+    await videoQueue?.close();
     if (projectId) {
       await prisma.asset.deleteMany({ where: { projectId } });
       await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
@@ -676,7 +710,7 @@ describe("apps/web projects API routes", () => {
     mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
     const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
       method: "POST",
-      body: JSON.stringify({ stages: ["clip"] }),
+      body: JSON.stringify({ stages: ["render"] }),
       headers: { "content-type": "application/json" },
     });
 
@@ -894,6 +928,104 @@ describe("apps/web projects API routes", () => {
       }
     },
     20_000,
+  );
+
+  it(
+    "enqueues scenes:run{stages:['clip']}, the real worker processes a scene with a processed scene image, " +
+      "and it ends with a CLIP Asset and Scene.clipStatus=SUCCEEDED",
+    async () => {
+      mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+      const sceneId = randomUUID();
+      const imageAssetId = randomUUID();
+      const imageKey = `projects/${projectId}/scenes/${sceneId}/processed.png`;
+      await putObject(imageKey, FIXTURE_PNG, "image/png", { client: s3 });
+      await prisma.asset.create({
+        data: {
+          id: imageAssetId,
+          projectId,
+          sceneId,
+          kind: "SCENE_IMAGE_PROCESSED",
+          source: "GENERATED",
+          storageKey: imageKey,
+          mime: "image/png",
+          width: 64,
+          height: 64,
+          inputHash: "fixture-image-hash-route-test",
+          params: {},
+          version: 1,
+        },
+      });
+      await prisma.scene.create({
+        data: {
+          id: sceneId,
+          projectId,
+          index: 2,
+          durationSec: 5,
+          characterSlugs: [],
+          setting: "a test setting",
+          voiceover: "A test line.",
+          imagePrompt: "The character stands in a test setting.",
+          motionPrompt: "The character waves gently.",
+          camera: "slow_push_in",
+          imageStatus: "SUCCEEDED",
+          clipStatus: "PENDING",
+          audioStatus: "PENDING",
+          selectedImageId: imageAssetId,
+        },
+      });
+
+      try {
+        const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+          method: "POST",
+          body: JSON.stringify({ stages: ["clip"], ids: [sceneId] }),
+          headers: { "content-type": "application/json" },
+        });
+
+        const res = await runScenes(req, { params: Promise.resolve({ id: projectId }) });
+        expect(res.status).toBe(202);
+        const body = await res.json();
+        expect(body.jobs).toHaveLength(1);
+        expect(body.jobs[0].type).toBe("VIDEO_CLIP");
+        expect(body.jobs[0].status).toBe("QUEUED");
+
+        const queuedScene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+        expect(queuedScene.clipStatus).toBe("QUEUED");
+
+        const bullJob = await videoQueue.getJob(body.jobs[0].id);
+        if (bullJob) {
+          await bullJob.waitUntilFinished(videoQueueEvents, 10_000);
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+
+        const asset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "CLIP" } });
+        expect(asset.projectId).toBe(projectId);
+        const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
+        expect(object.ContentLength).toBeGreaterThan(0);
+
+        const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+        expect(scene.clipStatus).toBe("SUCCEEDED");
+        expect(scene.selectedClipId).toBe(asset.id);
+
+        // Repeat call returns the same Job (per-scene idempotency key).
+        const req2 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+          method: "POST",
+          body: JSON.stringify({ stages: ["clip"], ids: [sceneId] }),
+          headers: { "content-type": "application/json" },
+        });
+        const res2 = await runScenes(req2, { params: Promise.resolve({ id: projectId }) });
+        expect(res2.status).toBe(202);
+        const body2 = await res2.json();
+        expect(body2.jobs[0].id).toBe(body.jobs[0].id);
+      } finally {
+        await prisma.asset.deleteMany({ where: { sceneId } });
+        await prisma.jobEvent.deleteMany({ where: { job: { sceneId } } });
+        await prisma.job.deleteMany({ where: { sceneId } });
+        await prisma.scene.deleteMany({ where: { id: sceneId } });
+      }
+    },
+    15_000,
   );
 
   it("returns 404 (not 403) when a second user requests another user's project's scenes/run", async () => {
