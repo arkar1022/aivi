@@ -8,6 +8,7 @@ import { MediaLibraryPanel } from "./MediaLibraryPanel";
 import type { ArmedReplaceTarget } from "./MediaLibraryPanel";
 import { MusicPanel } from "./MusicPanel";
 import { SubtitleStylePanel } from "./SubtitleStylePanel";
+import { PreviewPlayer } from "./PreviewPlayer";
 
 /**
  * `/projects/:id/editor` board (ARCHITECTURE.md §9 "Editor & EDL"). Plain
@@ -325,6 +326,8 @@ function EditorWorkspace({
           );
         })}
       </ol>
+
+      <PreviewPlayer projectId={projectId} edl={history.state} />
 
       <MediaLibraryPanel
         projectId={projectId}
