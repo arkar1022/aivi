@@ -27,7 +27,6 @@ function fakeTTSProvider(): TTSProvider & { calls: number } {
 
 describe("getTTSProviders", () => {
   const previousMock = process.env.MOCK_PROVIDERS;
-  const redis = new Redis(REDIS_URL);
   const credentialIds: string[] = [];
   const schedulers: CredentialScheduler[] = [];
 
@@ -39,7 +38,6 @@ describe("getTTSProviders", () => {
 
   afterAll(async () => {
     await prisma.providerCredential.deleteMany({ where: { id: { in: credentialIds } } });
-    await redis.quit();
   });
 
   it("MOCK_PROVIDERS=true returns exactly one MockTTSProvider and never queries the database", async () => {

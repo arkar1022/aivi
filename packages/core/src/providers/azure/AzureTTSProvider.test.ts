@@ -55,6 +55,21 @@ describe("buildAzureSsml", () => {
     const ssml = buildAzureSsml("en-US-AriaNeural", "slow down", -10);
     expect(ssml).toContain('rate="-10%"');
   });
+
+  it("escapes XML-sensitive characters in voice (Project.voiceId is unconstrained user input), never injecting raw SSML", () => {
+    const maliciousVoice = 'x"><prosody rate="+200%"><audio src="https://attacker.example/x"/></prosody><voice name=\'y';
+    const ssml = buildAzureSsml(maliciousVoice, "hello", 0);
+
+    // The raw, unescaped payload must never appear verbatim in the output.
+    expect(ssml).not.toContain(maliciousVoice);
+    expect(ssml).not.toContain('<prosody rate="+200%">');
+    expect(ssml).not.toContain("<audio src=");
+
+    // The escaped form is embedded as inert attribute text instead.
+    expect(ssml).toContain(
+      "x&quot;&gt;&lt;prosody rate=&quot;+200%&quot;&gt;&lt;audio src=&quot;https://attacker.example/x&quot;/&gt;&lt;/prosody&gt;&lt;voice name=&apos;y",
+    );
+  });
 });
 
 describe("AzureTTSProvider", () => {

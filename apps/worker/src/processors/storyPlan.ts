@@ -4,7 +4,7 @@ import type { PrismaClient } from "@storyreel/db";
 import type { ProviderContext } from "@storyreel/core";
 import { MockLLMProvider, ProviderError, buildStoryPlanSchema, callWithRepair } from "@storyreel/core";
 import type { StoryPlan } from "@storyreel/core";
-import { appendJobEvent } from "../lib/jobEvents";
+import { safeAppendJobEvent } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 
 /**
@@ -305,23 +305,6 @@ function providerContext(): ProviderContext {
       error: () => {},
     },
   };
-}
-
-/**
- * Appends a JobEvent, but never lets a write failure (DB down, constraint
- * error) escape and mask whatever error the caller is already handling --
- * logs and swallows instead. Same contract as `mockStoryPlan.ts`'s helper
- * of the same name (M1's already-reviewed error-handling shape, kept as-is).
- */
-async function safeAppendJobEvent(
-  prisma: PrismaClient,
-  params: { jobId: string; level: string; message: string; data?: unknown },
-): Promise<void> {
-  try {
-    await appendJobEvent(prisma, params);
-  } catch (writeErr) {
-    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
-  }
 }
 
 /**

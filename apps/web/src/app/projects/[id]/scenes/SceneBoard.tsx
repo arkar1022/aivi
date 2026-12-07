@@ -388,10 +388,18 @@ function SceneCardItem({
     onError(null);
     setAudioGenerating(true);
     try {
+      // `force: true` once a take already exists -- without it, "Regenerate
+      // audio" hits `scenes/run`'s own per-scene idempotency key (unchanged
+      // since the first successful generation) and silently no-ops: same
+      // cached Job returned, no new Job, no new Asset, no error shown (the
+      // M3 track-end review's own "Regenerate" finding for characters,
+      // caught again here for audio by the M4 track-end review's spec
+      // lens -- `scenes/run/route.ts` already supports `force` for exactly
+      // this reason; this button just wasn't sending it).
       const res = await fetch(`/api/projects/${projectId}/scenes/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stages: ["audio"], ids: [scene.id] }),
+        body: JSON.stringify({ stages: ["audio"], ids: [scene.id], force: audioTakes.length > 0 }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);

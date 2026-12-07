@@ -17,7 +17,7 @@ import { VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/b
 // `@storyreel/core`'s package root; adding that export is outside this
 // task's Files allowed).
 import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
-import { appendJobEvent } from "../lib/jobEvents";
+import { safeAppendJobEvent } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject } from "../lib/s3";
 import { getTTSProviders } from "../providers/ttsProviders";
@@ -93,23 +93,6 @@ function providerContext(): ProviderContext {
       error: () => {},
     },
   };
-}
-
-/**
- * Appends a JobEvent, but never lets a write failure escape and mask
- * whatever error the caller is already handling -- same contract as
- * `sceneImage.ts`'s helper of the same name (duplicated locally, per the
- * plan's own established pattern).
- */
-async function safeAppendJobEvent(
-  prisma: PrismaClient,
-  params: { jobId: string; level: string; message: string; data?: unknown },
-): Promise<void> {
-  try {
-    await appendJobEvent(prisma, params);
-  } catch (writeErr) {
-    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
-  }
 }
 
 /** `HH:MM:SS,mmm`, the SRT timestamp format. */

@@ -64,7 +64,7 @@ function escapeSsml(text: string): string {
 export function buildAzureSsml(voice: string, text: string, ratePercent: number): string {
   const locale = localeFromVoice(voice);
   const rate = `${ratePercent >= 0 ? "+" : ""}${ratePercent}%`;
-  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${locale}"><voice name="${voice}"><prosody rate="${rate}">${escapeSsml(text)}</prosody></voice></speak>`;
+  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${escapeSsml(locale)}"><voice name="${escapeSsml(voice)}"><prosody rate="${rate}">${escapeSsml(text)}</prosody></voice></speak>`;
 }
 
 /**

@@ -5,7 +5,7 @@ import type { ProviderContext } from "@storyreel/core";
 import { MockLLMProvider, ProviderError, buildSceneBatchSchema, callWithRepair } from "@storyreel/core";
 import type { SceneBatch, SceneBatchScene } from "@storyreel/core";
 import { countBurmeseSyllables, VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
-import { appendJobEvent } from "../lib/jobEvents";
+import { safeAppendJobEvent } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 
 /**
@@ -233,25 +233,6 @@ function providerContext(): ProviderContext {
       error: () => {},
     },
   };
-}
-
-/**
- * Appends a JobEvent, but never lets a write failure escape and mask
- * whatever error the caller is already handling -- same contract as
- * `storyPlan.ts`'s helper of the same name (kept local per the brief's "a
- * one-line import, not a new abstraction": both files are small enough that
- * extracting a shared module would be its own new abstraction for two
- * call sites).
- */
-async function safeAppendJobEvent(
-  prisma: PrismaClient,
-  params: { jobId: string; level: string; message: string; data?: unknown },
-): Promise<void> {
-  try {
-    await appendJobEvent(prisma, params);
-  } catch (writeErr) {
-    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
-  }
 }
 
 /**
