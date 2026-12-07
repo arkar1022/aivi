@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
 import { edlSchema, renderEdl } from "@storyreel/core";
 import type { RenderOptions } from "@storyreel/core";
 import { safeAppendJobEvent } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
-import { createS3Client, putObject, s3Bucket } from "../lib/s3";
+import { createS3Client, fetchAssetBytes, putObject } from "../lib/s3";
 
 /** Real RENDER payload (ARCHITECTURE.md §11 "enqueue RENDER"). */
 export const renderPayloadSchema = z.object({
@@ -31,19 +31,6 @@ export interface RenderDeps {
 
 export interface ProcessRenderResult {
   assetId: string;
-}
-
-async function streamToBuffer(body: unknown): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of body as AsyncIterable<Buffer | Uint8Array>) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-}
-
-async function fetchAssetBytes(client: S3Client, storageKey: string): Promise<Buffer> {
-  const res = await client.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: storageKey }));
-  return streamToBuffer(res.Body);
 }
 
 /**

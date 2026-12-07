@@ -95,21 +95,25 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   // type === "zip" (Task 4): no EDL requirement -- a ZIP reflects "whatever
   // assets exist today" (brief's own framing), so unlike "mp4" above there's
-  // no `project.edl == null` gate. Idempotency key: `ZIP:projectId:updatedAt`
-  // (Assuming: `Project.updatedAt` changes on every Scene/Character/Asset
-  // write this project's schema routes through -- not directly, since those
-  // are separate tables, but the project row itself only ticks `updatedAt`
-  // on its own field writes (e.g. `edl`/`story` updates), not on a sibling
-  // Asset insert. Risk: two ZIP requests made before and after a new scene
-  // asset finishes generating, with no intervening Project-row write, dedupe
-  // to the same stale Job/Asset instead of producing a fresh archive. Verify
-  // by: a later task deciding whether a ZIP idempotency key should instead
-  // hash a MAX(Asset.createdAt)/count(Asset) query, which this route doesn't
-  // have a cheap existing read for.). This mirrors the "mp4" branch's
-  // sha256(KIND:projectId:payload) shape with `updatedAt` standing in for the
-  // EDL/options payload since a ZIP has no comparable request body to hash.
+  // no `project.edl == null` gate. Idempotency key:
+  // `ZIP:projectId:updatedAt:assetCount:maxAssetCreatedAt`. `Project.updatedAt`
+  // alone doesn't change when a sibling Scene/Asset row is inserted or
+  // updated (e.g. a new scene image/clip/audio finishes generating, or a new
+  // render completes) -- only on a direct write to the `Project` row itself
+  // (e.g. an `edl`/`story` field update). Folding in a cheap aggregate over
+  // `Asset` (count + max createdAt) makes the key change whenever a project
+  // asset is added or replaced, even with no intervening Project-row write,
+  // so "regenerate a scene asset, then re-export a ZIP" produces a fresh Job
+  // instead of silently dedupe-returning the old archive.
+  const assetAggregate = await prisma.asset.aggregate({
+    where: { projectId },
+    _count: { id: true },
+    _max: { createdAt: true },
+  });
   const idempotencyKey = createHash("sha256")
-    .update(`ZIP:${projectId}:${project.updatedAt.toISOString()}`)
+    .update(
+      `ZIP:${projectId}:${project.updatedAt.toISOString()}:${assetAggregate._count.id}:${assetAggregate._max.createdAt?.toISOString() ?? ""}`,
+    )
     .digest("hex");
 
   const existingZipJob = await prisma.job.findUnique({ where: { idempotencyKey } });

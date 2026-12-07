@@ -413,46 +413,99 @@ describe("processZip", () => {
     connection.disconnect();
   });
 
-  it("persists a fetchable Asset(kind=ZIP) whose bytes form a valid ZIP with manifest.json, scenes/, characters/, references/", async () => {
-    expect(entriesA.has("manifest.json")).toBe(true);
-    const manifest = JSON.parse(entriesA.get("manifest.json")!.toString("utf-8"));
+  /**
+   * ARCHITECTURE.md §10's documented layout nests every entry under one
+   * top-level `{project-slug}/` directory, not at the archive root. Finds
+   * the single top-level directory name present in a project's entries
+   * (every entry must share it) rather than hardcoding the slug, since the
+   * slug is derived from the project's title + a short id suffix.
+   */
+  function topLevelDir(entries: Map<string, Buffer>): string {
+    const names = Array.from(entries.keys());
+    expect(names.length).toBeGreaterThan(0);
+    const dirs = new Set(names.map((n) => n.split("/")[0]));
+    expect(dirs.size).toBe(1);
+    return Array.from(dirs)[0]!;
+  }
+
+  it("persists a fetchable Asset(kind=ZIP) whose bytes form a valid ZIP with manifest.json, scenes/, characters/, references/ nested under one top-level project-slug directory", async () => {
+    const prefix = topLevelDir(entriesA);
+    expect(prefix.length).toBeGreaterThan(0);
+
+    expect(entriesA.has(`${prefix}/manifest.json`)).toBe(true);
+    const manifest = JSON.parse(entriesA.get(`${prefix}/manifest.json`)!.toString("utf-8"));
     expect(manifest.project.title).toContain("Task 4 ZIP integration test project A");
     expect(manifest.scenes.length).toBe(2);
     expect(typeof manifest.assets).toBe("object");
 
-    expect(entriesA.has("story/story.json")).toBe(true);
-    expect(entriesA.has("story/script_my.txt")).toBe(true);
-    expect(entriesA.has("story/script_en_prompts.txt")).toBe(true);
+    expect(entriesA.has(`${prefix}/story/story.json`)).toBe(true);
+    expect(entriesA.has(`${prefix}/story/script_my.txt`)).toBe(true);
+    expect(entriesA.has(`${prefix}/story/script_en_prompts.txt`)).toBe(true);
 
     for (const dir of ["scenes/001", "scenes/002"]) {
-      expect(entriesA.has(`${dir}/image.png`)).toBe(true);
-      expect(entriesA.has(`${dir}/clip.mp4`)).toBe(true);
-      expect(entriesA.has(`${dir}/voice.wav`)).toBe(true);
-      expect(entriesA.has(`${dir}/prompts.json`)).toBe(true);
+      expect(entriesA.has(`${prefix}/${dir}/image.png`)).toBe(true);
+      expect(entriesA.has(`${prefix}/${dir}/clip.mp4`)).toBe(true);
+      expect(entriesA.has(`${prefix}/${dir}/voice.wav`)).toBe(true);
+      expect(entriesA.has(`${prefix}/${dir}/prompts.json`)).toBe(true);
     }
 
-    const someCharacterPath = Array.from(entriesA.keys()).find((k) => k.startsWith("characters/"));
+    const someCharacterPath = Array.from(entriesA.keys()).find((k) => k.startsWith(`${prefix}/characters/`));
     expect(someCharacterPath).toBeDefined();
-    const someReferencePath = Array.from(entriesA.keys()).find((k) => k.startsWith("references/"));
+    const someReferencePath = Array.from(entriesA.keys()).find((k) => k.startsWith(`${prefix}/references/`));
     expect(someReferencePath).toBeDefined();
   });
 
-  it("includes render/final.mp4 only for a project with an Asset(kind=RENDER)", async () => {
-    expect(entriesB.has("render/final.mp4")).toBe(true);
-    expect(entriesNoRenderSibling.has("render/final.mp4")).toBe(false);
-    expect(entriesA.has("render/final.mp4")).toBe(false);
+  it("includes render/final.mp4 only for a project with an Asset(kind=RENDER), and picks the latest RENDER by version when more than one exists", async () => {
+    const prefixB = topLevelDir(entriesB);
+    expect(entriesB.has(`${prefixB}/render/final.mp4`)).toBe(true);
+    expect(entriesNoRenderSibling.has(`${topLevelDir(entriesNoRenderSibling)}/render/final.mp4`)).toBe(false);
+    expect(entriesA.has(`${topLevelDir(entriesA)}/render/final.mp4`)).toBe(false);
+
+    // Re-render projectB (a second, newer RENDER asset at version 2) and
+    // confirm the ZIP embeds the NEW bytes, not the stale version-1 render.
+    const newRenderKey = `projects/${projectBId}/renders/${randomUUID()}.mp4`;
+    await putObject(newRenderKey, Buffer.from("newer-final-render-bytes"), "video/mp4", { client: s3 });
+    await prisma.asset.create({
+      data: {
+        id: randomUUID(),
+        projectId: projectBId,
+        sceneId: null,
+        kind: "RENDER",
+        source: "GENERATED",
+        storageKey: newRenderKey,
+        mime: "video/mp4",
+        inputHash: "render-hash-2",
+        params: {},
+        version: 2,
+      },
+    });
+
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: { id: jobId, projectId: projectBId, type: "ZIP", status: "QUEUED", maxAttempts: 4, idempotencyKey: `ZIP:${jobId}` },
+    });
+    const payload = zipPayloadSchema.parse({ jobId, projectId: projectBId });
+    const result = await processZip(payload, { prisma, publisher, s3 });
+    const asset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId } });
+    const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
+    const zipBytes = Buffer.from(await object.Body!.transformToByteArray());
+    const entriesBLatest = await readZipEntries(zipBytes);
+
+    const prefix = topLevelDir(entriesBLatest);
+    expect(entriesBLatest.get(`${prefix}/render/final.mp4`)!.toString("utf-8")).toBe("newer-final-render-bytes");
   });
 
   it("builds a minimally-valid subtitles/full.ass (Script Info / V4+ Styles / Events sections)", async () => {
-    expect(entriesA.has("subtitles/full.ass")).toBe(true);
-    const ass = entriesA.get("subtitles/full.ass")!.toString("utf-8");
+    const prefix = topLevelDir(entriesA);
+    expect(entriesA.has(`${prefix}/subtitles/full.ass`)).toBe(true);
+    const ass = entriesA.get(`${prefix}/subtitles/full.ass`)!.toString("utf-8");
     expect(ass.startsWith("[Script Info]")).toBe(true);
     expect(ass).toContain("[V4+ Styles]");
     expect(ass).toContain("[Events]");
     expect(ass).toContain("Dialogue:");
 
-    expect(entriesA.has("subtitles/full.srt")).toBe(true);
-    const srt = entriesA.get("subtitles/full.srt")!.toString("utf-8");
+    expect(entriesA.has(`${prefix}/subtitles/full.srt`)).toBe(true);
+    const srt = entriesA.get(`${prefix}/subtitles/full.srt`)!.toString("utf-8");
     expect(srt).toContain("Scene 1 subtitle text");
     expect(srt).toContain("Scene 2 subtitle text");
   });

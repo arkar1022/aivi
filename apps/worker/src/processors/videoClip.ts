@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
 import type { ProviderContext } from "@storyreel/core";
 import { ProviderError, VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER, renderKenBurns, probeVideo } from "@storyreel/core";
@@ -11,7 +11,7 @@ import { ProviderError, VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER, renderKenBurns, pro
 import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
 import { safeAppendJobEvent } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
-import { createS3Client, putObject, s3Bucket } from "../lib/s3";
+import { createS3Client, fetchAssetBytes, putObject } from "../lib/s3";
 import { getVideoProviders } from "../providers/videoProviders";
 
 /** Real VIDEO_CLIP payload (ARCHITECTURE.md §4.5 / §11 "enqueue VIDEO_CLIP"). */
@@ -137,19 +137,6 @@ function providerContext(): ProviderContext {
       error: () => {},
     },
   };
-}
-
-async function streamToBuffer(body: unknown): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of body as AsyncIterable<Buffer | Uint8Array>) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-}
-
-async function fetchAssetBytes(client: S3Client, storageKey: string): Promise<Buffer> {
-  const res = await client.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: storageKey }));
-  return streamToBuffer(res.Body);
 }
 
 function isDurationValid(probedSec: number, expectedSec: number): boolean {

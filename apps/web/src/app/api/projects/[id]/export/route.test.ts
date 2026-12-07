@@ -172,6 +172,50 @@ describe("POST /api/projects/:id/export", () => {
     await prisma.project.deleteMany({ where: { id: projectId } });
   });
 
+  it("issues a NEW ZIP Job after a sibling Asset row is added, even with no Project-row write in between", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const projectId = await createProject({ withEdl: false });
+
+    const res1 = await exportRoute(makeRequest(projectId, { type: "zip" }), {
+      params: Promise.resolve({ id: projectId }),
+    });
+    const json1 = await res1.json();
+    expect(res1.status).toBe(200);
+
+    // Simulate "a new scene asset finishes generating": insert an Asset row
+    // for this project with no accompanying write to the Project row itself
+    // (Project.updatedAt is untouched).
+    await prisma.asset.create({
+      data: {
+        id: randomUUID(),
+        projectId,
+        sceneId: null,
+        kind: "SCENE_IMAGE",
+        source: "GENERATED",
+        storageKey: `projects/${projectId}/scenes/fake.png`,
+        mime: "image/png",
+        inputHash: "fake-hash",
+        params: {},
+        version: 1,
+      },
+    });
+
+    const res2 = await exportRoute(makeRequest(projectId, { type: "zip" }), {
+      params: Promise.resolve({ id: projectId }),
+    });
+    const json2 = await res2.json();
+    expect(res2.status).toBe(200);
+
+    expect(json2.jobId).not.toBe(json1.jobId);
+
+    const jobs = await prisma.job.findMany({ where: { projectId, type: "ZIP" } });
+    expect(jobs.length).toBe(2);
+
+    await prisma.asset.deleteMany({ where: { projectId } });
+    await prisma.job.deleteMany({ where: { projectId } });
+    await prisma.project.deleteMany({ where: { id: projectId } });
+  });
+
   it("returns 404 for a project id that doesn't exist", async () => {
     mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
     const foreignId = randomUUID();

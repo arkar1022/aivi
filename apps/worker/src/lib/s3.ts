@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 
 /**
  * Worker-side S3-compatible client (ARCHITECTURE.md §1 "Storage:
@@ -48,4 +48,24 @@ export async function putObject(
       ContentType: contentType,
     }),
   );
+}
+
+async function streamToBuffer(body: unknown): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of body as AsyncIterable<Buffer | Uint8Array>) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Fetches one Asset's bytes from S3 by `storageKey` (shared across
+ * `render.ts`/`zip.ts`/`videoClip.ts` -- previously an identical
+ * `streamToBuffer`/`fetchAssetBytes` pair was duplicated verbatim in each
+ * of those three processors; centralized here per the standards-review
+ * duplication-threshold finding).
+ */
+export async function fetchAssetBytes(client: S3Client, storageKey: string): Promise<Buffer> {
+  const res = await client.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: storageKey }));
+  return streamToBuffer(res.Body);
 }

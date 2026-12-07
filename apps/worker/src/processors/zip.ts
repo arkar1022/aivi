@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { z } from "zod";
 import { ZipArchive } from "archiver";
-import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import type { PrismaClient } from "@storyreel/db";
 import { edlSchema } from "@storyreel/core";
 import type { Edl, EdlSubtitleStyle } from "@storyreel/core";
 import { safeAppendJobEvent } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
-import { createS3Client, s3Bucket } from "../lib/s3";
+import { createS3Client, fetchAssetBytes, s3Bucket } from "../lib/s3";
 
 /** Real ZIP payload (ARCHITECTURE.md §11 "enqueue ZIP" / §10 raw-ZIP export layout). */
 export const zipPayloadSchema = z.object({
@@ -27,19 +27,6 @@ export interface ZipDeps {
 
 export interface ProcessZipResult {
   assetId: string;
-}
-
-async function streamToBuffer(body: unknown): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of body as AsyncIterable<Buffer | Uint8Array>) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-}
-
-async function fetchAssetBytes(client: S3Client, storageKey: string): Promise<Buffer> {
-  const res = await client.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: storageKey }));
-  return streamToBuffer(res.Body);
 }
 
 /** Zero-pads a scene's `index` to 3 digits per ARCHITECTURE.md §10's literal `scenes/001/` layout. */
@@ -248,12 +235,28 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
 
     const archiveErrorPromise = new Promise<never>((_, reject) => archive.on("error", reject));
 
+    // ARCHITECTURE.md §10's documented layout nests every entry under one
+    // top-level `{project-slug}/` directory (not at the archive root).
+    // `Project` has no `slug` field (only `Character.slug` does) -- derive
+    // one from `title` (reusing `slugifyName`, already used for character
+    // filenames below) plus the id's first 8 characters for uniqueness.
+    const projectSlug = `${slugifyName(project.title)}-${project.id.slice(0, 8)}`;
+
     const manifestAssetMap: Record<string, string> = {};
 
     function append(name: string, content: Buffer | string) {
-      archive.append(content, { name });
+      archive.append(content, { name: `${projectSlug}/${name}` });
     }
 
+    try {
+      await buildAndUploadArchive();
+    } catch (buildErr) {
+      archive.destroy(buildErr instanceof Error ? buildErr : new Error(String(buildErr)));
+      await upload.abort().catch(() => {});
+      throw buildErr;
+    }
+
+    async function buildAndUploadArchive(): Promise<void> {
     // story/ ---------------------------------------------------------------
     append("story/story.json", JSON.stringify(project.story ?? {}, null, 2));
 
@@ -394,8 +397,11 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
     append("subtitles/full.srt", buildSrt(cues));
     append("subtitles/full.ass", buildAss(cues, subtitleStyles));
 
-    // render/final.mp4 (only if an Asset(kind=RENDER) exists) -----------
-    const renderAsset = assets.find((a) => a.kind === "RENDER");
+    // render/final.mp4 (only if an Asset(kind=RENDER) exists) -- latest
+    // `version` first, same "latest take" convention `latestByKind` already
+    // uses for scene-level assets, so a re-render after an edit doesn't
+    // embed a stale prior RENDER row.
+    const renderAsset = latestByKind(assets, "RENDER");
     if (renderAsset) {
       const bytes = await fetchAssetBytes(s3, renderAsset.storageKey);
       append("render/final.mp4", bytes);
@@ -450,6 +456,7 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
     append("manifest.json", JSON.stringify(manifest, null, 2));
 
     await Promise.race([Promise.all([archive.finalize(), upload.done()]), archiveErrorPromise]);
+    }
 
     const zipAsset = await prisma.asset.create({
       data: {
