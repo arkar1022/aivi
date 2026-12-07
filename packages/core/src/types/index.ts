@@ -57,3 +57,9 @@ export {
 // package root.
 export { normalizeBurmeseText } from "../text/burmeseNormalize";
 export type { BurmeseNormalizeResult } from "../text/burmeseNormalize";
+
+// Task 2 (M4 Voice): §6.3's fit-strategy decision function, re-exported so
+// apps/worker's FIT_CHECK processor (Task 4) can import it from the
+// package root.
+export { decideFitAction } from "../pipeline/fitStrategy";
+export type { DecideFitActionInput, FitAction } from "../pipeline/fitStrategy";
