@@ -117,3 +117,9 @@ export type {
 } from "../schemas/edl";
 export { assembleEdl } from "../pipeline/assembleEdl";
 export type { AssembleEdlResult } from "../pipeline/assembleEdl";
+
+// Task 1 (M7 Export): §9's subtitle cue -> transparent PNG overlay
+// renderer (sharp rasterizing an SVG <text> element, since this dev
+// machine's FFmpeg has no ass/subtitles/drawtext filter), re-exported so
+// a later M7 compositing task can import it from the package root.
+export { renderSubtitleOverlayPng } from "../media/subtitleOverlay";
