@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 import { prisma } from "@storyreel/db";
 
 import { POST as exportRoute } from "./route";
-import { getRenderQueue } from "../../../../../lib/queueClient";
+import { getRenderQueue, getZipQueue } from "../../../../../lib/queueClient";
 
 vi.mock("../../../../../auth", () => ({ auth: vi.fn() }));
 import { auth } from "../../../../../auth";
@@ -40,6 +40,7 @@ describe("POST /api/projects/:id/export", () => {
     await prisma.user.deleteMany({ where: { id: userId } });
     await prisma.$disconnect();
     await getRenderQueue().close();
+    await getZipQueue().close();
   });
 
   async function createProject(opts: { withEdl: boolean }): Promise<string> {
@@ -150,6 +151,25 @@ describe("POST /api/projects/:id/export", () => {
       await prisma.project.deleteMany({ where: { id: projectId } });
       await prisma.user.deleteMany({ where: { id: otherUserId } });
     }
+  });
+
+  it("creates and enqueues a ZIP Job (200) for type:\"zip\", with no EDL requirement", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const projectId = await createProject({ withEdl: false });
+
+    const res = await exportRoute(makeRequest(projectId, { type: "zip" }), {
+      params: Promise.resolve({ id: projectId }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.jobId).toBeDefined();
+
+    const job = await prisma.job.findUniqueOrThrow({ where: { id: body.jobId } });
+    expect(job.type).toBe("ZIP");
+    expect(job.projectId).toBe(projectId);
+
+    await prisma.job.deleteMany({ where: { projectId } });
+    await prisma.project.deleteMany({ where: { id: projectId } });
   });
 
   it("returns 404 for a project id that doesn't exist", async () => {

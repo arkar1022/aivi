@@ -81,3 +81,13 @@ export function getRenderQueue(connection?: IORedis): Queue {
   }
   return renderQueue;
 }
+
+let zipQueue: Queue | undefined;
+
+/** Lazily-created singleton `zip` queue, same shape as `getStoryQueue()`. */
+export function getZipQueue(connection?: IORedis): Queue {
+  if (!zipQueue) {
+    zipQueue = new Queue("zip", { connection: connection ?? createConnection() });
+  }
+  return zipQueue;
+}

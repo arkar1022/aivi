@@ -3,29 +3,27 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../auth";
-import { getRenderQueue } from "../../../../../lib/queueClient";
+import { getRenderQueue, getZipQueue } from "../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../lib/requireProjectAccess";
 
 /**
  * POST /api/projects/:id/export (ARCHITECTURE.md §11 "enqueue
- * RENDER"/"ZIP": `{ type: "mp4"|"zip", options }`). This task builds ONLY
- * the `"mp4"` branch -- `type: "zip"` is a real literal the schema accepts
- * (so a later task adding it is a schema-compatible addition, not a
- * breaking change) but isn't handled below; the `if (type === "mp4")`
- * branch returns before any `"zip"`-specific code would run, same
- * early-return extension point `scenes/run/route.ts`'s own stage-gated
- * `if (sceneImageQueue)` blocks use for an unhandled/future stage.
+ * RENDER"/"ZIP": `{ type: "mp4"|"zip", options }`). Both branches are built:
+ * `"mp4"` (Task 3) enqueues a `Job{type:"RENDER"}` onto `getRenderQueue()`;
+ * `"zip"` (Task 4) enqueues a `Job{type:"ZIP"}` onto `getZipQueue()`.
  *
  * `options.resolution`/`burnSubtitles`/`includeMusic` mirror
  * `RenderOptions` (packages/core/src/media/renderEdl.ts, Task 2) field for
- * field.
+ * field -- the "mp4" branch only; a ZIP archives whatever assets exist
+ * today and takes no `options`.
  *
- * Requires `Project.edl` to already exist (set by `POST /edl/assemble` or
- * `PUT /edl`) -- 400 `NO_EDL` otherwise, same "reject before creating a Job"
- * shape every other generation route uses (e.g. a scene with no
- * selectedImageId never gets a VIDEO_CLIP job queued for it).
+ * "mp4" requires `Project.edl` to already exist (set by `POST /edl/assemble`
+ * or `PUT /edl`) -- 400 `NO_EDL` otherwise, same "reject before creating a
+ * Job" shape every other generation route uses (e.g. a scene with no
+ * selectedImageId never gets a VIDEO_CLIP job queued for it). "zip" has no
+ * such requirement (see its own idempotency-key comment below).
  *
- * Idempotency key is `sha256(RENDER:projectId:edlJSON:optionsJSON)`
+ * "mp4" idempotency key is `sha256(RENDER:projectId:edlJSON:optionsJSON)`
  * (`scenes/run/route.ts`'s own `sha256(KIND:sceneId[:randomUUID()])`
  * convention, extended here with the EDL + options payload instead of a
  * scene id, per the brief's Change line: "a hash of `project.edl` + the
@@ -95,8 +93,44 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ jobId });
   }
 
-  // type === "zip": not built in this task (see the module doc comment's
-  // extension-point note). No fake/stub response -- a later task adds this
-  // branch.
-  return NextResponse.json({ error: "NOT_IMPLEMENTED" }, { status: 501 });
+  // type === "zip" (Task 4): no EDL requirement -- a ZIP reflects "whatever
+  // assets exist today" (brief's own framing), so unlike "mp4" above there's
+  // no `project.edl == null` gate. Idempotency key: `ZIP:projectId:updatedAt`
+  // (Assuming: `Project.updatedAt` changes on every Scene/Character/Asset
+  // write this project's schema routes through -- not directly, since those
+  // are separate tables, but the project row itself only ticks `updatedAt`
+  // on its own field writes (e.g. `edl`/`story` updates), not on a sibling
+  // Asset insert. Risk: two ZIP requests made before and after a new scene
+  // asset finishes generating, with no intervening Project-row write, dedupe
+  // to the same stale Job/Asset instead of producing a fresh archive. Verify
+  // by: a later task deciding whether a ZIP idempotency key should instead
+  // hash a MAX(Asset.createdAt)/count(Asset) query, which this route doesn't
+  // have a cheap existing read for.). This mirrors the "mp4" branch's
+  // sha256(KIND:projectId:payload) shape with `updatedAt` standing in for the
+  // EDL/options payload since a ZIP has no comparable request body to hash.
+  const idempotencyKey = createHash("sha256")
+    .update(`ZIP:${projectId}:${project.updatedAt.toISOString()}`)
+    .digest("hex");
+
+  const existingZipJob = await prisma.job.findUnique({ where: { idempotencyKey } });
+  if (existingZipJob) {
+    return NextResponse.json({ jobId: existingZipJob.id });
+  }
+
+  const zipJobId = randomUUID();
+  await prisma.job.create({
+    data: {
+      id: zipJobId,
+      projectId,
+      type: "ZIP",
+      status: "QUEUED",
+      maxAttempts: 4,
+      idempotencyKey,
+    },
+  });
+
+  const zipQueue = getZipQueue();
+  await zipQueue.add("zip-job", { jobId: zipJobId, projectId });
+
+  return NextResponse.json({ jobId: zipJobId });
 }

@@ -10,6 +10,7 @@ import { sceneImagePayloadSchema, processSceneImage } from "./processors/sceneIm
 import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "./processors/ttsFitCheck";
 import { videoClipPayloadSchema, processVideoClip } from "./processors/videoClip";
 import { renderPayloadSchema, processRender } from "./processors/render";
+import { zipPayloadSchema, processZip } from "./processors/zip";
 
 /**
  * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). The `story`
@@ -108,6 +109,19 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
         // own `story`/`video` queue comments about a fixed (not
         // credential-pool-derived) concurrency, scaled down further for
         // render's heavier per-job cost.
+        { connection, concurrency: 2 },
+      );
+    } else if (name === "zip") {
+      workers[name] = new Worker(
+        name,
+        async (job) => {
+          const payload = zipPayloadSchema.parse(job.data);
+          return processZip(payload, { prisma, publisher });
+        },
+        // `concurrency: 2` -- same reasoning as this file's own `render`
+        // queue comment: a ZIP job streams every asset's bytes through the
+        // worker process and re-compresses them, heavier per-job than the
+        // fixed-4 queues above, so it shares render's smaller pool size.
         { connection, concurrency: 2 },
       );
     } else {
