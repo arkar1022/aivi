@@ -5,7 +5,7 @@ import type { ProviderContext } from "@storyreel/core";
 import { MockLLMProvider, ProviderError, buildSceneBatchSchema, callWithRepair } from "@storyreel/core";
 import type { SceneBatch, SceneBatchScene } from "@storyreel/core";
 import { countBurmeseSyllables, VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
-import { safeAppendJobEvent } from "../lib/jobEvents";
+import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 
 /**
@@ -254,6 +254,7 @@ export async function processSceneScript(
   const { prisma, llm, publisher } = deps;
 
   await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
+  await updateJobStatus(prisma, { jobId, status: "RUNNING" });
 
   try {
     const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
@@ -378,11 +379,13 @@ export async function processSceneScript(
     await prisma.project.update({ where: { id: projectId }, data: { status: "SCENES_READY" } });
 
     await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED" });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
     await publisher.publishJobProgress({ projectId, type: "SCENE_SCRIPT", status: "SUCCEEDED" });
 
     return { sceneCount };
   } catch (err) {
     const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
+    const errorMessage = err instanceof Error ? err.message : String(err);
 
     await safeAppendJobEvent(prisma, {
       jobId,
@@ -390,6 +393,7 @@ export async function processSceneScript(
       message: "FAILED",
       data: { errorCode },
     });
+    await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
       await publisher.publishJobProgress({ projectId, type: "SCENE_SCRIPT", status: "FAILED" });

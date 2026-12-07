@@ -174,6 +174,11 @@ describe("story queue worker (sceneScript)", () => {
 
         const events = await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
         expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
+
+        const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+        expect(jobRow.status).toBe("SUCCEEDED");
+        expect(jobRow.startedAt).toBeInstanceOf(Date);
+        expect(jobRow.finishedAt).toBeInstanceOf(Date);
       } finally {
         await worker.close();
         publisherConnection.disconnect();

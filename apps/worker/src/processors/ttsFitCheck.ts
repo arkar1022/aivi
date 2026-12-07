@@ -17,7 +17,7 @@ import { VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/b
 // `@storyreel/core`'s package root; adding that export is outside this
 // task's Files allowed).
 import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
-import { safeAppendJobEvent } from "../lib/jobEvents";
+import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject } from "../lib/s3";
 import { getTTSProviders } from "../providers/ttsProviders";
@@ -176,6 +176,7 @@ export async function processTtsFitCheck(
   const llm = deps.llm ?? new MockLLMProvider();
 
   await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
+  await updateJobStatus(prisma, { jobId, status: "RUNNING" });
 
   try {
     const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
@@ -223,6 +224,7 @@ export async function processTtsFitCheck(
           selectedAudioId: scene.selectedAudioId ?? existingAsset.id,
         },
       });
+      await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
       await publisher.publishJobProgress({ projectId, type: "TTS", status: "SUCCEEDED", sceneId });
       return { assetId: existingAsset.id, subtitleAssetId: existingSubtitle?.id, deduped: true };
     }
@@ -409,11 +411,13 @@ export async function processTtsFitCheck(
       message: "SUCCEEDED",
       data: { assetId: audioAsset.id, subtitleAssetId: subtitleAsset.id },
     });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
     await publisher.publishJobProgress({ projectId, type: "TTS", status: "SUCCEEDED", sceneId });
 
     return { assetId: audioAsset.id, subtitleAssetId: subtitleAsset.id, deduped: false };
   } catch (err) {
     const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
+    const errorMessage = err instanceof Error ? err.message : String(err);
 
     await safeAppendJobEvent(prisma, {
       jobId,
@@ -421,6 +425,7 @@ export async function processTtsFitCheck(
       message: "FAILED",
       data: { errorCode },
     });
+    await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
       await prisma.scene.update({ where: { id: sceneId }, data: { audioStatus: "FAILED" } });

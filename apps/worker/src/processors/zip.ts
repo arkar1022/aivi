@@ -7,7 +7,7 @@ import { Upload } from "@aws-sdk/lib-storage";
 import type { PrismaClient } from "@storyreel/db";
 import { edlSchema } from "@storyreel/core";
 import type { Edl, EdlSubtitleStyle } from "@storyreel/core";
-import { safeAppendJobEvent } from "../lib/jobEvents";
+import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, fetchAssetBytes, s3Bucket } from "../lib/s3";
 
@@ -200,6 +200,7 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
   const s3 = deps.s3 ?? createS3Client();
 
   await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
+  await updateJobStatus(prisma, { jobId, status: "RUNNING" });
 
   try {
     const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
@@ -475,6 +476,7 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
 
     await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED", data: { assetId: zipAsset.id } });
     await safeAppendJobEvent(prisma, { jobId, level: "info", message: "ZIP_READY", data: { assetId: zipAsset.id } });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
     await publisher.publishJobProgress({ projectId, type: "ZIP", status: "SUCCEEDED", assetId: zipAsset.id });
 
     return { assetId: zipAsset.id };
@@ -483,6 +485,7 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
 
     await safeAppendJobEvent(prisma, { jobId, level: "error", message: "FAILED", data: { errorMessage } });
     await safeAppendJobEvent(prisma, { jobId, level: "error", message: "ZIP_FAILED", data: { errorMessage } });
+    await updateJobStatus(prisma, { jobId, status: "FAILED", errorMessage });
 
     try {
       await publisher.publishJobProgress({ projectId, type: "ZIP", status: "FAILED" });

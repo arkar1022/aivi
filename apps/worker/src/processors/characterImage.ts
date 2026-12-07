@@ -10,7 +10,7 @@ import { GEMINI_ASPECT_RATIO_BY_LAYOUT, ProviderError, normalizeToPng } from "@s
 // root (`src/types/index.ts`) yet, and adding that export is outside this
 // task's Files allowed.
 import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
-import { safeAppendJobEvent } from "../lib/jobEvents";
+import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject, s3Bucket } from "../lib/s3";
 import { parseProviderId, recordUsage } from "../lib/usageLedger";
@@ -130,6 +130,7 @@ export async function processCharacterImage(
   const s3 = deps.s3 ?? createS3Client();
 
   await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
+  await updateJobStatus(prisma, { jobId, status: "RUNNING" });
 
   try {
     const character = await prisma.character.findUniqueOrThrow({ where: { id: characterId } });
@@ -168,6 +169,7 @@ export async function processCharacterImage(
         message: "SUCCEEDED",
         data: { deduped: true, assetId: existingAsset.id },
       });
+      await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
       await publisher.publishJobProgress({ projectId, type: "CHARACTER_IMAGE", status: "SUCCEEDED" });
       return { assetId: existingAsset.id, deduped: true };
     }
@@ -232,11 +234,13 @@ export async function processCharacterImage(
     });
 
     await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED", data: { assetId: asset.id } });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
     await publisher.publishJobProgress({ projectId, type: "CHARACTER_IMAGE", status: "SUCCEEDED" });
 
     return { assetId: asset.id, deduped: false };
   } catch (err) {
     const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
+    const errorMessage = err instanceof Error ? err.message : String(err);
 
     await safeAppendJobEvent(prisma, {
       jobId,
@@ -244,6 +248,7 @@ export async function processCharacterImage(
       message: "FAILED",
       data: { errorCode },
     });
+    await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
       await publisher.publishJobProgress({ projectId, type: "CHARACTER_IMAGE", status: "FAILED" });

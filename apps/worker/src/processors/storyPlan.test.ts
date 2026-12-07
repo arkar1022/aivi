@@ -135,6 +135,11 @@ describe("story queue worker (storyPlan)", () => {
       expect(project.status).toBe("STORY_READY");
       expect(project.story).toBeTruthy();
 
+      const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+      expect(jobRow.status).toBe("SUCCEEDED");
+      expect(jobRow.startedAt).toBeInstanceOf(Date);
+      expect(jobRow.finishedAt).toBeInstanceOf(Date);
+
       const characters = await prisma.character.findMany({ where: { projectId }, orderBy: { order: "asc" } });
       expect(characters).toHaveLength(2);
       expect(characters.map((c) => c.slug)).toEqual(["c1", "c2"]);
@@ -212,6 +217,12 @@ describe("story queue worker (storyPlan)", () => {
 
       const characters = await prisma.character.findMany({ where: { projectId } });
       expect(characters).toHaveLength(0);
+
+      const failJobRow = await prisma.job.findUniqueOrThrow({ where: { id: failJobId } });
+      expect(failJobRow.status).toBe("FAILED");
+      expect(failJobRow.finishedAt).toBeInstanceOf(Date);
+      expect(failJobRow.errorCode).toBe("PROVIDER_UNAVAILABLE");
+      expect(failJobRow.errorMessage).toBeTruthy();
     } finally {
       await subscriber.unsubscribe();
       await subscriber.quit();

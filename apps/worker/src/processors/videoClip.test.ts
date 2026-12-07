@@ -172,6 +172,11 @@ describe("processVideoClip", () => {
     const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
     expect(scene.clipStatus).toBe("SUCCEEDED");
     expect(scene.selectedClipId).toBe(asset.id);
+
+    const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(jobRow.status).toBe("SUCCEEDED");
+    expect(jobRow.startedAt).toBeInstanceOf(Date);
+    expect(jobRow.finishedAt).toBeInstanceOf(Date);
   });
 
   it("falls back to Ken Burns when every provider in the ladder is exhausted, re-probed duration matches the scene", async () => {
@@ -377,5 +382,10 @@ describe("processVideoClip", () => {
 
     const assetCount = await prisma.asset.count({ where: { sceneId, kind: "CLIP" } });
     expect(assetCount).toBe(0);
+
+    // A skip is still a normal completion, not an error -- Job.status must
+    // not be left stuck at RUNNING (same bug class this fix addresses).
+    const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(jobRow.status).toBe("SUCCEEDED");
   });
 });

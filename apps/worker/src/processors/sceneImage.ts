@@ -15,7 +15,7 @@ import {
 // `@storyreel/core`'s package root yet, and adding that export is outside
 // this task's Files allowed.
 import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
-import { safeAppendJobEvent } from "../lib/jobEvents";
+import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject, s3Bucket } from "../lib/s3";
 import { parseProviderId, recordUsage } from "../lib/usageLedger";
@@ -141,6 +141,7 @@ export async function processSceneImage(
   const s3 = deps.s3 ?? createS3Client();
 
   await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
+  await updateJobStatus(prisma, { jobId, status: "RUNNING" });
 
   try {
     const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
@@ -169,6 +170,11 @@ export async function processSceneImage(
         data: { characterSlugs: unlocked.map((c) => c.slug) },
       });
       await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "PENDING" } });
+      // A "skipped" result is still a normal, non-throwing completion of
+      // this job (same bug class the brief names: without this, Job.status
+      // would stay "RUNNING" forever on this path, counting against
+      // checkConcurrentPipelines just like the never-updated "QUEUED" bug).
+      await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
       await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SKIPPED", sceneId });
       return { deduped: false, skipped: true };
     }
@@ -209,6 +215,7 @@ export async function processSceneImage(
           selectedImageId: scene.selectedImageId ?? existingAsset.id,
         },
       });
+      await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
       await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SUCCEEDED", sceneId });
       return { assetId: existingAsset.id, deduped: true, skipped: false };
     }
@@ -318,11 +325,13 @@ export async function processSceneImage(
       message: "SUCCEEDED",
       data: { assetId: rawAsset.id, processedAssetId: processedAsset.id },
     });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
     await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SUCCEEDED", sceneId });
 
     return { assetId: rawAsset.id, processedAssetId: processedAsset.id, deduped: false, skipped: false };
   } catch (err) {
     const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
+    const errorMessage = err instanceof Error ? err.message : String(err);
 
     await safeAppendJobEvent(prisma, {
       jobId,
@@ -330,6 +339,7 @@ export async function processSceneImage(
       message: "FAILED",
       data: { errorCode },
     });
+    await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
       await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "FAILED" } });

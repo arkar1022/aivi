@@ -230,5 +230,10 @@ describe("processRender", () => {
     const messages = events.map((e) => e.message);
     expect(messages).toContain("RENDER_READY");
     expect(messages).toContain("SUCCEEDED");
+
+    const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(jobRow.status).toBe("SUCCEEDED");
+    expect(jobRow.startedAt).toBeInstanceOf(Date);
+    expect(jobRow.finishedAt).toBeInstanceOf(Date);
   }, 60_000);
 });

@@ -4,7 +4,7 @@ import type { PrismaClient } from "@storyreel/db";
 import type { ProviderContext } from "@storyreel/core";
 import { MockLLMProvider, ProviderError, buildStoryPlanSchema, callWithRepair } from "@storyreel/core";
 import type { StoryPlan } from "@storyreel/core";
-import { safeAppendJobEvent } from "../lib/jobEvents";
+import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 
 /**
@@ -324,6 +324,7 @@ export async function processStoryPlan(
   const { prisma, llm, publisher } = deps;
 
   await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
+  await updateJobStatus(prisma, { jobId, status: "RUNNING" });
 
   try {
     const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
@@ -408,11 +409,13 @@ export async function processStoryPlan(
     ]);
 
     await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED" });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
     await publisher.publishJobProgress({ projectId, type: "STORY_PLAN", status: "SUCCEEDED" });
 
     return { story };
   } catch (err) {
     const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
+    const errorMessage = err instanceof Error ? err.message : String(err);
 
     await safeAppendJobEvent(prisma, {
       jobId,
@@ -420,6 +423,7 @@ export async function processStoryPlan(
       message: "FAILED",
       data: { errorCode },
     });
+    await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
       await publisher.publishJobProgress({ projectId, type: "STORY_PLAN", status: "FAILED" });

@@ -239,6 +239,11 @@ describe("processSceneImage", () => {
     const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneWithLockedCharacterId } });
     expect(scene.imageStatus).toBe("SUCCEEDED");
     expect(scene.selectedImageId).toBe(rawAsset.id);
+
+    const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(jobRow.status).toBe("SUCCEEDED");
+    expect(jobRow.startedAt).toBeInstanceOf(Date);
+    expect(jobRow.finishedAt).toBeInstanceOf(Date);
   });
 
   it("skips a scene referencing an unlocked character with a CHARACTER_NOT_LOCKED warning, not a failure", async () => {
@@ -271,6 +276,11 @@ describe("processSceneImage", () => {
 
     const assetCount = await prisma.asset.count({ where: { sceneId: sceneWithUnlockedCharacterId } });
     expect(assetCount).toBe(0);
+
+    // A skip is still a normal completion, not an error -- Job.status must
+    // not be left stuck at RUNNING (same bug class this fix addresses).
+    const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(jobRow.status).toBe("SUCCEEDED");
   });
 
   it("forceRegenerate: true skips the inputHash dedupe and always creates a new Asset version", async () => {
@@ -356,5 +366,11 @@ describe("processSceneImage", () => {
 
     const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneWithLockedCharacterId } });
     expect(scene.imageStatus).toBe("FAILED");
+
+    const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(jobRow.status).toBe("FAILED");
+    expect(jobRow.finishedAt).toBeInstanceOf(Date);
+    expect(jobRow.errorCode).toBe("UNKNOWN");
+    expect(jobRow.errorMessage).toBe("simulated provider failure");
   });
 });

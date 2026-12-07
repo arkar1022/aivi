@@ -103,6 +103,7 @@ describe("processZip", () => {
   let entriesA: Map<string, Buffer>;
   let entriesB: Map<string, Buffer>;
   let entriesNoRenderSibling: Map<string, Buffer>;
+  let jobIdA: string;
 
   async function seedMinimalProject(opts: { withRender: boolean }): Promise<string> {
     const projectId = randomUUID();
@@ -380,7 +381,7 @@ describe("processZip", () => {
     // --- A sibling project with no render, for the absence assertion ---
     projectNoRenderSiblingId = await seedMinimalProject({ withRender: false });
 
-    async function runZip(projectId: string): Promise<Map<string, Buffer>> {
+    async function runZip(projectId: string): Promise<{ entries: Map<string, Buffer>; jobId: string }> {
       const jobId = randomUUID();
       await prisma.job.create({
         data: { id: jobId, projectId, type: "ZIP", status: "QUEUED", maxAttempts: 4, idempotencyKey: `ZIP:${jobId}` },
@@ -391,12 +392,14 @@ describe("processZip", () => {
       const asset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId } });
       const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
       const zipBytes = Buffer.from(await object.Body!.transformToByteArray());
-      return readZipEntries(zipBytes);
+      return { entries: await readZipEntries(zipBytes), jobId };
     }
 
-    entriesA = await runZip(projectAId);
-    entriesB = await runZip(projectBId);
-    entriesNoRenderSibling = await runZip(projectNoRenderSiblingId);
+    const runA = await runZip(projectAId);
+    entriesA = runA.entries;
+    jobIdA = runA.jobId;
+    entriesB = (await runZip(projectBId)).entries;
+    entriesNoRenderSibling = (await runZip(projectNoRenderSiblingId)).entries;
   }, 60_000);
 
   afterAll(async () => {
@@ -453,6 +456,11 @@ describe("processZip", () => {
     expect(someCharacterPath).toBeDefined();
     const someReferencePath = Array.from(entriesA.keys()).find((k) => k.startsWith(`${prefix}/references/`));
     expect(someReferencePath).toBeDefined();
+
+    const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobIdA } });
+    expect(jobRow.status).toBe("SUCCEEDED");
+    expect(jobRow.startedAt).toBeInstanceOf(Date);
+    expect(jobRow.finishedAt).toBeInstanceOf(Date);
   });
 
   it("includes render/final.mp4 only for a project with an Asset(kind=RENDER), and picks the latest RENDER by version when more than one exists", async () => {

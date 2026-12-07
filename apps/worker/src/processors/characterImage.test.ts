@@ -159,6 +159,11 @@ describe("processCharacterImage", () => {
 
     const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
     expect(object.ContentLength).toBeGreaterThan(0);
+
+    const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(jobRow.status).toBe("SUCCEEDED");
+    expect(jobRow.startedAt).toBeInstanceOf(Date);
+    expect(jobRow.finishedAt).toBeInstanceOf(Date);
   });
 
   it("dedupes a second run with the same inputs: no new Asset row, no second provider call", async () => {
@@ -184,6 +189,9 @@ describe("processCharacterImage", () => {
 
     const after = await prisma.asset.count({ where: { characterId, kind: "CHARACTER_IMAGE" } });
     expect(after).toBe(1);
+
+    const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(jobRow.status).toBe("SUCCEEDED");
   });
 
   it("forceRegenerate: true skips the inputHash dedupe and always creates a new Asset version", async () => {
