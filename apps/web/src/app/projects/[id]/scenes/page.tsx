@@ -19,6 +19,11 @@ import { SceneBoard } from "./SceneBoard";
  * relation" pattern task-05 used for `characters/page.tsx` (`Scene` has no
  * declared `assets` relation in `packages/db/prisma/schema.prisma` either;
  * adding one is a schema change outside this task's Files allowed).
+ *
+ * Task 6 (M4 Voice): widened further with `audioStatus`/`selectedAudioId`
+ * plus each scene's `AUDIO`/`SUBTITLE` `Asset` rows, merged into the same
+ * per-scene `assets` array the image task-07 snapshot already builds (one
+ * widened `kind` filter, one grouping pass -- no second query needed).
  */
 export default async function ScenesPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -49,6 +54,8 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
           onScreenText: true,
           imageStatus: true,
           selectedImageId: true,
+          audioStatus: true,
+          selectedAudioId: true,
         },
         orderBy: { index: "asc" },
       },
@@ -62,7 +69,7 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
   const assets = await prisma.asset.findMany({
     where: {
       projectId,
-      kind: { in: ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED"] },
+      kind: { in: ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED", "AUDIO", "SUBTITLE"] },
       sceneId: { in: sceneIds },
     },
     select: {
