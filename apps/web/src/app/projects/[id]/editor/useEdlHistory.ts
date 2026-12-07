@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
-import type { Edl } from "@storyreel/core";
+import type { Edl, EdlVideoClip } from "@storyreel/core";
 
 /**
  * `/projects/:id/editor` command-stack hook (ARCHITECTURE.md §9 "Editor &
@@ -86,6 +86,57 @@ export function useEdlHistory(initial: Edl): UseEdlHistoryResult {
 }
 
 /**
+ * A video-track entry's effective screen duration -- same formula
+ * `assembleEdl.ts` uses to advance its own cursor: `(out - in) / speed`
+ * (the sped-up/slowed-down play duration), plus `freezeTailSec` when the
+ * scene-extend strategy held the last frame.
+ */
+function effectiveDurationSec(clip: EdlVideoClip): number {
+  return (clip.out - clip.in) / clip.speed + (clip.freezeTailSec ?? 0);
+}
+
+/**
+ * Recomputes every track's `start` field from the video track's *array
+ * order* (not its pre-existing `start`s), so array order and `start`
+ * order are never allowed to drift apart -- the bug both
+ * `createReorderScenesCommand` (moves array elements without touching
+ * `start`) and `createTrimClipCommand` (changes `in`/`out` without
+ * shifting later scenes' `start`) would otherwise leave behind.
+ *
+ * `voice`/`subtitle` are scene-aligned by array index with `video` (same
+ * convention `createReorderScenesCommand` already assumes -- "voice/
+ * subtitle are only reordered up to their own shorter length"), so each
+ * is realigned to the video entry at the same index when one exists;
+ * entries past the shorter track's own length are left untouched. A
+ * subtitle cue's own duration (`end - start`) is preserved -- only its
+ * `start` (and `end` by the same shift) moves.
+ */
+export function recomputeStarts(edl: Edl): Edl {
+  const starts: number[] = [];
+  let cursor = 0;
+  for (const clip of edl.tracks.video) {
+    starts.push(cursor);
+    cursor += effectiveDurationSec(clip);
+  }
+
+  return {
+    ...edl,
+    tracks: {
+      ...edl.tracks,
+      video: edl.tracks.video.map((clip, i) => ({ ...clip, start: starts[i]! })),
+      voice: edl.tracks.voice.map((clip, i) =>
+        i < starts.length ? { ...clip, start: starts[i]! } : clip,
+      ),
+      subtitle: edl.tracks.subtitle.map((cue, i) => {
+        if (i >= starts.length) return cue;
+        const duration = cue.end - cue.start;
+        return { ...cue, start: starts[i]!, end: starts[i]! + duration };
+      }),
+    },
+  };
+}
+
+/**
  * Reorders every scene-aligned track (video/voice/subtitle, per the
  * brief's "keeping them scene-aligned by index") by moving the entry at
  * `fromIndex` to `toIndex` in each array. `voice`/`subtitle` are only
@@ -103,24 +154,26 @@ export function createReorderScenesCommand(fromIndex: number, toIndex: number): 
   }
 
   return {
-    apply: (edl) => ({
-      ...edl,
-      tracks: {
-        ...edl.tracks,
-        video: move(edl.tracks.video, fromIndex, toIndex),
-        voice: move(edl.tracks.voice, fromIndex, toIndex),
-        subtitle: move(edl.tracks.subtitle, fromIndex, toIndex),
-      },
-    }),
-    invert: (edl) => ({
-      ...edl,
-      tracks: {
-        ...edl.tracks,
-        video: move(edl.tracks.video, toIndex, fromIndex),
-        voice: move(edl.tracks.voice, toIndex, fromIndex),
-        subtitle: move(edl.tracks.subtitle, toIndex, fromIndex),
-      },
-    }),
+    apply: (edl) =>
+      recomputeStarts({
+        ...edl,
+        tracks: {
+          ...edl.tracks,
+          video: move(edl.tracks.video, fromIndex, toIndex),
+          voice: move(edl.tracks.voice, fromIndex, toIndex),
+          subtitle: move(edl.tracks.subtitle, fromIndex, toIndex),
+        },
+      }),
+    invert: (edl) =>
+      recomputeStarts({
+        ...edl,
+        tracks: {
+          ...edl.tracks,
+          video: move(edl.tracks.video, toIndex, fromIndex),
+          voice: move(edl.tracks.voice, toIndex, fromIndex),
+          subtitle: move(edl.tracks.subtitle, toIndex, fromIndex),
+        },
+      }),
   };
 }
 
@@ -138,13 +191,13 @@ export function createTrimClipCommand(
   to: { in: number; out: number },
 ): EdlCommand {
   function setTrim(edl: Edl, values: { in: number; out: number }): Edl {
-    return {
+    return recomputeStarts({
       ...edl,
       tracks: {
         ...edl.tracks,
         video: edl.tracks.video.map((clip) => (clip.id === clipId ? { ...clip, ...values } : clip)),
       },
-    };
+    });
   }
 
   return {

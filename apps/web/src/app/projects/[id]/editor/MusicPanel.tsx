@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { Edl, EdlMusicClip } from "@storyreel/core";
 import type { EdlCommand } from "./useEdlHistory";
+import type { EditorAssetSummary } from "./types";
 
 /**
  * `/projects/:id/editor` music panel (M6 Editor Task 4's "background music
@@ -21,11 +22,7 @@ import type { EdlCommand } from "./useEdlHistory";
  * not in `useEdlHistory.ts`, which is out of this task's Files allowed).
  */
 
-export interface MusicLibraryAsset {
-  id: string;
-  kind: string;
-  durationSec: number | null;
-}
+export type MusicLibraryAsset = EditorAssetSummary;
 
 interface MusicPanelProps {
   projectId: string;

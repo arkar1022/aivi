@@ -131,6 +131,13 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
 
   const [playing, setPlaying] = useState(false);
   const [masterTime, setMasterTime] = useState(0);
+  // Mirrors `masterTime` every render -- same pattern as `EditorBoard.tsx`'s
+  // own autosave effect's `stateRef` -- so the master-clock RAF loop below
+  // (whose `tick` is only recreated on `[playing]`, never on `masterTime`)
+  // always reads the live value instead of the one closed over when play
+  // began.
+  const masterTimeRef = useRef(masterTime);
+  masterTimeRef.current = masterTime;
 
   // Which video-timeline entry / voice entry / music entry is currently
   // loaded into its element, so src/seek changes only fire on a track
@@ -256,7 +263,7 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
       return;
     }
 
-    clockBaseRef.current = { wallStart: performance.now(), masterStart: masterTime };
+    clockBaseRef.current = { wallStart: performance.now(), masterStart: masterTimeRef.current };
 
     const tick = () => {
       const base = clockBaseRef.current;
@@ -272,7 +279,7 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
         setMasterTime(Math.min(next, totalDuration));
       } else {
         const video = videoRef.current;
-        const entry = findActiveVideoEntry(videoTimeline, masterTime);
+        const entry = findActiveVideoEntry(videoTimeline, masterTimeRef.current);
         if (video && entry && !video.paused) {
           const withinClip = (video.currentTime - entry.clip.in) / entry.clip.speed;
           setMasterTime(Math.min(entry.timelineStart + withinClip, totalDuration));
@@ -282,7 +289,7 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
         }
       }
 
-      if (masterTime >= totalDuration) {
+      if (masterTimeRef.current >= totalDuration) {
         setPlaying(false);
         return;
       }

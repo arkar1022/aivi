@@ -9,6 +9,7 @@ import type { ArmedReplaceTarget } from "./MediaLibraryPanel";
 import { MusicPanel } from "./MusicPanel";
 import { SubtitleStylePanel } from "./SubtitleStylePanel";
 import { PreviewPlayer } from "./PreviewPlayer";
+import type { EditorAssetSummary as AssetSummary } from "./types";
 
 /**
  * `/projects/:id/editor` board (ARCHITECTURE.md §9 "Editor & EDL"). Plain
@@ -31,12 +32,6 @@ interface SceneSummary {
   id: string;
   index: number;
   durationSec: number;
-}
-
-interface AssetSummary {
-  id: string;
-  kind: string;
-  durationSec: number | null;
 }
 
 interface EditorBoardProps {

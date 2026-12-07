@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { EditorAssetSummary } from "./types";
 
 /**
  * `/projects/:id/editor` media library panel (M6 Editor Task 4's "replace
@@ -25,11 +26,7 @@ import { useState } from "react";
  * no refetch route exists to append from, per the residual above).
  */
 
-export interface MediaLibraryAsset {
-  id: string;
-  kind: string;
-  durationSec: number | null;
-}
+export type MediaLibraryAsset = EditorAssetSummary;
 
 export interface ArmedReplaceTarget {
   trackKind: "video" | "voice" | "music" | "overlay";
