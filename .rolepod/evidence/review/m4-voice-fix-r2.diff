@@ -1,0 +1,297 @@
+diff --git a/apps/web/src/app/projects/[id]/scenes/SceneBoard.tsx b/apps/web/src/app/projects/[id]/scenes/SceneBoard.tsx
+index 6b78de2..12df710 100644
+--- a/apps/web/src/app/projects/[id]/scenes/SceneBoard.tsx
++++ b/apps/web/src/app/projects/[id]/scenes/SceneBoard.tsx
+@@ -388,10 +388,18 @@ function SceneCardItem({
+     onError(null);
+     setAudioGenerating(true);
+     try {
++      // `force: true` once a take already exists -- without it, "Regenerate
++      // audio" hits `scenes/run`'s own per-scene idempotency key (unchanged
++      // since the first successful generation) and silently no-ops: same
++      // cached Job returned, no new Job, no new Asset, no error shown (the
++      // M3 track-end review's own "Regenerate" finding for characters,
++      // caught again here for audio by the M4 track-end review's spec
++      // lens -- `scenes/run/route.ts` already supports `force` for exactly
++      // this reason; this button just wasn't sending it).
+       const res = await fetch(`/api/projects/${projectId}/scenes/run`, {
+         method: "POST",
+         headers: { "Content-Type": "application/json" },
+-        body: JSON.stringify({ stages: ["audio"], ids: [scene.id] }),
++        body: JSON.stringify({ stages: ["audio"], ids: [scene.id], force: audioTakes.length > 0 }),
+       });
+       if (!res.ok) {
+         const data = await res.json().catch(() => null);
+diff --git a/apps/worker/src/lib/jobEvents.ts b/apps/worker/src/lib/jobEvents.ts
+index 53f3f76..e45dfbd 100644
+--- a/apps/worker/src/lib/jobEvents.ts
++++ b/apps/worker/src/lib/jobEvents.ts
+@@ -19,3 +19,22 @@ export async function appendJobEvent(
+     },
+   });
+ }
++
++/**
++ * Appends a JobEvent, but never lets a write failure (DB down, constraint
++ * error) escape and mask whatever error the caller is already handling --
++ * logs and swallows instead. Was duplicated verbatim across 5 processors
++ * (storyPlan, characterImage, sceneImage, sceneScript, ttsFitCheck);
++ * centralized here since all 5 already import `appendJobEvent` from this
++ * module.
++ */
++export async function safeAppendJobEvent(
++  prisma: PrismaClient,
++  params: { jobId: string; level: string; message: string; data?: unknown },
++): Promise<void> {
++  try {
++    await appendJobEvent(prisma, params);
++  } catch (writeErr) {
++    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
++  }
++}
+diff --git a/apps/worker/src/processors/characterImage.ts b/apps/worker/src/processors/characterImage.ts
+index 4c87591..887e919 100644
+--- a/apps/worker/src/processors/characterImage.ts
++++ b/apps/worker/src/processors/characterImage.ts
+@@ -10,7 +10,7 @@ import { GEMINI_ASPECT_RATIO_BY_LAYOUT, ProviderError, normalizeToPng } from "@s
+ // root (`src/types/index.ts`) yet, and adding that export is outside this
+ // task's Files allowed.
+ import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
+-import { appendJobEvent } from "../lib/jobEvents";
++import { safeAppendJobEvent } from "../lib/jobEvents";
+ import { RedisPublisher } from "../lib/redisPubSub";
+ import { createS3Client, putObject, s3Bucket } from "../lib/s3";
+ import { getImageProviders } from "../providers/imageProviders";
+@@ -95,23 +95,6 @@ function providerContext(): ProviderContext {
+   };
+ }
+ 
+-/**
+- * Appends a JobEvent, but never lets a write failure escape and mask
+- * whatever error the caller is already handling -- same contract as
+- * `storyPlan.ts`'s/`sceneScript.ts`'s helper of the same name (duplicated
+- * locally, per the plan's own established pattern).
+- */
+-async function safeAppendJobEvent(
+-  prisma: PrismaClient,
+-  params: { jobId: string; level: string; message: string; data?: unknown },
+-): Promise<void> {
+-  try {
+-    await appendJobEvent(prisma, params);
+-  } catch (writeErr) {
+-    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
+-  }
+-}
+-
+ /** Collects a Node `Readable` (the AWS SDK v3 Node response stream shape) into a single Buffer. */
+ async function streamToBuffer(body: unknown): Promise<Buffer> {
+   const chunks: Buffer[] = [];
+diff --git a/apps/worker/src/processors/sceneImage.ts b/apps/worker/src/processors/sceneImage.ts
+index 7d70aff..5ad6718 100644
+--- a/apps/worker/src/processors/sceneImage.ts
++++ b/apps/worker/src/processors/sceneImage.ts
+@@ -15,7 +15,7 @@ import {
+ // `@storyreel/core`'s package root yet, and adding that export is outside
+ // this task's Files allowed.
+ import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
+-import { appendJobEvent } from "../lib/jobEvents";
++import { safeAppendJobEvent } from "../lib/jobEvents";
+ import { RedisPublisher } from "../lib/redisPubSub";
+ import { createS3Client, putObject, s3Bucket } from "../lib/s3";
+ import { getImageProviders } from "../providers/imageProviders";
+@@ -102,23 +102,6 @@ function providerContext(): ProviderContext {
+   };
+ }
+ 
+-/**
+- * Appends a JobEvent, but never lets a write failure escape and mask
+- * whatever error the caller is already handling -- same contract as
+- * `characterImage.ts`'s helper of the same name (duplicated locally, per
+- * the plan's own established pattern).
+- */
+-async function safeAppendJobEvent(
+-  prisma: PrismaClient,
+-  params: { jobId: string; level: string; message: string; data?: unknown },
+-): Promise<void> {
+-  try {
+-    await appendJobEvent(prisma, params);
+-  } catch (writeErr) {
+-    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
+-  }
+-}
+-
+ /** Collects a Node `Readable` (the AWS SDK v3 Node response stream shape) into a single Buffer. */
+ async function streamToBuffer(body: unknown): Promise<Buffer> {
+   const chunks: Buffer[] = [];
+diff --git a/apps/worker/src/processors/sceneScript.ts b/apps/worker/src/processors/sceneScript.ts
+index 1b738a1..193fd56 100644
+--- a/apps/worker/src/processors/sceneScript.ts
++++ b/apps/worker/src/processors/sceneScript.ts
+@@ -5,7 +5,7 @@ import type { ProviderContext } from "@storyreel/core";
+ import { MockLLMProvider, ProviderError, buildSceneBatchSchema, callWithRepair } from "@storyreel/core";
+ import type { SceneBatch, SceneBatchScene } from "@storyreel/core";
+ import { countBurmeseSyllables, VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
+-import { appendJobEvent } from "../lib/jobEvents";
++import { safeAppendJobEvent } from "../lib/jobEvents";
+ import { RedisPublisher } from "../lib/redisPubSub";
+ 
+ /**
+@@ -235,25 +235,6 @@ function providerContext(): ProviderContext {
+   };
+ }
+ 
+-/**
+- * Appends a JobEvent, but never lets a write failure escape and mask
+- * whatever error the caller is already handling -- same contract as
+- * `storyPlan.ts`'s helper of the same name (kept local per the brief's "a
+- * one-line import, not a new abstraction": both files are small enough that
+- * extracting a shared module would be its own new abstraction for two
+- * call sites).
+- */
+-async function safeAppendJobEvent(
+-  prisma: PrismaClient,
+-  params: { jobId: string; level: string; message: string; data?: unknown },
+-): Promise<void> {
+-  try {
+-    await appendJobEvent(prisma, params);
+-  } catch (writeErr) {
+-    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
+-  }
+-}
+-
+ /**
+  * Processes one `story` queue SCENE_SCRIPT job: loads the `Project` + all
+  * `Character` rows, loops scene_count in chunks of `SCENE_CHUNK`, calls
+diff --git a/apps/worker/src/processors/storyPlan.ts b/apps/worker/src/processors/storyPlan.ts
+index b678dd8..ba8b81b 100644
+--- a/apps/worker/src/processors/storyPlan.ts
++++ b/apps/worker/src/processors/storyPlan.ts
+@@ -4,7 +4,7 @@ import type { PrismaClient } from "@storyreel/db";
+ import type { ProviderContext } from "@storyreel/core";
+ import { MockLLMProvider, ProviderError, buildStoryPlanSchema, callWithRepair } from "@storyreel/core";
+ import type { StoryPlan } from "@storyreel/core";
+-import { appendJobEvent } from "../lib/jobEvents";
++import { safeAppendJobEvent } from "../lib/jobEvents";
+ import { RedisPublisher } from "../lib/redisPubSub";
+ 
+ /**
+@@ -307,23 +307,6 @@ function providerContext(): ProviderContext {
+   };
+ }
+ 
+-/**
+- * Appends a JobEvent, but never lets a write failure (DB down, constraint
+- * error) escape and mask whatever error the caller is already handling --
+- * logs and swallows instead. Same contract as `mockStoryPlan.ts`'s helper
+- * of the same name (M1's already-reviewed error-handling shape, kept as-is).
+- */
+-async function safeAppendJobEvent(
+-  prisma: PrismaClient,
+-  params: { jobId: string; level: string; message: string; data?: unknown },
+-): Promise<void> {
+-  try {
+-    await appendJobEvent(prisma, params);
+-  } catch (writeErr) {
+-    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
+-  }
+-}
+-
+ /**
+  * Processes one `story` queue STORY_PLAN job: loads the `Project` + its
+  * `ReferenceImage[]`, builds the AGENT_PROMPTS.md §2 prompt, calls
+diff --git a/apps/worker/src/processors/ttsFitCheck.ts b/apps/worker/src/processors/ttsFitCheck.ts
+index f607a51..86de35c 100644
+--- a/apps/worker/src/processors/ttsFitCheck.ts
++++ b/apps/worker/src/processors/ttsFitCheck.ts
+@@ -17,7 +17,7 @@ import { VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/b
+ // `@storyreel/core`'s package root; adding that export is outside this
+ // task's Files allowed).
+ import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
+-import { appendJobEvent } from "../lib/jobEvents";
++import { safeAppendJobEvent } from "../lib/jobEvents";
+ import { RedisPublisher } from "../lib/redisPubSub";
+ import { createS3Client, putObject } from "../lib/s3";
+ import { getTTSProviders } from "../providers/ttsProviders";
+@@ -95,23 +95,6 @@ function providerContext(): ProviderContext {
+   };
+ }
+ 
+-/**
+- * Appends a JobEvent, but never lets a write failure escape and mask
+- * whatever error the caller is already handling -- same contract as
+- * `sceneImage.ts`'s helper of the same name (duplicated locally, per the
+- * plan's own established pattern).
+- */
+-async function safeAppendJobEvent(
+-  prisma: PrismaClient,
+-  params: { jobId: string; level: string; message: string; data?: unknown },
+-): Promise<void> {
+-  try {
+-    await appendJobEvent(prisma, params);
+-  } catch (writeErr) {
+-    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
+-  }
+-}
+-
+ /** `HH:MM:SS,mmm`, the SRT timestamp format. */
+ function formatSrtTimestamp(seconds: number): string {
+   const totalMs = Math.max(0, Math.round(seconds * 1000));
+diff --git a/apps/worker/src/providers/ttsProviders.test.ts b/apps/worker/src/providers/ttsProviders.test.ts
+index c9d5607..3ade3cd 100644
+--- a/apps/worker/src/providers/ttsProviders.test.ts
++++ b/apps/worker/src/providers/ttsProviders.test.ts
+@@ -27,7 +27,6 @@ function fakeTTSProvider(): TTSProvider & { calls: number } {
+ 
+ describe("getTTSProviders", () => {
+   const previousMock = process.env.MOCK_PROVIDERS;
+-  const redis = new Redis(REDIS_URL);
+   const credentialIds: string[] = [];
+   const schedulers: CredentialScheduler[] = [];
+ 
+@@ -39,7 +38,6 @@ describe("getTTSProviders", () => {
+ 
+   afterAll(async () => {
+     await prisma.providerCredential.deleteMany({ where: { id: { in: credentialIds } } });
+-    await redis.quit();
+   });
+ 
+   it("MOCK_PROVIDERS=true returns exactly one MockTTSProvider and never queries the database", async () => {
+diff --git a/packages/core/src/providers/azure/AzureTTSProvider.test.ts b/packages/core/src/providers/azure/AzureTTSProvider.test.ts
+index 97825d8..71e92a4 100644
+--- a/packages/core/src/providers/azure/AzureTTSProvider.test.ts
++++ b/packages/core/src/providers/azure/AzureTTSProvider.test.ts
+@@ -55,6 +55,21 @@ describe("buildAzureSsml", () => {
+     const ssml = buildAzureSsml("en-US-AriaNeural", "slow down", -10);
+     expect(ssml).toContain('rate="-10%"');
+   });
++
++  it("escapes XML-sensitive characters in voice (Project.voiceId is unconstrained user input), never injecting raw SSML", () => {
++    const maliciousVoice = 'x"><prosody rate="+200%"><audio src="https://attacker.example/x"/></prosody><voice name=\'y';
++    const ssml = buildAzureSsml(maliciousVoice, "hello", 0);
++
++    // The raw, unescaped payload must never appear verbatim in the output.
++    expect(ssml).not.toContain(maliciousVoice);
++    expect(ssml).not.toContain('<prosody rate="+200%">');
++    expect(ssml).not.toContain("<audio src=");
++
++    // The escaped form is embedded as inert attribute text instead.
++    expect(ssml).toContain(
++      "x&quot;&gt;&lt;prosody rate=&quot;+200%&quot;&gt;&lt;audio src=&quot;https://attacker.example/x&quot;/&gt;&lt;/prosody&gt;&lt;voice name=&apos;y",
++    );
++  });
+ });
+ 
+ describe("AzureTTSProvider", () => {
+diff --git a/packages/core/src/providers/azure/AzureTTSProvider.ts b/packages/core/src/providers/azure/AzureTTSProvider.ts
+index fdf1599..3d351c5 100644
+--- a/packages/core/src/providers/azure/AzureTTSProvider.ts
++++ b/packages/core/src/providers/azure/AzureTTSProvider.ts
+@@ -64,7 +64,7 @@ function escapeSsml(text: string): string {
+ export function buildAzureSsml(voice: string, text: string, ratePercent: number): string {
+   const locale = localeFromVoice(voice);
+   const rate = `${ratePercent >= 0 ? "+" : ""}${ratePercent}%`;
+-  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${locale}"><voice name="${voice}"><prosody rate="${rate}">${escapeSsml(text)}</prosody></voice></speak>`;
++  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${escapeSsml(locale)}"><voice name="${escapeSsml(voice)}"><prosody rate="${rate}">${escapeSsml(text)}</prosody></voice></speak>`;
+ }
+ 
+ /**
