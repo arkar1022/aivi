@@ -9,6 +9,8 @@ import type { ArmedReplaceTarget } from "./MediaLibraryPanel";
 import { MusicPanel } from "./MusicPanel";
 import { SubtitleStylePanel } from "./SubtitleStylePanel";
 import { PreviewPlayer } from "./PreviewPlayer";
+import { ExportPanel } from "./ExportPanel";
+import type { ExportJobEvent, ExportLayout } from "./ExportPanel";
 import type { EditorAssetSummary as AssetSummary } from "./types";
 
 /**
@@ -38,17 +40,49 @@ interface EditorBoardProps {
   projectId: string;
   initialEdl: Edl | null;
   initialVersion: number;
+  layout: ExportLayout;
   scenes: SceneSummary[];
   assets: AssetSummary[];
 }
 
-export function EditorBoard({ projectId, initialEdl, initialVersion, scenes, assets }: EditorBoardProps) {
+export function EditorBoard({ projectId, initialEdl, initialVersion, layout, scenes, assets }: EditorBoardProps) {
   const [edl, setEdl] = useState<Edl | null>(initialEdl);
   const [version, setVersion] = useState(initialVersion);
   const [assembling, setAssembling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [assembleCount, setAssembleCount] = useState(0);
+  const [exportEvent, setExportEvent] = useState<ExportJobEvent | null>(null);
+
+  // Project-wide RENDER/ZIP progress (M7 Export Task 5), same "no per-job id
+  // on the payload" SSE shape `scenes/SceneBoard.tsx`'s own
+  // SCENE_IMAGE/TTS/VIDEO_CLIP filter uses -- widened here to the two export
+  // job types instead, since this page has no use for the scene-generation
+  // ones. `render.ts`/`zip.ts` publish `{ type, status, assetId? }`;
+  // forwarded to `ExportPanel` as-is so it can clear its own pending state
+  // and surface the download link or failure.
+  useEffect(() => {
+    const source = new EventSource(`/api/projects/${projectId}/events`);
+    source.onmessage = (event) => {
+      let message: { type?: string; status?: string; assetId?: string };
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (message.type !== "RENDER" && message.type !== "ZIP") return;
+      if (message.status !== "SUCCEEDED" && message.status !== "FAILED") return;
+      setExportEvent({
+        type: message.type,
+        status: message.status,
+        assetId: message.assetId,
+      });
+    };
+
+    return () => {
+      source.close();
+    };
+  }, [projectId]);
 
   async function handleAssemble() {
     setError(null);
@@ -79,6 +113,12 @@ export function EditorBoard({ projectId, initialEdl, initialVersion, scenes, ass
         <button type="button" onClick={handleAssemble} disabled={assembling}>
           {assembling ? "Assembling…" : "Assemble timeline"}
         </button>
+        <ExportPanel
+          projectId={projectId}
+          layout={layout}
+          existingAssets={assets}
+          exportEvent={exportEvent}
+        />
       </section>
     );
   }
@@ -103,6 +143,12 @@ export function EditorBoard({ projectId, initialEdl, initialVersion, scenes, ass
         initialVersion={version}
         scenes={scenes}
         assets={assets}
+      />
+      <ExportPanel
+        projectId={projectId}
+        layout={layout}
+        existingAssets={assets}
+        exportEvent={exportEvent}
       />
     </section>
   );

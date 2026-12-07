@@ -63,6 +63,7 @@ export default async function EditorPage({ params }: { params: Promise<{ id: str
         projectId={projectId}
         initialEdl={parsedEdl.success ? parsedEdl.data : null}
         initialVersion={project.version}
+        layout={project.layout}
         scenes={scenes}
         assets={assets}
       />
