@@ -9,6 +9,7 @@ import { characterImagePayloadSchema, processCharacterImage } from "./processors
 import { sceneImagePayloadSchema, processSceneImage } from "./processors/sceneImage";
 import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "./processors/ttsFitCheck";
 import { videoClipPayloadSchema, processVideoClip } from "./processors/videoClip";
+import { renderPayloadSchema, processRender } from "./processors/render";
 
 /**
  * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). The `story`
@@ -92,6 +93,22 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
         // other queues above (never derived from the credential pool's
         // size; see this file's own `story` queue comment).
         { connection, concurrency: 4 },
+      );
+    } else if (name === "render") {
+      workers[name] = new Worker(
+        name,
+        async (job) => {
+          const payload = renderPayloadSchema.parse(job.data);
+          return processRender(payload, { prisma, publisher });
+        },
+        // `concurrency: 2` (not 4, every other queue's fixed value) --
+        // a render is CPU-bound local FFmpeg work, heavier per-job than
+        // every other queue's work, so a smaller concurrency is the
+        // deliberate, disclosed choice here, same reasoning as this file's
+        // own `story`/`video` queue comments about a fixed (not
+        // credential-pool-derived) concurrency, scaled down further for
+        // render's heavier per-job cost.
+        { connection, concurrency: 2 },
       );
     } else {
       workers[name] = new Worker(name, async () => undefined, { connection });
