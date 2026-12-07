@@ -10,7 +10,8 @@
     "test": "turbo run test",
     "lint": "turbo run lint",
     "seed": "tsx scripts/seed.ts",
-    "smoke:m1": "tsx scripts/smoke-m1.ts"
+    "smoke:m1": "tsx scripts/smoke-m1.ts",
+    "loadtest:m8": "tsx scripts/loadtest-m8.ts"
   },
   "devDependencies": {
     "turbo": "^2.3.0",
