@@ -80,6 +80,14 @@ export {
   normalizeToPng,
 } from "../media/imageProcessing";
 
+// Task 2 (M5 Video): §4.5/§8.2's ffprobe step + §8.3's Ken Burns last-resort
+// fallback, re-exported so apps/worker's video processor (a later M5 task)
+// can import them from the package root.
+export { probeVideo } from "../media/videoProbe";
+export type { VideoProbeResult } from "../media/videoProbe";
+export { renderKenBurns } from "../media/kenBurns";
+export type { KenBurnsOptions } from "../media/kenBurns";
+
 // Task 1 (M4 Voice): §6.2's Burmese text-normalisation pipeline, re-exported
 // so apps/worker's TTS processor (a later M4 task) can import it from the
 // package root.
