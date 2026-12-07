@@ -1,58 +1,69 @@
 # StoryReel — Status
 
-Milestone 6 (Editor) is complete and has passed its final branch
-review: the EDL (edit decision list) data model + pure assembly logic
-(implementing real scene-extend — 0.8× playback and hold-last-frame —
-closing M4's deferred `SCENE_EXTEND_NEEDED` gap), an assemble/save API
-surface reusing the project's existing optimistic-locking pattern, a
-timeline/editor UI (reorder, trim, undo/redo, autosave), a media
-library + Ken Burns "image to clip" action, a music library with
-ducking, subtitle styling, and a client-side HTML5 preview player. A
-2-lens track-end round (spec + standards — no R4/high-risk surface in
-this milestone) found 0 BLOCKER / 4 MAJOR / 4 MINOR: a real bug where
-reorder/trim never recomputed scene `start` times (so a reorder had no
-effect on playback order), a stale-closure bug in the preview player's
-clock loop, a triplicated type, and `docs/STATUS.md` itself not being
-updated for M6 — the first three fixed and re-checked ADDRESSED in
-code, the fourth closed by this rewrite. See
-`docs/rolepod/plans/2026-12-07-m6-editor.md`'s "Final branch review"
-section for the full trail. Milestones 1-5 remain complete per their
+Milestone 7 (Export) is complete and has passed its final branch
+review: a real FFmpeg render pipeline (concat/setpts/tpad for video,
+adelay+amix+real sidechaincompress ducking for audio, sharp+SVG
+subtitle-overlay PNGs composited via FFmpeg's `overlay` filter — the
+local FFmpeg build has no `ass`/`subtitles`/`drawtext` filter, confirmed
+via `ffmpeg -filters`), a ZIP export matching ARCHITECTURE.md §10's
+documented layout exactly, and an export options UI with SSE-driven
+progress. A 2-lens track-end round (spec + standards — no R4/
+high-risk surface in this milestone) found 1 BLOCKER / 4 MAJOR / 2
+MINOR: a triplicated S3-fetch helper, an orphaned-
+multipart-upload leak on a mid-build ZIP error, a stale "latest render"
+pick, a genuinely stale ZIP dedupe cache (regenerate an asset, re-export,
+silently got the old archive back), and a missing `{project-slug}/`
+top-level ZIP directory — all 5 fixed and re-checked ADDRESSED. See
+`docs/rolepod/plans/2026-12-07-m7-export.md`'s "Final branch review"
+section for the full trail. Milestones 1-6 remain complete per their
 own plans and review trails.
 
 ## What works
 
-### Milestone 6 (Editor)
+### Milestone 7 (Export)
 
-- **EDL schema + pure assembly/scene-extend logic** (Task 1):
-  `packages/core/src/schemas/edl.ts` transcribes ARCHITECTURE.md §9's
-  EDL JSON shape field-for-field, plus one disclosed extension
-  (`freezeTailSec`, for the hold-last-frame strategy). `assembleEdl`
-  builds a default EDL from each scene's selected assets and
-  implements §6.3 point 3's first two real scene-extend strategies
-  (0.8× speed, then hold-last-frame) — chaining a second clip is not
-  implemented (see Known gaps).
-- **EDL assemble/save + music upload routes** (Task 2): `POST
-  .../edl/assemble` and `PUT .../edl` reuse `PATCH /api/projects/:id`'s
-  exact optimistic-locking pattern (`version` check, `P2025` → 409
-  `VERSION_CONFLICT`). `POST .../music/upload` mirrors the existing
-  clip/audio upload routes for a manual `Asset(kind=MUSIC)`.
-- **Timeline/editor UI shell** (Task 3): `/projects/:id/editor` renders
-  the assembled EDL as a reorderable, trimmable scene list with
-  undo/redo (`useEdlHistory`, a pure `past`/`present`/`future` command
-  stack) and debounced autosave with non-destructive conflict handling.
-- **Media library + music + subtitle style panels** (Task 4): a Ken
-  Burns route (`POST .../media/ken-burns`) turns a still image into a
-  project-level library clip without touching any real video provider;
-  panels for swapping track assets, picking/uploading music with
-  gain/ducking controls, and editing subtitle style.
-- **Preview player** (Task 5): a client-side HTML5 compositor —
-  video track cycling (respecting `speed`/`freezeTailSec`), voice +
-  music audio tracks (music ducked under voice via a disclosed
-  flat-gain approximation, not real sidechain compression — that's
-  FFmpeg's job at render time, M7), and a DOM-overlaid subtitle cue.
+- **Subtitle overlay PNG renderer** (Task 1):
+  `packages/core/src/media/subtitleOverlay.ts`'s `renderSubtitleOverlayPng`
+  rasterizes a subtitle cue as a transparent PNG via `sharp`+SVG,
+  confirmed to shape Myanmar stacked conjuncts correctly against the
+  system's Noto Sans Myanmar font — the workaround for this dev
+  machine's FFmpeg build having no text-rendering filter at all.
+- **EDL-to-MP4 render filtergraph + executor** (Task 2):
+  `packages/core/src/media/renderEdl.ts`'s `renderEdl` builds one
+  single `-filter_complex` FFmpeg invocation: per-clip `trim`+`setpts`
+  (speed) + `tpad` (`freezeTailSec`) hard-cut `concat` for video;
+  `volume`+`adelay`+`amix` for voice; the same shape for music with
+  real `sidechaincompress` ducking against the voice track (not a flat
+  gain approximation); subtitle PNGs composited via time-gated
+  `overlay` filters. All transitions render as a hard-cut `concat`
+  (disclosed scope floor — real `xfade` crossfades are a follow-up).
+- **RENDER job processor + export route (MP4 path)** (Task 3):
+  `POST /api/projects/:id/export {type:"mp4"}` requires an assembled
+  EDL (400 `NO_EDL` otherwise), dedupes by a hash of the EDL + options,
+  and ends with a real `Asset(kind=RENDER)` + a `RENDER_READY`
+  JobEvent — this milestone's "notify" mechanism (see What's mocked).
+- **ZIP job processor + export route (ZIP path)** (Task 4):
+  `POST .../export {type:"zip"}` packages every project asset into
+  §10's documented layout (`manifest.json`, `story/`, `characters/`,
+  `references/`, `scenes/NNN/`, `audio/music/`, `subtitles/full.srt`+
+  `full.ass`, `render/final.mp4` only if a prior render exists), all
+  nested under one derived `{slugified-title}-{short-id}/` top-level
+  directory, streamed to S3 via `archiver` → `@aws-sdk/lib-storage`'s
+  multipart `Upload`. `archiver@8.0.0` turned out to have rewritten its
+  API (an ESM `ZipArchive` class, no classic factory function) —
+  discovered by reading the installed package's source directly, since
+  neither it nor `@types/archiver` documents this; typed via a local
+  ambient `.d.ts`.
+- **Export options UI** (Task 5): a resolution select (per-layout
+  sizes from §7), burn-subtitles/include-music toggles, and Export
+  MP4/ZIP buttons with SSE-driven progress and a download link via the
+  existing signed-URL asset route.
 
-### Milestones 1-5
+### Milestones 1-6
 
+- **M6 (Editor)**: EDL data model + real scene-extend, assemble/save
+  API, timeline UI, media library, music+ducking, subtitle styling,
+  preview player. See `docs/rolepod/plans/2026-12-07-m6-editor.md`.
 - **M5 (Video)**: real fal/Replicate/HF Space adapters, VIDEO_CLIP job
   (provider ladder → ffprobe validation → Ken Burns fallback), clip
   retry/upload/select UI. See `docs/rolepod/plans/2026-12-07-m5-video.md`.
@@ -104,7 +115,7 @@ pnpm --filter @storyreel/worker dev  # tsx watch src/index.ts
 # 6. Prove the M1 slice end to end
 pnpm run smoke:m1
 
-# 7. Try the full M2-M6 flow manually: sign in, visit /projects/new,
+# 7. Try the full M2-M7 flow manually: sign in, visit /projects/new,
 #    create a project, follow the wizard to /projects/:id/story
 #    ("Generate story"), approve characters, review scenes at
 #    /projects/:id/scenes, approve scenes, then /projects/:id/characters
@@ -113,7 +124,10 @@ pnpm run smoke:m1
 #    per scene, then visit /projects/:id/editor: "Assemble timeline",
 #    reorder/trim scenes, swap in a library asset, add a Ken Burns clip
 #    from a still image, pick/upload music with ducking, edit subtitle
-#    style, and preview playback — all on MOCK_PROVIDERS=true fixtures.
+#    style, preview playback, then use the Export panel to export an
+#    MP4 (verify burned subtitles, ducked music, a sped-up/frozen-tail
+#    scene) and a ZIP (verify the documented layout) — all on
+#    MOCK_PROVIDERS=true fixtures.
 ```
 
 Postgres is mapped to host port **5434** (not 5432 — a native, non-Docker
@@ -134,43 +148,54 @@ Azure, fal, Replicate, or HF Space credential has been supplied yet.
 The first time a user adds a real credential via the admin UI and
 flips `MOCK_PROVIDERS=false`, a smoke call against the real API should
 be the first thing done for whichever provider that is. OpenAI (story)
-has no adapter and no milestone currently assigned. M6's editor has no
-provider surface at all — it is pure data-model/UI work.
+has no adapter and no milestone currently assigned. M7's render/ZIP
+pipeline has no provider surface at all — it is pure local compute
+(FFmpeg, `sharp`, S3) with no credential involved. M7's "notifications"
+are scoped to the existing SSE/JobEvent channel only — no email/SMTP
+provider exists anywhere in this codebase.
 
 ## Known gaps
 
-Pulled from the M1-M6 plans' Follow-ups sections, not invented:
+Pulled from the M1-M7 plans' Follow-ups sections, not invented:
 
+- **`streamToBuffer`/`fetchAssetBytes` is still duplicated in
+  `sceneImage.ts`/`characterImage.ts`** (M7, surfaced by the
+  fix-verify re-check) — the M7 fix round only centralized the 3 files
+  its own BLOCKER named (`render.ts`/`zip.ts`/`videoClip.ts`); these
+  two were untouched.
+- **All transitions render as a hard-cut `concat`, never `xfade`**
+  (M7) — a disclosed scope floor; the EDL's `transition` field is
+  parsed but never read by the renderer.
+- **No real libass-based subtitle burning** (M7) — the PNG-overlay
+  approach works and is tested, but a specially-compiled FFmpeg (or
+  `infra/worker.Dockerfile`'s own image) could add real `ass`/
+  `subtitles` filter support later for fewer overlay passes.
+- **No golden-image CI check for Burmese subtitle shaping** (M7, §9's
+  own explicit instruction) — no CI harness exists yet to host one.
+- **Real email notification** (M7, §10/§15) — SSE/JobEvent only.
+- **No frame interpolation or upscaling** (M7, §7's "optional quality
+  steps") — the render encodes at the EDL's own fps/resolution only.
 - **`createSwapAssetCommand` (editor asset-replace) doesn't recompute
-  `start`** (M6, surfaced by the fix-verify re-check) — shares the same
-  bug class `createReorderScenesCommand`/`createTrimClipCommand` just
-  had fixed, but wasn't itself touched by that fix.
+  `start`** (M6, surfaced by its own fix-verify re-check) — shares the
+  bug class `createReorderScenesCommand`/`createTrimClipCommand` had
+  fixed, but wasn't itself touched by that fix.
 - **The EDL `transition` field is schema-only** (M6, §9) —
-  `assembleEdl` never sets one and no UI edits it.
-- **No per-clip voice-track volume UI** (M6, §9's "per-clip volume") —
-  only the music track exposes `gainDb` today.
-- **Subtitle cue `text`/`start`/`end` aren't editable** (M6, §9's
-  "text/subtitle editing") — only `subtitleStyles.default` is.
+  `assembleEdl` never sets one.
+- **No per-clip voice-track volume UI** (M6, §9's "per-clip volume").
+- **Subtitle cue `text`/`start`/`end` aren't editable** (M6, §9) — only
+  `subtitleStyles.default` is.
 - **3 pre-existing retry-route test files** (`audio/retry`,
   `image/retry`, `clip/retry`) delete `Job` rows without deleting
   dependent `JobEvent` rows first in `afterAll`, causing a
   `JobEvent_jobId_fkey` violation only under full-suite parallelism
   (pass in isolation) — a real, fixable test-isolation gap, not
-  introduced by M6.
+  introduced by any single milestone, confirmed to predate M6 and M7.
 - **Chain-a-second-clip** (M6, §6.3 point 3's third scene-extend
-  strategy) is not implemented — needs a second real generation call
-  per extended scene.
-- **`freezeTailSec` isn't honored by any real renderer yet** (M6) — the
-  EDL field exists and is previewed client-side, but M7's FFmpeg
-  render task will need to hold the last frame for real.
+  strategy) is not implemented.
 - **No real thumbnail-generation pass** (M6) — the timeline shows a
   colored block + label per clip instead of an extracted frame.
-- **Preview ducking is a flat gain reduction, not real sidechain
-  compression** (M6) — acceptable for a preview; FFmpeg's
-  `sidechaincompress` is the real mix at render time (M7).
 - **Automated face/limb-warp detection + seed-retry** (M5, §14) — no
-  vision QA pass exists; `probeVideo` only checks duration/fps/
-  resolution, not visual content.
+  vision QA pass exists.
 - **HF Space health-check cron** (M5, §8.4) — `checkContract` exists
   as a callable method but nothing calls it on a schedule yet.
 - **No real smoke-test against fal/Replicate/HF Space's actual APIs**
@@ -178,16 +203,14 @@ Pulled from the M1-M6 plans' Follow-ups sections, not invented:
   credential and `MOCK_PROVIDERS=false`.
 - **`MockVideoProvider`'s fixture isn't decodable video** (M5).
 - **`VIDEO_PROVIDER_ORDER` has no env override** (M5, §4.5).
-- **Clip `inputHash` is keyed on the raw `motionPrompt` only** (M5) —
-  a camera-only or style-only edit won't bust the clip cache.
+- **Clip `inputHash` is keyed on the raw `motionPrompt` only** (M5).
 - **`videoProviders.test.ts`'s lease-release-on-throw path is
   untested** (M5) — code correct by inspection, coverage gap only.
 - **Real VO-budget calibration** is still blocked on a real Azure
   credential; `VO_MAX_UNITS_PER_SCENE = 14` remains a placeholder.
 - **`ALLOW_SCENE_EXTEND` has no config/env wiring** — `decideFitAction`
   accepts it as a parameter but nothing sets it true yet (M6's
-  `assembleEdl` implements the extend logic independent of this flag,
-  at EDL-assembly time rather than inside the FIT_CHECK job).
+  `assembleEdl` implements the extend logic independent of this flag).
 - **`EdgeTTSProvider` never honors a WAV format request** — always
   emits MP3.
 - **`MockTTSProvider`'s fixture isn't decodable audio**.
@@ -198,8 +221,9 @@ Pulled from the M1-M6 plans' Follow-ups sections, not invented:
   safety block** (M3) are not built.
 - **Credential health-check cron** (§8.1) is not built.
 - **No 720p-tier processed scene-image variant** (M3).
-- **Worker concurrency is a fixed `4`** (M3), not dynamically derived
-  from enabled-credential count.
+- **Worker concurrency is a fixed `4`** (M3, M4, M5) or **`2`** (M7's
+  `render`/`zip` queues — CPU-bound local compute, not an external API
+  call), not dynamically derived from enabled-credential count.
 - **The two "approve" routes** (M2) still live outside the `/api` tree.
 - **No relational `Setting` model** (M2).
 - **Scene-edit staleness marking** (§5) is still only a code comment.
@@ -213,21 +237,26 @@ Pulled from the M1-M6 plans' Follow-ups sections, not invented:
 - Rate limiting per user, moderation pipeline, budget cap enforcement
   are scheduled for M8 Hardening.
 
-## Next milestone plan (M7 Export, per ARCHITECTURE.md §15)
+## Next milestone plan (M8 Hardening, per ARCHITECTURE.md §15)
 
-M7 renders the assembled EDL into real deliverables:
+M8 is the final milestone — production-readiness work across the whole
+system rather than a new pipeline stage:
 
-- **FFmpeg render**: build a real filtergraph from the EDL
-  (`concat`/`xfade` for video, `adelay`+`amix` for voice, real
-  `sidechaincompress` for music ducking — replacing M6 preview's flat
-  approximation, `ass` filter for subtitles with Noto Sans Myanmar via
-  libass/HarfBuzz for correct Myanmar shaping) — a `RENDER` job
-  producing `Asset(kind=RENDER)`, honoring `freezeTailSec` for real
-  this time.
-- **ZIP export**: package raw assets per §10's documented layout
-  (manifest, story, characters, scenes, audio, subtitles, render),
-  streamed to S3 via multipart upload for large projects.
-- **Notifications**: email/notify when a long-running render or ZIP
-  job finishes.
-- **Export options UI**: resolution, burned subtitles on/off, music
-  on/off, per §10.
+- **Budgets**: enforce `Project.budgetCapUsd` against `UsageLedger`
+  spend, pausing/blocking further generation once exceeded.
+- **Moderation**: a content-safety check on generated text/images
+  before they reach the user (§12).
+- **Rate limits**: per-user request throttling (§12) — currently
+  unenforced anywhere in this codebase.
+- **Observability**: real structured logging/metrics/tracing beyond
+  today's `JobEvent` rows and ad hoc `console.error` calls.
+- **Load test**: 10 concurrent projects end-to-end, per §15's own
+  stated bar.
+- **Burmese QA pass**: a real human/automated review of Burmese text
+  quality across the whole pipeline (normalization, subtitles, TTS
+  pronunciation) — the first milestone where this is the explicit
+  focus rather than a side effect of another feature.
+- Likely also closes out several long-standing Known Gaps above
+  (credential health-check cron, `ALLOW_SCENE_EXTEND` wiring, the
+  shared test-isolation `JobEvent`/`Job` cleanup-order bug) as cheap
+  wins alongside the hardening work itself.
