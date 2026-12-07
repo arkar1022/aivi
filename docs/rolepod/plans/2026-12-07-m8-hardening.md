@@ -197,7 +197,27 @@ Default: a failing **Command** → debug-issue (reproduce → minimal fix → re
 
 - Task 7 (`adff379`): Burmese QA pass, real stacked-conjunct syllable-overcount bug found+fixed, core 206/206 green, lint clean gate: soft · tests 13 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-07-m8-hardening/task-07.md
 
+## Final branch review
+
+Track-end review (one sequential track, 7 tasks + 2 unplanned Lead fixes, R4-holding — Task 3's `OpenAIModerationProvider`, Task 5's health-check cron): diff `0e2c003...c7d44d5` (59 files, 3117 insertions), hash `6b196dc4807a59f74e96e55827a99f2a94bf1c4a`.
+
+Round 1 — `rolepod-reviewer` × 3 (Lite mode's R4 set: spec + standards + security, checklist depth):
+- spec: APPROVED-WITH-NITS — 0 blocker / 0 major / 1 minor (a stale `docs/STATUS.md` line, closed by this milestone's own rewrite below). Report: `.rolepod/evidence/review/m8-hardening-task7-spec.md`.
+- standards: APPROVED-WITH-NITS — 0 blocker / 3 major / 2 minor. MAJORs: two ad hoc `console.error` call sites outside Task 4's own grep-scoped migration (`updateJobStatus`, the health-check cron); `render.ts`/`zip.ts` dropping `errorCode` on failure, unlike the other 6 processors; `logger.test.ts`'s redact test exercising a throwaway instance instead of the real exported `logger`. Report: `.rolepod/evidence/review/m8-hardening-task7-standards.md`.
+- security: APPROVED-WITH-NITS — 0 blocker / 1 major / 1 minor. The two named R4 surfaces (moderation adapter, health-check cron) were clean on every checklist item. MAJOR: the pre-existing `scenes/[sid]/{image,clip,audio}/retry` routes created a real paid Job with no `checkBudget`/`checkConcurrentPipelines` gate at all — a genuine abuse-resistance gap this milestone's own spot-check instruction surfaced, since a retry is exactly as much a job-creation route as the four Task 1/2 explicitly gated. Report: `.rolepod/evidence/review/m8-hardening-task7-security.md`.
+
+Fix round: `ce3d3c1` — all three retry routes now gate on budget then concurrent-pipelines, identical to the four already-gated routes; `updateJobStatus` and the health-check cron now log via the structured logger; `render.ts`/`zip.ts` now compute and persist `errorCode` on failure (which also surfaced and fixed a real unhandled-promise-rejection bug in `zip.ts`'s archive-destroy path); `logger.ts` gained a `createLogger(stream?)` factory so its own redact test exercises the real configuration. worker 51/51 + web 180/180 green, lint/tsc clean.
+
+Round 2 re-check — fresh `rolepod-reviewer`, delta only: APPROVED, all 4 MAJORs ADDRESSED, 0 open, no new break (including a careful trace of the subtle `zip.ts` promise fix). Report: `.rolepod/evidence/review/m8-hardening-task7-r2.md`.
+
+**Ruling:** every self-disclosed MINOR (mockVideoProvider's landscape-only fixture sizing; the small `usedProviderId` capture duplicated across 3 processors; the check-then-act race in `budget.ts`/`rateLimit.ts`; the stale STATUS.md line) — parked as Follow-ups below, real-but-non-blocking. Track closed: 0 BLOCKER / 0 MAJOR open. **This closes M8, the final milestone — all 8 milestones from ARCHITECTURE.md §15 are now complete.**
+
 ## Follow-ups
+- `mockVideoProvider.ts`'s fixture always sizes to `landscape` regardless of the requested layout (test-fixture-only, no production effect).
+- A small 3-line `usedProviderId` capture pattern is duplicated across `characterImage.ts`/`sceneImage.ts`/`videoClip.ts` to recover a provider id for `recordUsage` — `runWithProviders` itself returning the winning provider's id directly would remove it.
+- `checkBudget`/`checkConcurrentPipelines` are check-then-act with no transactional lock — a narrow timing race could allow a brief overshoot of a stated cap/limit under concurrent requests from the same user.
+- Whether `export/route.ts`'s MP4/ZIP job creation needs the same budget/rate-limit gate was raised but not resolved (archiving/rendering already-paid assets, arguably no new provider spend) — an open product question, not a confirmed finding.
+- `streamToBuffer`/`fetchAssetBytes` centralization (carried from M7) still doesn't cover `sceneImage.ts`/`characterImage.ts`.
 - Real email notification (carried from M7) — still SSE/JobEvent only.
 - A real golden-image CI check for Burmese subtitle shaping (carried from M7) — no CI harness exists yet to host one.
 - Real libass-based subtitle burning, frame interpolation/upscaling, real `xfade` transitions (carried from M7).
