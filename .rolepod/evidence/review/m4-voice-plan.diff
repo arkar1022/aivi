@@ -1,0 +1,4410 @@
+ .rolepod/evidence/phase-log.jsonl                  |  12 +
+ .../[id]/scenes/[sid]/audio/retry/route.test.ts    | 198 +++++++++
+ .../[id]/scenes/[sid]/audio/retry/route.ts         |  84 ++++
+ .../[id]/scenes/[sid]/audio/select/route.test.ts   | 228 +++++++++++
+ .../[id]/scenes/[sid]/audio/select/route.ts        |  57 +++
+ .../[id]/scenes/[sid]/audio/upload/route.test.ts   | 200 +++++++++
+ .../[id]/scenes/[sid]/audio/upload/route.ts        |  81 ++++
+ .../src/app/api/projects/[id]/scenes/run/route.ts  | 130 ++++--
+ apps/web/src/app/api/projects/route.test.ts        | 119 ++++++
+ .../src/app/projects/[id]/scenes/SceneBoard.tsx    | 237 ++++++++++-
+ apps/web/src/app/projects/[id]/scenes/page.tsx     |   9 +-
+ apps/web/src/lib/queueClient.ts                    |  10 +
+ apps/worker/src/index.ts                           |  10 +
+ apps/worker/src/processors/ttsFitCheck.test.ts     | 339 +++++++++++++++
+ apps/worker/src/processors/ttsFitCheck.ts          | 456 +++++++++++++++++++++
+ apps/worker/src/providers/ttsProviders.test.ts     | 131 ++++++
+ apps/worker/src/providers/ttsProviders.ts          | 151 +++++++
+ packages/core/package.json                         |   3 +
+ packages/core/src/pipeline/fitStrategy.test.ts     |  91 ++++
+ packages/core/src/pipeline/fitStrategy.ts          |  56 +++
+ .../src/providers/azure/AzureTTSProvider.test.ts   | 201 +++++++++
+ .../core/src/providers/azure/AzureTTSProvider.ts   | 206 ++++++++++
+ .../src/providers/edge/EdgeTTSProvider.test.ts     | 171 ++++++++
+ .../core/src/providers/edge/EdgeTTSProvider.ts     | 159 +++++++
+ packages/core/src/schemas/index.ts                 |   1 +
+ packages/core/src/schemas/voFit.test.ts            |  26 ++
+ packages/core/src/schemas/voFit.ts                 |  26 ++
+ packages/core/src/text/burmeseNormalize.test.ts    |  73 ++++
+ packages/core/src/text/burmeseNormalize.ts         | 136 ++++++
+ packages/core/src/text/burmeseSyllables.test.ts    |   6 +
+ packages/core/src/text/burmeseSyllables.ts         |  37 +-
+ packages/core/src/types/index.ts                   |  21 +
+ packages/core/src/types/myanmar-tools.d.ts         |  20 +
+ 33 files changed, 3635 insertions(+), 50 deletions(-)
+diff --git a/.rolepod/evidence/phase-log.jsonl b/.rolepod/evidence/phase-log.jsonl
+index 2bdaf44..1ca78e0 100644
+--- a/.rolepod/evidence/phase-log.jsonl
++++ b/.rolepod/evidence/phase-log.jsonl
+@@ -61,10 +61,22 @@
+ {"ts":"2026-12-07T05:20:00+07:00","phase":"review","verdict":"REJECTED","blockers":0}
+ {"ts": "2026-12-07T05:10:16+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
+ {"ts": "2026-12-07T05:15:24+00:00", "phase": "gate", "decision": "soft", "tests": 12, "risk": 0, "reviewers": 0, "strong": 0, "head": "fb5bcbe59ab2297a157c733b6056dac49ee5c376"}
+ {"ts": "2026-12-07T05:15:44+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-reviewer", "name": "?", "model": "inherit", "override": "none"}
+ {"ts": "2026-12-07T05:18:34+00:00", "phase": "gate", "decision": "soft", "tests": 5, "risk": 0, "reviewers": 1, "strong": 0, "head": "8eea779b0fb3d3e0189edf566e421a020a1c81c8"}
+ {"ts":"2026-12-07T12:15:00+07:00","phase":"review","verdict":"REJECTED","blockers":0}
+ {"ts": "2026-12-07T05:18:40+00:00", "phase": "gate", "decision": "soft", "tests": 4, "risk": 0, "reviewers": 0, "strong": 0, "head": "fa5f2fca810c65ba16f206b0943876c70310539b"}
+ {"ts": "2026-12-07T05:18:54+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-reviewer", "name": "?", "model": "inherit", "override": "none"}
+ {"ts": "2026-12-07T05:19:25+00:00", "phase": "gate", "decision": "soft", "tests": 4, "risk": 0, "reviewers": 1, "strong": 0, "head": "22952bfe061927154b554bb6b7993b6b0b9c578b"}
+ {"ts":"2026-12-07T12:22:00+07:00","phase":"review","verdict":"APPROVED","blockers":0}
++{"ts": "2026-12-07T05:24:59+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
++{"ts": "2026-12-07T05:30:56+00:00", "phase": "gate", "decision": "soft", "tests": 8, "risk": 0, "reviewers": 0, "strong": 0, "head": "28abcfe6228364f7a214c3d8e0acd74aafced677"}
++{"ts": "2026-12-07T05:31:15+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
++{"ts": "2026-12-07T05:33:36+00:00", "phase": "gate", "decision": "soft", "tests": 8, "risk": 0, "reviewers": 0, "strong": 0, "head": "deb14540875fad44e3c6e9a96cbd1143c911f6ab"}
++{"ts": "2026-12-07T05:33:58+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
++{"ts": "2026-12-07T05:45:17+00:00", "phase": "gate", "decision": "soft", "tests": 12, "risk": 0, "reviewers": 0, "strong": 0, "head": "5ef2ec312fd2bec0caa8e1b97aabb22dce229c7a"}
++{"ts": "2026-12-07T05:45:40+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
++{"ts": "2026-12-07T05:57:46+00:00", "phase": "gate", "decision": "soft", "tests": 26, "risk": 0, "reviewers": 0, "strong": 0, "head": "9e6eff6f8cb2c7de76796d6a1dc63553010ae0f5"}
++{"ts": "2026-12-07T05:58:04+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
++{"ts": "2026-12-07T06:01:56+00:00", "phase": "gate", "decision": "soft", "tests": 10, "risk": 0, "reviewers": 0, "strong": 0, "head": "af8eeb138b638506a83d4eb15c195d5d8975d20a"}
++{"ts": "2026-12-07T06:02:14+00:00", "phase": "dispatch", "cli": "claude", "tool": "Agent", "provenance": "hook-auto", "lead_model": "claude-sonnet-5", "lead_class": "balanced", "agent_type": "rolepod:rolepod-builder", "name": "?", "model": "inherit", "override": "none"}
++{"ts": "2026-12-07T06:05:04+00:00", "phase": "gate", "decision": "soft", "tests": 4, "risk": 0, "reviewers": 0, "strong": 0, "head": "88daf806bfaa3e0c5de0768ae016fb6fe90c1f77"}
+diff --git a/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/retry/route.test.ts b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/retry/route.test.ts
+new file mode 100644
+index 0000000..f41fd2a
+--- /dev/null
++++ b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/retry/route.test.ts
+@@ -0,0 +1,198 @@
++import { randomUUID } from "node:crypto";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
++import { NextRequest } from "next/server";
++import { prisma } from "@storyreel/db";
++
++import { POST as retrySceneAudio } from "./route";
++
++vi.mock("../../../../../../../../auth", () => ({ auth: vi.fn() }));
++import { auth } from "../../../../../../../../auth";
++const mockAuth = vi.mocked(auth);
++
++/**
++ * Route-handler integration test against live Postgres + Redis (brief's
++ * Command: `pnpm --filter @storyreel/web test`), same shape as
++ * `image/retry/route.test.ts`.
++ *
++ * Covers the brief's Test/evidence line for `retry`: 200 + persisted
++ * effect (a fresh, non-deduped Job), 404 cross-user, 404 for a
++ * foreign-project `sid`.
++ */
++describe("POST /api/projects/:id/scenes/:sid/audio/retry", () => {
++  let userId: string;
++  let projectId: string;
++  let sceneId: string;
++
++  beforeAll(async () => {
++    userId = randomUUID();
++    await prisma.user.create({
++      data: { id: userId, email: `${userId}@example.test`, role: "USER" },
++    });
++
++    projectId = randomUUID();
++    await prisma.project.create({
++      data: {
++        id: projectId,
++        userId,
++        title: "Task 5 audio retry test project",
++        status: "CHARACTERS_READY",
++        layout: "LANDSCAPE",
++        style: "2D cartoon",
++        targetSeconds: 30,
++        genre: "folk tale",
++        audience: "kids",
++        brief: "A test brief",
++      },
++    });
++
++    sceneId = randomUUID();
++    await prisma.scene.create({
++      data: {
++        id: sceneId,
++        projectId,
++        index: 0,
++        act: 1,
++        durationSec: 5,
++        characterSlugs: [],
++        setting: "A forest clearing",
++        voiceover: "Original voiceover",
++        imagePrompt: "Original image prompt",
++        motionPrompt: "Original motion prompt",
++        shotType: "wide",
++        mood: "calm",
++        imageStatus: "PENDING",
++        clipStatus: "PENDING",
++        audioStatus: "PENDING",
++      },
++    });
++  });
++
++  afterAll(async () => {
++    await prisma.job.deleteMany({ where: { projectId } });
++    await prisma.scene.deleteMany({ where: { projectId } });
++    await prisma.project.deleteMany({ where: { id: projectId } });
++    await prisma.user.deleteMany({ where: { id: userId } });
++    await prisma.$disconnect();
++  });
++
++  it("rejects an unauthenticated POST with 401", async () => {
++    mockAuth.mockResolvedValueOnce(null as never);
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/retry`, {
++      method: "POST",
++      body: JSON.stringify({}),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await retrySceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res.status).toBe(401);
++  });
++
++  it("enqueues a fresh, non-deduped Job and optionally updates voiceover (200)", async () => {
++    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++
++    const req1 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/retry`, {
++      method: "POST",
++      body: JSON.stringify({ editVoiceover: "A new edited voiceover" }),
++      headers: { "content-type": "application/json" },
++    });
++    const res1 = await retrySceneAudio(req1, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res1.status).toBe(202);
++    const body1 = await res1.json();
++    expect(body1.job.sceneId).toBe(sceneId);
++    expect(body1.job.type).toBe("TTS");
++
++    const sceneAfterFirst = await prisma.scene.findUnique({ where: { id: sceneId } });
++    expect(sceneAfterFirst?.voiceover).toBe("A new edited voiceover");
++    expect(sceneAfterFirst?.audioStatus).toBe("QUEUED");
++
++    // A second retry call (no editVoiceover) must enqueue a SECOND, distinct
++    // Job -- never deduped against the first retry's idempotency key, unlike
++    // `scenes/run/route.ts`'s first-generation path.
++    const req2 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/retry`, {
++      method: "POST",
++      body: JSON.stringify({}),
++      headers: { "content-type": "application/json" },
++    });
++    const res2 = await retrySceneAudio(req2, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res2.status).toBe(202);
++    const body2 = await res2.json();
++    expect(body2.job.id).not.toBe(body1.job.id);
++
++    const jobs = await prisma.job.findMany({ where: { sceneId, type: "TTS" } });
++    expect(jobs.length).toBe(2);
++    expect(new Set(jobs.map((j) => j.idempotencyKey)).size).toBe(2);
++  });
++
++  it("returns 404 (not 403) when a second user requests another user's scene", async () => {
++    const otherUserId = randomUUID();
++    await prisma.user.create({
++      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
++    });
++    try {
++      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
++      const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/retry`, {
++        method: "POST",
++        body: JSON.stringify({}),
++        headers: { "content-type": "application/json" },
++      });
++
++      const res = await retrySceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++      expect(res.status).toBe(404);
++      const body = await res.json();
++      expect(body.error).toBe("NOT_FOUND");
++    } finally {
++      await prisma.user.deleteMany({ where: { id: otherUserId } });
++    }
++  });
++
++  it("returns 404 for a sid that belongs to a different project", async () => {
++    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++    const otherProjectId = randomUUID();
++    await prisma.project.create({
++      data: {
++        id: otherProjectId,
++        userId,
++        title: "Other project",
++        status: "CHARACTERS_READY",
++        layout: "LANDSCAPE",
++        style: "2D cartoon",
++        targetSeconds: 30,
++        genre: "folk tale",
++        audience: "kids",
++        brief: "A test brief",
++      },
++    });
++    const otherSceneId = randomUUID();
++    await prisma.scene.create({
++      data: {
++        id: otherSceneId,
++        projectId: otherProjectId,
++        index: 0,
++        act: 1,
++        durationSec: 5,
++        characterSlugs: [],
++        setting: "Another setting",
++        voiceover: "v",
++        imagePrompt: "p",
++        motionPrompt: "m",
++        imageStatus: "PENDING",
++        clipStatus: "PENDING",
++        audioStatus: "PENDING",
++      },
++    });
++
++    try {
++      const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${otherSceneId}/audio/retry`, {
++        method: "POST",
++        body: JSON.stringify({}),
++        headers: { "content-type": "application/json" },
++      });
++
++      const res = await retrySceneAudio(req, { params: Promise.resolve({ id: projectId, sid: otherSceneId }) });
++      expect(res.status).toBe(404);
++    } finally {
++      await prisma.scene.deleteMany({ where: { projectId: otherProjectId } });
++      await prisma.project.deleteMany({ where: { id: otherProjectId } });
++    }
++  });
++});
+diff --git a/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/retry/route.ts b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/retry/route.ts
+new file mode 100644
+index 0000000..537075e
+--- /dev/null
++++ b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/retry/route.ts
+@@ -0,0 +1,84 @@
++import { randomUUID, createHash } from "node:crypto";
++import { NextRequest, NextResponse } from "next/server";
++import { z } from "zod";
++import { prisma } from "@storyreel/db";
++import { auth } from "../../../../../../../../auth";
++import { getTtsQueue } from "../../../../../../../../lib/queueClient";
++import { requireProjectOwner } from "../../../../../../../../lib/requireProjectAccess";
++
++/**
++ * POST /api/projects/:id/scenes/:sid/audio/retry (ARCHITECTURE.md §11
++ * `{ editVoiceover? }`; mirrors `image/retry/route.ts`'s own shape, swapped
++ * to the `audio` slot per task-05's brief: `editVoiceover` -> `TTS` Job on
++ * `getTtsQueue()`).
++ * `requireProjectOwner` runs against the route's own `:id`, then the
++ * `Scene` lookup is scoped to that same project id (`sid` from another
++ * project 404s), matching `scenes/[sid]/route.ts`'s PATCH and the image
++ * routes.
++ *
++ * When `editVoiceover` is present, `Scene.voiceover` is updated before
++ * re-enqueueing so the next `processTtsFitCheck` run builds its synthesis
++ * from the edited text. Like `image/retry/route.ts`, the idempotency key is
++ * a fresh `randomUUID()` per call so this retry is NEVER deduped against a
++ * prior Job, and the enqueued payload carries `forceRegenerate: true` so
++ * `ttsFitCheck.ts`'s own inputHash dedupe is skipped on this path too.
++ * Enqueues via `queueClient.ts`'s `getTtsQueue()` singleton (task-04), never
++ * a fresh `Queue`/connection per request.
++ */
++const bodySchema = z.object({
++  editVoiceover: z.string().optional(),
++});
++
++export async function POST(
++  req: NextRequest,
++  { params }: { params: Promise<{ id: string; sid: string }> },
++) {
++  const session = await auth();
++  if (!session?.user?.id) {
++    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
++  }
++
++  const { id: projectId, sid: sceneId } = await params;
++  const access = await requireProjectOwner(projectId, session.user.id);
++  if (!access.ok) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: access.status });
++  }
++
++  const scene = await prisma.scene.findUnique({ where: { id: sceneId, projectId } });
++  if (!scene) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
++  }
++
++  const parsed = bodySchema.safeParse(await req.json().catch(() => ({})));
++  if (!parsed.success) {
++    return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
++  }
++
++  if (parsed.data.editVoiceover !== undefined) {
++    await prisma.scene.update({ where: { id: sceneId }, data: { voiceover: parsed.data.editVoiceover } });
++  }
++
++  await prisma.scene.update({ where: { id: sceneId }, data: { audioStatus: "QUEUED" } });
++
++  const idempotencyKey = createHash("sha256")
++    .update(`TTS:${sceneId}:${randomUUID()}`)
++    .digest("hex");
++
++  const jobId = randomUUID();
++  const job = await prisma.job.create({
++    data: {
++      id: jobId,
++      projectId,
++      sceneId,
++      type: "TTS",
++      status: "QUEUED",
++      maxAttempts: 4,
++      idempotencyKey,
++    },
++  });
++
++  const queue = getTtsQueue();
++  await queue.add("tts-job", { jobId, projectId, sceneId, forceRegenerate: true });
++
++  return NextResponse.json({ job }, { status: 202 });
++}
+diff --git a/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/select/route.test.ts b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/select/route.test.ts
+new file mode 100644
+index 0000000..b244b62
+--- /dev/null
++++ b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/select/route.test.ts
+@@ -0,0 +1,228 @@
++import { randomUUID } from "node:crypto";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
++import { NextRequest } from "next/server";
++import { prisma } from "@storyreel/db";
++
++import { POST as selectSceneAudio } from "./route";
++
++vi.mock("../../../../../../../../auth", () => ({ auth: vi.fn() }));
++import { auth } from "../../../../../../../../auth";
++const mockAuth = vi.mocked(auth);
++
++/**
++ * Route-handler integration test against live Postgres (brief's Command:
++ * `pnpm --filter @storyreel/web test`), same shape as
++ * `image/select/route.test.ts`.
++ *
++ * Covers the brief's Test/evidence line for `select`: 200 + persisted
++ * `selectedAudioId`, 404 cross-user, 404 for an `assetId` belonging to a
++ * different scene.
++ */
++describe("POST /api/projects/:id/scenes/:sid/audio/select", () => {
++  let userId: string;
++  let projectId: string;
++  let sceneId: string;
++  let otherSceneId: string;
++  let assetId: string;
++  let otherSceneAssetId: string;
++  let nonAudioAssetId: string;
++
++  beforeAll(async () => {
++    userId = randomUUID();
++    await prisma.user.create({
++      data: { id: userId, email: `${userId}@example.test`, role: "USER" },
++    });
++
++    projectId = randomUUID();
++    await prisma.project.create({
++      data: {
++        id: projectId,
++        userId,
++        title: "Task 5 audio select test project",
++        status: "CHARACTERS_READY",
++        layout: "LANDSCAPE",
++        style: "2D cartoon",
++        targetSeconds: 30,
++        genre: "folk tale",
++        audience: "kids",
++        brief: "A test brief",
++      },
++    });
++
++    sceneId = randomUUID();
++    await prisma.scene.create({
++      data: {
++        id: sceneId,
++        projectId,
++        index: 0,
++        act: 1,
++        durationSec: 5,
++        characterSlugs: [],
++        setting: "A forest clearing",
++        voiceover: "v",
++        imagePrompt: "p",
++        motionPrompt: "m",
++        imageStatus: "SUCCEEDED",
++        clipStatus: "PENDING",
++        audioStatus: "SUCCEEDED",
++      },
++    });
++
++    otherSceneId = randomUUID();
++    await prisma.scene.create({
++      data: {
++        id: otherSceneId,
++        projectId,
++        index: 1,
++        act: 1,
++        durationSec: 5,
++        characterSlugs: [],
++        setting: "A meadow",
++        voiceover: "v2",
++        imagePrompt: "p2",
++        motionPrompt: "m2",
++        imageStatus: "SUCCEEDED",
++        clipStatus: "PENDING",
++        audioStatus: "SUCCEEDED",
++      },
++    });
++
++    assetId = randomUUID();
++    await prisma.asset.create({
++      data: {
++        id: assetId,
++        projectId,
++        sceneId,
++        kind: "AUDIO",
++        source: "GENERATED",
++        storageKey: `projects/${projectId}/scenes/${sceneId}/take.mp3`,
++        mime: "audio/mpeg",
++        inputHash: "hash1",
++        params: {},
++        version: 1,
++      },
++    });
++
++    otherSceneAssetId = randomUUID();
++    await prisma.asset.create({
++      data: {
++        id: otherSceneAssetId,
++        projectId,
++        sceneId: otherSceneId,
++        kind: "AUDIO",
++        source: "GENERATED",
++        storageKey: `projects/${projectId}/scenes/${otherSceneId}/take.mp3`,
++        mime: "audio/mpeg",
++        inputHash: "hash2",
++        params: {},
++        version: 1,
++      },
++    });
++
++    nonAudioAssetId = randomUUID();
++    await prisma.asset.create({
++      data: {
++        id: nonAudioAssetId,
++        projectId,
++        sceneId,
++        kind: "SCENE_IMAGE",
++        source: "GENERATED",
++        storageKey: `projects/${projectId}/scenes/${sceneId}/take.png`,
++        mime: "image/png",
++        inputHash: "hash3",
++        params: {},
++        version: 1,
++      },
++    });
++  });
++
++  afterAll(async () => {
++    await prisma.asset.deleteMany({ where: { projectId } });
++    await prisma.scene.deleteMany({ where: { projectId } });
++    await prisma.project.deleteMany({ where: { id: projectId } });
++    await prisma.user.deleteMany({ where: { id: userId } });
++    await prisma.$disconnect();
++  });
++
++  it("rejects an unauthenticated POST with 401", async () => {
++    mockAuth.mockResolvedValueOnce(null as never);
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/select`, {
++      method: "POST",
++      body: JSON.stringify({ assetId }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await selectSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res.status).toBe(401);
++  });
++
++  it("selects the asset and persists selectedAudioId (200)", async () => {
++    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/select`, {
++      method: "POST",
++      body: JSON.stringify({ assetId }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await selectSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res.status).toBe(200);
++    const body = await res.json();
++    expect(body.scene.selectedAudioId).toBe(assetId);
++
++    const row = await prisma.scene.findUnique({ where: { id: sceneId } });
++    expect(row?.selectedAudioId).toBe(assetId);
++  });
++
++  it("returns 404 when assetId belongs to a different scene", async () => {
++    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/select`, {
++      method: "POST",
++      body: JSON.stringify({ assetId: otherSceneAssetId }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await selectSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res.status).toBe(404);
++    const body = await res.json();
++    expect(body.error).toBe("NOT_FOUND");
++  });
++
++  it("returns 404 when assetId belongs to the scene but is not kind=AUDIO", async () => {
++    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/select`, {
++      method: "POST",
++      body: JSON.stringify({ assetId: nonAudioAssetId }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await selectSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res.status).toBe(404);
++    const body = await res.json();
++    expect(body.error).toBe("NOT_FOUND");
++  });
++
++  it("returns 404 (not 403) when a second user requests another user's scene", async () => {
++    const otherUserId = randomUUID();
++    await prisma.user.create({
++      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
++    });
++    try {
++      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
++      const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/select`, {
++        method: "POST",
++        body: JSON.stringify({ assetId }),
++        headers: { "content-type": "application/json" },
++      });
++
++      const res = await selectSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++      expect(res.status).toBe(404);
++      const body = await res.json();
++      expect(body.error).toBe("NOT_FOUND");
++    } finally {
++      await prisma.user.deleteMany({ where: { id: otherUserId } });
++    }
++  });
++});
+diff --git a/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/select/route.ts b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/select/route.ts
+new file mode 100644
+index 0000000..2dd4d67
+--- /dev/null
++++ b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/select/route.ts
+@@ -0,0 +1,57 @@
++import { NextRequest, NextResponse } from "next/server";
++import { z } from "zod";
++import { prisma } from "@storyreel/db";
++import { auth } from "../../../../../../../../auth";
++import { requireProjectOwner } from "../../../../../../../../lib/requireProjectAccess";
++
++/**
++ * POST /api/projects/:id/scenes/:sid/audio/select (task-05's Goal: "pick
++ * between AUDIO takes"). Same shape as `image/select/route.ts`:
++ * `requireProjectOwner` against the route's own `:id`, then the posted
++ * `assetId` is never trusted at face value -- it must resolve to an
++ * `Asset` row that actually belongs to *this* scene and is `kind="AUDIO"`
++ * (`prisma.asset.findFirst({ id: assetId, sceneId, kind: "AUDIO" })`, 404 if
++ * not), so a caller can't select a take belonging to another scene/project
++ * or a non-audio asset just by guessing/enumerating an asset id.
++ */
++const bodySchema = z.object({
++  assetId: z.string(),
++});
++
++export async function POST(
++  req: NextRequest,
++  { params }: { params: Promise<{ id: string; sid: string }> },
++) {
++  const session = await auth();
++  if (!session?.user?.id) {
++    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
++  }
++
++  const { id: projectId, sid: sceneId } = await params;
++  const access = await requireProjectOwner(projectId, session.user.id);
++  if (!access.ok) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: access.status });
++  }
++
++  const parsed = bodySchema.safeParse(await req.json().catch(() => null));
++  if (!parsed.success) {
++    return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
++  }
++
++  const asset = await prisma.asset.findFirst({
++    where: { id: parsed.data.assetId, sceneId, kind: "AUDIO" },
++  });
++  if (!asset) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
++  }
++
++  try {
++    const scene = await prisma.scene.update({
++      where: { id: sceneId, projectId },
++      data: { selectedAudioId: parsed.data.assetId },
++    });
++    return NextResponse.json({ scene });
++  } catch {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
++  }
++}
+diff --git a/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/upload/route.test.ts b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/upload/route.test.ts
+new file mode 100644
+index 0000000..5765da5
+--- /dev/null
++++ b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/upload/route.test.ts
+@@ -0,0 +1,200 @@
++import { randomUUID } from "node:crypto";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
++import { NextRequest } from "next/server";
++import { prisma } from "@storyreel/db";
++
++import { POST as uploadSceneAudio } from "./route";
++
++vi.mock("../../../../../../../../auth", () => ({ auth: vi.fn() }));
++import { auth } from "../../../../../../../../auth";
++const mockAuth = vi.mocked(auth);
++
++/**
++ * Route-handler integration test against live Postgres + MinIO (brief's
++ * Command: `pnpm --filter @storyreel/web test`), same shape as
++ * `image/upload/route.test.ts`.
++ *
++ * Covers the brief's Test/evidence line for `upload`: 200 + persisted
++ * effect, 404 cross-user, 404 for a foreign-project `sid`.
++ */
++describe("POST /api/projects/:id/scenes/:sid/audio/upload", () => {
++  let userId: string;
++  let projectId: string;
++  let sceneId: string;
++
++  beforeAll(async () => {
++    userId = randomUUID();
++    await prisma.user.create({
++      data: { id: userId, email: `${userId}@example.test`, role: "USER" },
++    });
++
++    projectId = randomUUID();
++    await prisma.project.create({
++      data: {
++        id: projectId,
++        userId,
++        title: "Task 5 audio upload test project",
++        status: "CHARACTERS_READY",
++        layout: "LANDSCAPE",
++        style: "2D cartoon",
++        targetSeconds: 30,
++        genre: "folk tale",
++        audience: "kids",
++        brief: "A test brief",
++      },
++    });
++
++    sceneId = randomUUID();
++    await prisma.scene.create({
++      data: {
++        id: sceneId,
++        projectId,
++        index: 0,
++        act: 1,
++        durationSec: 5,
++        characterSlugs: [],
++        setting: "A forest clearing",
++        voiceover: "v",
++        imagePrompt: "p",
++        motionPrompt: "m",
++        imageStatus: "PENDING",
++        clipStatus: "PENDING",
++        audioStatus: "PENDING",
++      },
++    });
++  });
++
++  afterAll(async () => {
++    await prisma.asset.deleteMany({ where: { projectId } });
++    await prisma.scene.deleteMany({ where: { projectId } });
++    await prisma.project.deleteMany({ where: { id: projectId } });
++    await prisma.user.deleteMany({ where: { id: userId } });
++    await prisma.$disconnect();
++  });
++
++  it("rejects an unauthenticated POST with 401", async () => {
++    mockAuth.mockResolvedValueOnce(null as never);
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/upload`, {
++      method: "POST",
++      body: JSON.stringify({ filename: "take.mp3", mime: "audio/mpeg" }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await uploadSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res.status).toBe(401);
++  });
++
++  it("creates a queryable AUDIO/MANUAL_UPLOAD Asset row and returns a presigned URL (200)", async () => {
++    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/upload`, {
++      method: "POST",
++      body: JSON.stringify({ filename: "take.mp3", mime: "audio/mpeg" }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await uploadSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res.status).toBe(200);
++    const body = await res.json();
++    expect(body.key).toMatch(new RegExp(`^projects/${projectId}/scenes/${sceneId}/audio-uploads/`));
++    expect(typeof body.url).toBe("string");
++    expect(typeof body.assetId).toBe("string");
++
++    const row = await prisma.asset.findUnique({ where: { id: body.assetId } });
++    expect(row).not.toBeNull();
++    expect(row?.sceneId).toBe(sceneId);
++    expect(row?.kind).toBe("AUDIO");
++    expect(row?.source).toBe("MANUAL_UPLOAD");
++    expect(row?.storageKey).toBe(body.key);
++    expect(row?.mime).toBe("audio/mpeg");
++    expect(row?.version).toBe(1);
++  });
++
++  it("rejects a path-traversal filename with 400 VALIDATION_ERROR", async () => {
++    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++
++    const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/upload`, {
++      method: "POST",
++      body: JSON.stringify({ filename: "../../evil.mp3", mime: "audio/mpeg" }),
++      headers: { "content-type": "application/json" },
++    });
++
++    const res = await uploadSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++    expect(res.status).toBe(400);
++    const body = await res.json();
++    expect(body.error).toBe("VALIDATION_ERROR");
++  });
++
++  it("returns 404 (not 403) when a second user requests another user's scene", async () => {
++    const otherUserId = randomUUID();
++    await prisma.user.create({
++      data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
++    });
++    try {
++      mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
++      const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${sceneId}/audio/upload`, {
++        method: "POST",
++        body: JSON.stringify({ filename: "take2.mp3", mime: "audio/mpeg" }),
++        headers: { "content-type": "application/json" },
++      });
++
++      const res = await uploadSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: sceneId }) });
++      expect(res.status).toBe(404);
++      const body = await res.json();
++      expect(body.error).toBe("NOT_FOUND");
++    } finally {
++      await prisma.user.deleteMany({ where: { id: otherUserId } });
++    }
++  });
++
++  it("returns 404 for a sid that belongs to a different project", async () => {
++    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++    const otherProjectId = randomUUID();
++    await prisma.project.create({
++      data: {
++        id: otherProjectId,
++        userId,
++        title: "Other project",
++        status: "CHARACTERS_READY",
++        layout: "LANDSCAPE",
++        style: "2D cartoon",
++        targetSeconds: 30,
++        genre: "folk tale",
++        audience: "kids",
++        brief: "A test brief",
++      },
++    });
++    const otherSceneId = randomUUID();
++    await prisma.scene.create({
++      data: {
++        id: otherSceneId,
++        projectId: otherProjectId,
++        index: 0,
++        act: 1,
++        durationSec: 5,
++        characterSlugs: [],
++        setting: "Another setting",
++        voiceover: "v",
++        imagePrompt: "p",
++        motionPrompt: "m",
++        imageStatus: "PENDING",
++        clipStatus: "PENDING",
++        audioStatus: "PENDING",
++      },
++    });
++
++    try {
++      const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/${otherSceneId}/audio/upload`, {
++        method: "POST",
++        body: JSON.stringify({ filename: "take3.mp3", mime: "audio/mpeg" }),
++        headers: { "content-type": "application/json" },
++      });
++
++      const res = await uploadSceneAudio(req, { params: Promise.resolve({ id: projectId, sid: otherSceneId }) });
++      expect(res.status).toBe(404);
++    } finally {
++      await prisma.scene.deleteMany({ where: { projectId: otherProjectId } });
++      await prisma.project.deleteMany({ where: { id: otherProjectId } });
++    }
++  });
++});
+diff --git a/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/upload/route.ts b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/upload/route.ts
+new file mode 100644
+index 0000000..9e502ed
+--- /dev/null
++++ b/apps/web/src/app/api/projects/[id]/scenes/[sid]/audio/upload/route.ts
+@@ -0,0 +1,81 @@
++import { createHash, randomUUID } from "node:crypto";
++import { NextRequest, NextResponse } from "next/server";
++import { z } from "zod";
++import { prisma } from "@storyreel/db";
++import { auth } from "../../../../../../../../auth";
++import { presignPutUrl } from "../../../../../../../../lib/s3";
++import { requireProjectOwner } from "../../../../../../../../lib/requireProjectAccess";
++
++/**
++ * POST /api/projects/:id/scenes/:sid/audio/upload (task-05's Goal: "presign
++ * a manual audio-file fallback"). Identical shape to
++ * `image/upload/route.ts` -- same `bodySchema` (including the
++ * path-traversal filename guard), same "row exists before the object
++ * necessarily does" `Asset` pattern -- just scoped to the `AUDIO` kind at
++ * `projects/{id}/scenes/{sid}/audio-uploads/` instead of the image prefix.
++ *
++ * `requireProjectOwner` runs against the route's own `:id`, then the
++ * `Scene` lookup is scoped to that same project id (`sid` from another
++ * project 404s), matching `scenes/[sid]/route.ts`'s PATCH and this task's
++ * own `retry`/`select` routes.
++ */
++const bodySchema = z.object({
++  filename: z
++    .string()
++    .min(1)
++    .regex(/^[^/\\]+$/, "filename must not contain path separators")
++    .refine((name) => name !== "." && name !== "..", "filename must not be a path traversal segment"),
++  mime: z.string().min(1),
++});
++
++export async function POST(
++  req: NextRequest,
++  { params }: { params: Promise<{ id: string; sid: string }> },
++) {
++  const session = await auth();
++  if (!session?.user?.id) {
++    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
++  }
++
++  const { id: projectId, sid: sceneId } = await params;
++  const access = await requireProjectOwner(projectId, session.user.id);
++  if (!access.ok) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: access.status });
++  }
++
++  const scene = await prisma.scene.findUnique({ where: { id: sceneId, projectId } });
++  if (!scene) {
++    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
++  }
++
++  const parsed = bodySchema.safeParse(await req.json().catch(() => null));
++  if (!parsed.success) {
++    return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
++  }
++
++  const key = `projects/${projectId}/scenes/${sceneId}/audio-uploads/${randomUUID()}-${parsed.data.filename}`;
++  const url = await presignPutUrl(key, { contentType: parsed.data.mime });
++
++  const lastAsset = await prisma.asset.findFirst({
++    where: { sceneId, kind: "AUDIO" },
++    orderBy: { version: "desc" },
++  });
++  const version = (lastAsset?.version ?? 0) + 1;
++
++  const asset = await prisma.asset.create({
++    data: {
++      id: randomUUID(),
++      projectId,
++      sceneId,
++      kind: "AUDIO",
++      source: "MANUAL_UPLOAD",
++      storageKey: key,
++      mime: parsed.data.mime,
++      inputHash: createHash("sha256").update(key).digest("hex"),
++      params: {},
++      version,
++    },
++  });
++
++  return NextResponse.json({ url, key, assetId: asset.id }, { status: 200 });
++}
+diff --git a/apps/web/src/app/api/projects/[id]/scenes/run/route.ts b/apps/web/src/app/api/projects/[id]/scenes/run/route.ts
+index 24629b7..5f3f3ca 100644
+--- a/apps/web/src/app/api/projects/[id]/scenes/run/route.ts
++++ b/apps/web/src/app/api/projects/[id]/scenes/run/route.ts
+@@ -1,43 +1,54 @@
+ import { randomUUID, createHash } from "node:crypto";
+ import { NextRequest, NextResponse } from "next/server";
+ import { z } from "zod";
+ import { prisma } from "@storyreel/db";
+ import { auth } from "../../../../../../auth";
+-import { getSceneImageQueue } from "../../../../../../lib/queueClient";
++import { getSceneImageQueue, getTtsQueue } from "../../../../../../lib/queueClient";
+ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
+ 
+ /**
+  * POST /api/projects/:id/scenes/run (ARCHITECTURE.md §11 "enqueue
+- * SCENE_IMAGE"; this task's Goal: `{ stages: ["image"], ids?: string[] }`).
+- * `stages` is a literal-array per §11's spec even though only `"image"` is
+- * implemented until M4/M5 add `"clip"`/`"audio"` -- `z.literal("image")`
+- * rejects any other stage value as a 400 VALIDATION_ERROR, not a silent
+- * no-op. Same shape as `characters/generate/route.ts`: `requireProjectOwner`,
+- * all-or-selected `Scene` rows, one `Job{type:"SCENE_IMAGE"}` + enqueue per
+- * scene, idempotency key scoped per-scene (`SCENE_IMAGE:${sceneId}`) so
+- * scenes can be (re-)run independently of one another
+- * (apps/worker/src/processors/sceneImage.ts's own inputHash dedupe then
++ * SCENE_IMAGE"/"TTS"; this task's Goal: `{ stages: ["image","audio"],
++ * ids?: string[], force?: boolean }`). `stages` is a literal-union array per
++ * §11's spec even though only `"image"`/`"audio"` are implemented until M5
++ * adds `"clip"` -- an unsupported stage value still 400s VALIDATION_ERROR,
++ * not a silent no-op. Same shape as `characters/generate/route.ts`:
++ * `requireProjectOwner`, all-or-selected `Scene` rows, one `Job` + enqueue
++ * per scene per requested stage, idempotency key scoped per-scene
++ * (`SCENE_IMAGE:${sceneId}` / `TTS:${sceneId}`) so scenes can be (re-)run
++ * independently of one another (the processor's own inputHash dedupe then
+  * decides whether a re-run actually spends a provider call). Enqueues onto
+- * the `scene-image` BullMQ queue (apps/worker/src/queues.ts `QUEUE_NAMES`,
+- * already named since M1) via `queueClient.ts`'s `getSceneImageQueue()`
+- * singleton (same shape as `getStoryQueue()`), never a fresh
+- * `Queue`/connection per request.
++ * the `scene-image`/`tts` BullMQ queues (apps/worker/src/queues.ts
++ * `QUEUE_NAMES`, already named since M1) via `queueClient.ts`'s
++ * `getSceneImageQueue()`/`getTtsQueue()` singletons (same shape as
++ * `getStoryQueue()`), never a fresh `Queue`/connection per request.
+  *
+- * Each selected scene's `imageStatus` is set to `"QUEUED"` before the Job
+- * row + enqueue (brief's Change line), so a client polling the project
+- * state sees the queued state immediately rather than racing the worker's
+- * own first `"RUNNING"` JobEvent.
++ * Each selected scene's `imageStatus`/`audioStatus` is set to `"QUEUED"`
++ * before the Job row + enqueue (brief's Change line), so a client polling
++ * the project state sees the queued state immediately rather than racing
++ * the worker's own first `"RUNNING"` JobEvent.
++ *
++ * `force: true` mirrors the image stage's dedicated
++ * `scenes/[sid]/image/retry/route.ts` precedent for the `"audio"` stage
++ * (no dedicated audio retry route exists yet, so `scenes/run` itself carries
++ * the force flag): the per-scene idempotency key gets a fresh `randomUUID()`
++ * suffix so the call is never deduped against a prior Job, and the enqueued
++ * payload carries `forceRegenerate: true` so `ttsFitCheck.ts`'s own
++ * inputHash dedupe is skipped too -- a forced re-run always produces new
++ * audio. This only affects the `"audio"` stage per this task's scope; the
++ * `"image"` stage keeps its existing (force-less) behavior unchanged.
+  */
+ const bodySchema = z.object({
+-  stages: z.array(z.literal("image")),
++  stages: z.array(z.union([z.literal("image"), z.literal("audio")])),
+   ids: z.array(z.string()).optional(),
++  force: z.boolean().optional(),
+ });
+ 
+ export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+   const session = await auth();
+   if (!session?.user?.id) {
+     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+   }
+ 
+   const { id: projectId } = await params;
+   const access = await requireProjectOwner(projectId, session.user.id);
+@@ -51,44 +62,83 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
+   }
+ 
+   const scenes = await prisma.scene.findMany({
+     where: {
+       projectId,
+       ...(parsed.data.ids ? { id: { in: parsed.data.ids } } : {}),
+     },
+     orderBy: { index: "asc" },
+   });
+ 
+-  const queue = getSceneImageQueue();
++  const stages = parsed.data.stages;
++  const force = parsed.data.force ?? false;
++  const sceneImageQueue = stages.includes("image") ? getSceneImageQueue() : undefined;
++  const ttsQueue = stages.includes("audio") ? getTtsQueue() : undefined;
+ 
+-  const jobs = await Promise.all(
++  const jobsPerScene = await Promise.all(
+     scenes.map(async (scene) => {
+-      const idempotencyKey = createHash("sha256").update(`SCENE_IMAGE:${scene.id}`).digest("hex");
++      const sceneJobs = [];
++
++      if (sceneImageQueue) {
++        const idempotencyKey = createHash("sha256").update(`SCENE_IMAGE:${scene.id}`).digest("hex");
++
++        const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
++        if (existing) {
++          sceneJobs.push(existing);
++        } else {
++          await prisma.scene.update({ where: { id: scene.id }, data: { imageStatus: "QUEUED" } });
++
++          const jobId = randomUUID();
++          const job = await prisma.job.create({
++            data: {
++              id: jobId,
++              projectId,
++              sceneId: scene.id,
++              type: "SCENE_IMAGE",
++              status: "QUEUED",
++              maxAttempts: 4,
++              idempotencyKey,
++            },
++          });
+ 
+-      const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
+-      if (existing) {
+-        return existing;
++          await sceneImageQueue.add("scene-image-job", { jobId, projectId, sceneId: scene.id });
++          sceneJobs.push(job);
++        }
+       }
+ 
+-      await prisma.scene.update({ where: { id: scene.id }, data: { imageStatus: "QUEUED" } });
++      if (ttsQueue) {
++        const idempotencyKey = createHash("sha256")
++          .update(force ? `TTS:${scene.id}:${randomUUID()}` : `TTS:${scene.id}`)
++          .digest("hex");
+ 
+-      const jobId = randomUUID();
+-      const job = await prisma.job.create({
+-        data: {
+-          id: jobId,
+-          projectId,
+-          sceneId: scene.id,
+-          type: "SCENE_IMAGE",
+-          status: "QUEUED",
+-          maxAttempts: 4,
+-          idempotencyKey,
+-        },
+-      });
++        const existing = force ? null : await prisma.job.findUnique({ where: { idempotencyKey } });
++        if (existing) {
++          sceneJobs.push(existing);
++        } else {
++          await prisma.scene.update({ where: { id: scene.id }, data: { audioStatus: "QUEUED" } });
+ 
+-      await queue.add("scene-image-job", { jobId, projectId, sceneId: scene.id });
++          const jobId = randomUUID();
++          const job = await prisma.job.create({
++            data: {
++              id: jobId,
++              projectId,
++              sceneId: scene.id,
++              type: "TTS",
++              status: "QUEUED",
++              maxAttempts: 4,
++              idempotencyKey,
++            },
++          });
+ 
+-      return job;
++          await ttsQueue.add("tts-job", { jobId, projectId, sceneId: scene.id, forceRegenerate: force || undefined });
++          sceneJobs.push(job);
++        }
++      }
++
++      return sceneJobs;
+     }),
+   );
+ 
++  const jobs = jobsPerScene.flat();
++
+   return NextResponse.json({ jobs }, { status: 202 });
+ }
+diff --git a/apps/web/src/app/api/projects/route.test.ts b/apps/web/src/app/api/projects/route.test.ts
+index 41ecfbb..9e6a7bf 100644
+--- a/apps/web/src/app/api/projects/route.test.ts
++++ b/apps/web/src/app/api/projects/route.test.ts
+@@ -6,20 +6,21 @@ import { Queue, QueueEvents, Worker } from "bullmq";
+ import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+ import { MockImageProvider, MockLLMProvider } from "@storyreel/core";
+ import { prisma } from "@storyreel/db";
+ // Real Task 4 worker pieces — subpath imports (not the `@storyreel/worker`
+ // package root, whose `main` boots process-level workers on import).
+ import { createConnection } from "@storyreel/worker/src/queues";
+ import { RedisPublisher, projectEventsChannel } from "@storyreel/worker/src/lib/redisPubSub";
+ import { storyPlanPayloadSchema, processStoryPlan } from "@storyreel/worker/src/processors/storyPlan";
+ import { characterImagePayloadSchema, processCharacterImage } from "@storyreel/worker/src/processors/characterImage";
+ import { sceneImagePayloadSchema, processSceneImage } from "@storyreel/worker/src/processors/sceneImage";
++import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "@storyreel/worker/src/processors/ttsFitCheck";
+ import { createS3Client, s3Bucket, putObject } from "@storyreel/worker/src/lib/s3";
+ 
+ import { POST as createProject } from "./route";
+ import { GET as getProject, PATCH as patchProject } from "./[id]/route";
+ import { GET as getEstimate } from "./[id]/estimate/route";
+ import { POST as presignReference } from "./[id]/references/route";
+ import { POST as generateStory } from "./[id]/story/generate/route";
+ import { POST as generateScenes } from "./[id]/scenes/generate/route";
+ import { POST as generateCharacters } from "./[id]/characters/generate/route";
+ import { POST as runScenes } from "./[id]/scenes/run/route";
+@@ -65,20 +66,23 @@ describe("apps/web projects API routes", () => {
+   let projectId: string;
+   let queue: Queue;
+   let queueEvents: QueueEvents;
+   let worker: Worker;
+   let characterImageQueue: Queue;
+   let characterImageQueueEvents: QueueEvents;
+   let characterImageWorker: Worker;
+   let sceneImageQueue: Queue;
+   let sceneImageQueueEvents: QueueEvents;
+   let sceneImageWorker: Worker;
++  let ttsQueue: Queue;
++  let ttsQueueEvents: QueueEvents;
++  let ttsWorker: Worker;
+   let generateImageSpy: MockInstance;
+   let s3: S3Client;
+ 
+   beforeAll(async () => {
+     generateImageSpy = vi.spyOn(MockImageProvider.prototype, "generate").mockImplementation(async (req) => ({
+       image: FIXTURE_PNG,
+       mime: "image/png",
+       meta: { mock: true, prompt: req.prompt },
+       costUsd: 0.01,
+     }));
+@@ -134,36 +138,54 @@ describe("apps/web projects API routes", () => {
+ 
+     sceneImageWorker = new Worker(
+       "scene-image",
+       async (job) => {
+         const payload = sceneImagePayloadSchema.parse(job.data);
+         const publisher = new RedisPublisher(connection.duplicate());
+         return processSceneImage(payload, { prisma, publisher, s3 });
+       },
+       { connection },
+     );
++
++    ttsQueue = new Queue("tts", { connection });
++    ttsQueueEvents = new QueueEvents("tts", { connection: createConnection(REDIS_URL) });
++    await ttsQueueEvents.waitUntilReady();
++
++    ttsWorker = new Worker(
++      "tts",
++      async (job) => {
++        const payload = ttsFitCheckPayloadSchema.parse(job.data);
++        const publisher = new RedisPublisher(connection.duplicate());
++        return processTtsFitCheck(payload, { prisma, publisher, s3 });
++      },
++      { connection },
++    );
+   });
+ 
+   afterAll(async () => {
+     generateImageSpy.mockRestore();
+     await worker?.close();
+     await queueEvents.close();
+     await queue.obliterate({ force: true }).catch(() => {});
+     await queue.close();
+     await characterImageWorker?.close();
+     await characterImageQueueEvents?.close();
+     await characterImageQueue?.obliterate({ force: true }).catch(() => {});
+     await characterImageQueue?.close();
+     await sceneImageWorker?.close();
+     await sceneImageQueueEvents?.close();
+     await sceneImageQueue?.obliterate({ force: true }).catch(() => {});
+     await sceneImageQueue?.close();
++    await ttsWorker?.close();
++    await ttsQueueEvents?.close();
++    await ttsQueue?.obliterate({ force: true }).catch(() => {});
++    await ttsQueue?.close();
+     if (projectId) {
+       await prisma.asset.deleteMany({ where: { projectId } });
+       await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
+       await prisma.job.deleteMany({ where: { projectId } });
+       // scenes:run tests below persist real Scene rows (FK-restricted on
+       // Project) -- clear them before the character/project deletes.
+       await prisma.scene.deleteMany({ where: { projectId } });
+       // processStoryPlan persists Character rows (FK-restricted on
+       // Project) -- clear them before the project delete below.
+       await prisma.character.deleteMany({ where: { projectId } });
+@@ -770,20 +792,117 @@ describe("apps/web projects API routes", () => {
+         await prisma.asset.deleteMany({ where: { sceneId } });
+         await prisma.jobEvent.deleteMany({ where: { job: { sceneId } } });
+         await prisma.job.deleteMany({ where: { sceneId } });
+         await prisma.scene.deleteMany({ where: { id: sceneId } });
+         await prisma.character.deleteMany({ where: { id: sceneCharacterId } });
+       }
+     },
+     15_000,
+   );
+ 
++  it(
++    "enqueues scenes:run{stages:['audio']}, the real worker processes a scene, and it ends with " +
++      "Asset(AUDIO)+Asset(SUBTITLE) and Scene.audioStatus=SUCCEEDED",
++    async () => {
++      mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
++
++      const sceneId = randomUUID();
++      await prisma.scene.create({
++        data: {
++          id: sceneId,
++          projectId,
++          index: 1,
++          durationSec: 10,
++          characterSlugs: [],
++          setting: "a test setting",
++          voiceover: "A short test line.",
++          imagePrompt: "The character stands in a test setting.",
++          motionPrompt: "slow pan",
++          imageStatus: "PENDING",
++          clipStatus: "PENDING",
++          audioStatus: "PENDING",
++        },
++      });
++
++      try {
++        const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
++          method: "POST",
++          body: JSON.stringify({ stages: ["audio"], ids: [sceneId] }),
++          headers: { "content-type": "application/json" },
++        });
++
++        const res = await runScenes(req, { params: Promise.resolve({ id: projectId }) });
++        expect(res.status).toBe(202);
++        const body = await res.json();
++        expect(body.jobs).toHaveLength(1);
++        expect(body.jobs[0].type).toBe("TTS");
++        expect(body.jobs[0].status).toBe("QUEUED");
++
++        const queuedScene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
++        expect(queuedScene.audioStatus).toBe("QUEUED");
++
++        const bullJob = await ttsQueue.getJob(body.jobs[0].id);
++        if (bullJob) {
++          await bullJob.waitUntilFinished(ttsQueueEvents, 10_000);
++        } else {
++          await new Promise((resolve) => setTimeout(resolve, 1_000));
++        }
++
++        const audioAsset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "AUDIO" } });
++        expect(audioAsset.projectId).toBe(projectId);
++        const subtitleAsset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "SUBTITLE" } });
++        expect(subtitleAsset.mime).toBe("application/x-subrip");
++
++        const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
++        expect(scene.audioStatus).toBe("SUCCEEDED");
++        expect(scene.selectedAudioId).toBe(audioAsset.id);
++
++        // Repeat call returns the same Job (per-scene idempotency key).
++        const req2 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
++          method: "POST",
++          body: JSON.stringify({ stages: ["audio"], ids: [sceneId] }),
++          headers: { "content-type": "application/json" },
++        });
++        const res2 = await runScenes(req2, { params: Promise.resolve({ id: projectId }) });
++        expect(res2.status).toBe(202);
++        const body2 = await res2.json();
++        expect(body2.jobs[0].id).toBe(body.jobs[0].id);
++
++        // `force: true` bypasses that idempotency key and always re-enqueues.
++        const req3 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
++          method: "POST",
++          body: JSON.stringify({ stages: ["audio"], ids: [sceneId], force: true }),
++          headers: { "content-type": "application/json" },
++        });
++        const res3 = await runScenes(req3, { params: Promise.resolve({ id: projectId }) });
++        expect(res3.status).toBe(202);
++        const body3 = await res3.json();
++        expect(body3.jobs[0].id).not.toBe(body.jobs[0].id);
++
++        const forcedBullJob = await ttsQueue.getJob(body3.jobs[0].id);
++        if (forcedBullJob) {
++          await forcedBullJob.waitUntilFinished(ttsQueueEvents, 10_000);
++        } else {
++          await new Promise((resolve) => setTimeout(resolve, 1_000));
++        }
++        const audioAssetCount = await prisma.asset.count({ where: { sceneId, kind: "AUDIO" } });
++        expect(audioAssetCount).toBe(2);
++      } finally {
++        await prisma.asset.deleteMany({ where: { sceneId } });
++        await prisma.jobEvent.deleteMany({ where: { job: { sceneId } } });
++        await prisma.job.deleteMany({ where: { sceneId } });
++        await prisma.scene.deleteMany({ where: { id: sceneId } });
++      }
++    },
++    20_000,
++  );
++
+   it("returns 404 (not 403) when a second user requests another user's project's scenes/run", async () => {
+     const otherUserId = randomUUID();
+     await prisma.user.create({
+       data: { id: otherUserId, email: `${otherUserId}@example.test`, role: "USER" },
+     });
+     try {
+       mockAuth.mockResolvedValueOnce({ user: { id: otherUserId, role: "USER" } } as never);
+       const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+         method: "POST",
+         body: JSON.stringify({ stages: ["image"] }),
+diff --git a/apps/web/src/app/projects/[id]/scenes/SceneBoard.tsx b/apps/web/src/app/projects/[id]/scenes/SceneBoard.tsx
+index 21b6ae7..6b78de2 100644
+--- a/apps/web/src/app/projects/[id]/scenes/SceneBoard.tsx
++++ b/apps/web/src/app/projects/[id]/scenes/SceneBoard.tsx
+@@ -33,20 +33,44 @@ import { useRouter } from "next/navigation";
+  * - Per-scene retry (optionally editing the prompt first): `POST
+  *   .../image/retry` body `{ editPrompt? }` (this task's new route).
+  * - Per-scene upload fallback: same client-side `Image` dimension
+  *   measurement -> presign -> direct `PUT` pattern as `CharacterBoard.tsx`.
+  * - Per-scene select-a-take control (shown once more than one take exists):
+  *   `POST .../image/select` body `{ assetId }` (this task's new route).
+  * - No board-read API route is in this task's Files allowed, so after any
+  *   image mutation this calls `router.refresh()` (same rationale as
+  *   `CharacterBoard.tsx`): the server component re-runs its own scoped
+  *   Prisma queries and this component re-renders with fresh props.
++ *
++ * Task 6 (M4 Voice) adds the same mirrored shape for audio, reusing task
++ * 5's three routes (full receipt
++ * docs/rolepod/tasks/2026-12-07-m4-voice/task-05.md):
++ * - Per-scene "Generate audio"/"Regenerate" button: `POST .../scenes/run`
++ *   body `{ stages: ["audio"], ids: [scene.id] }` -- a per-scene call
++ *   (owner's choice per this task's Change line) rather than the board-wide
++ *   "Generate images" button's shape, since a freshly-added scene with no
++ *   audio yet needs a first-generation control before any `AUDIO` asset or
++ *   `audioStatus` exists for it.
++ * - `<audio controls src="/api/projects/:id/assets/:assetId">` for the
++ *   latest (or selected) `AUDIO` take, same 307-redirect-to-presigned-URL
++ *   contract the image `<img>` tags already rely on.
++ * - The scene's `SUBTITLE` asset's text, fetched once via the same
++ *   asset-serving route (plain `fetch().text()`, not re-presigned per
++ *   keystroke, since an SRT file is small plain text) and cached per
++ *   `assetId` in state -- never refetched unless the asset id changes.
++ * - Per-scene retry with an optional voiceover edit: `POST
++ *   .../audio/retry` body `{ editVoiceover? }` (task-05's route).
++ * - Per-scene upload fallback: presign -> direct `PUT`, same pattern as the
++ *   image upload but no client-side dimension measurement (audio has none).
++ * - Per-scene select-a-take control among `AUDIO` assets (shown once more
++ *   than one exists): `POST .../audio/select` body `{ assetId }`
++ *   (task-05's route).
+  */
+ 
+ interface SceneTake {
+   id: string;
+   kind: string;
+   version: number;
+   source: string;
+   storageKey: string;
+ }
+ 
+@@ -54,20 +78,22 @@ interface SceneCard {
+   id: string;
+   index: number;
+   voiceover: string;
+   imagePrompt: string;
+   motionPrompt: string;
+   durationSec: number;
+   camera: string | null;
+   onScreenText: string | null;
+   imageStatus?: string;
+   selectedImageId?: string | null;
++  audioStatus?: string;
++  selectedAudioId?: string | null;
+   assets?: SceneTake[];
+ }
+ 
+ interface EstimateResponse {
+   costUsd: number;
+   timeSeconds: number;
+ }
+ 
+ interface SceneBoardProps {
+   projectId: string;
+@@ -89,32 +115,33 @@ export function SceneBoard({ projectId, initialStatus, initialScenes }: SceneBoa
+     if (!res.ok) return;
+     const data = (await res.json()) as EstimateResponse;
+     setEstimate(data);
+   }, [projectId]);
+ 
+   useEffect(() => {
+     void fetchEstimate();
+   }, [fetchEstimate, status]);
+ 
+   // Same "project-wide, not per-scene" SSE refresh as `CharacterBoard.tsx`:
+-  // the payload carries no per-scene id, only `type: "SCENE_IMAGE"`, so any
+-  // finished SCENE_IMAGE job refreshes the whole board.
++  // the payload carries no per-scene id, only `type: "SCENE_IMAGE"` /
++  // `type: "TTS"` (apps/worker/src/processors/ttsFitCheck.ts), so any
++  // finished SCENE_IMAGE or TTS job refreshes the whole board.
+   useEffect(() => {
+     const source = new EventSource(`/api/projects/${projectId}/events`);
+     source.onmessage = (event) => {
+       let message: { type?: string; status?: string };
+       try {
+         message = JSON.parse(event.data);
+       } catch {
+         return;
+       }
+-      if (message.type !== "SCENE_IMAGE") return;
++      if (message.type !== "SCENE_IMAGE" && message.type !== "TTS") return;
+       if (message.status === "SUCCEEDED" || message.status === "FAILED") {
+         router.refresh();
+       }
+     };
+ 
+     return () => {
+       source.close();
+     };
+   }, [projectId, router]);
+ 
+@@ -211,20 +238,27 @@ function SceneCardItem({
+   onError: (message: string | null) => void;
+ }) {
+   const router = useRouter();
+   const [voiceover, setVoiceover] = useState(scene.voiceover);
+   const [imagePrompt, setImagePrompt] = useState(scene.imagePrompt);
+   const [motionPrompt, setMotionPrompt] = useState(scene.motionPrompt);
+   const [retrying, setRetrying] = useState(false);
+   const [selecting, setSelecting] = useState<string | null>(null);
+   const [uploading, setUploading] = useState(false);
+   const fileInputRef = useRef<HTMLInputElement | null>(null);
++  const [audioGenerating, setAudioGenerating] = useState(false);
++  const [audioRetrying, setAudioRetrying] = useState(false);
++  const [audioSelecting, setAudioSelecting] = useState<string | null>(null);
++  const [audioUploading, setAudioUploading] = useState(false);
++  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
++  const [subtitleText, setSubtitleText] = useState<string | null>(null);
++  const subtitleAssetIdRef = useRef<string | null>(null);
+   // Avoids re-saving on every blur when the field didn't actually change.
+   const saved = useRef({
+     voiceover: scene.voiceover,
+     imagePrompt: scene.imagePrompt,
+     motionPrompt: scene.motionPrompt,
+   });
+ 
+   async function save() {
+     const current = { voiceover, imagePrompt, motionPrompt };
+     if (
+@@ -343,30 +377,166 @@ function SceneCardItem({
+ 
+       router.refresh();
+     } catch {
+       onError("Network error — please try again.");
+     } finally {
+       setUploading(false);
+       if (fileInputRef.current) fileInputRef.current.value = "";
+     }
+   }
+ 
++  async function handleGenerateAudio() {
++    onError(null);
++    setAudioGenerating(true);
++    try {
++      const res = await fetch(`/api/projects/${projectId}/scenes/run`, {
++        method: "POST",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify({ stages: ["audio"], ids: [scene.id] }),
++      });
++      if (!res.ok) {
++        const data = await res.json().catch(() => null);
++        onError(data?.error ?? `Request failed: ${res.status}`);
++        return;
++      }
++      router.refresh();
++    } catch {
++      onError("Network error — please try again.");
++    } finally {
++      setAudioGenerating(false);
++    }
++  }
++
++  async function handleAudioRetry() {
++    onError(null);
++    setAudioRetrying(true);
++    try {
++      // `voiceover` may already carry an unsaved edit the field holds; this
++      // doubles as the "optionally editing the voiceover text first" the
++      // brief's Goal describes for audio retry.
++      const body = voiceover !== saved.current.voiceover ? { editVoiceover: voiceover } : {};
++      const res = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/audio/retry`, {
++        method: "POST",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify(body),
++      });
++      if (!res.ok) {
++        const data = await res.json().catch(() => null);
++        onError(data?.error ?? `Request failed: ${res.status}`);
++        return;
++      }
++      saved.current = { ...saved.current, voiceover };
++      router.refresh();
++    } catch {
++      onError("Network error — please try again.");
++    } finally {
++      setAudioRetrying(false);
++    }
++  }
++
++  async function handleAudioSelect(assetId: string) {
++    onError(null);
++    setAudioSelecting(assetId);
++    try {
++      const res = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/audio/select`, {
++        method: "POST",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify({ assetId }),
++      });
++      if (!res.ok) {
++        const data = await res.json().catch(() => null);
++        onError(data?.error ?? `Request failed: ${res.status}`);
++        return;
++      }
++      router.refresh();
++    } catch {
++      onError("Network error — please try again.");
++    } finally {
++      setAudioSelecting(null);
++    }
++  }
++
++  async function handleAudioUpload(file: File) {
++    onError(null);
++    setAudioUploading(true);
++    try {
++      const presignRes = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/audio/upload`, {
++        method: "POST",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify({ filename: file.name, mime: file.type || "application/octet-stream" }),
++      });
++      if (!presignRes.ok) {
++        const data = await presignRes.json().catch(() => null);
++        onError(data?.error ?? `Request failed: ${presignRes.status}`);
++        return;
++      }
++      const { url } = (await presignRes.json()) as { url: string };
++
++      const putRes = await fetch(url, {
++        method: "PUT",
++        headers: { "Content-Type": file.type || "application/octet-stream" },
++        body: file,
++      });
++      if (!putRes.ok) {
++        onError(`Upload failed: ${putRes.status}`);
++        return;
++      }
++
++      router.refresh();
++    } catch {
++      onError("Network error — please try again.");
++    } finally {
++      setAudioUploading(false);
++      if (audioFileInputRef.current) audioFileInputRef.current.value = "";
++    }
++  }
++
+   const assets = scene.assets ?? [];
+   // Per §4.4 "keep the original": the processed take is the "real" preview
+   // for a given version, the raw SCENE_IMAGE is only its fallback when no
+   // processed variant exists yet for that version.
+   const rawTakes = assets.filter((a) => a.kind === "SCENE_IMAGE");
+   const processedByVersion = new Map(
+     assets.filter((a) => a.kind === "SCENE_IMAGE_PROCESSED").map((a) => [a.version, a] as const),
+   );
+   const takes = rawTakes.map((raw) => ({ raw, preview: processedByVersion.get(raw.version) ?? raw }));
+ 
++  const audioTakes = assets.filter((a) => a.kind === "AUDIO");
++  const selectedAudio =
++    audioTakes.find((a) => a.id === scene.selectedAudioId) ?? audioTakes[audioTakes.length - 1] ?? null;
++  const subtitleAsset = assets.find((a) => a.kind === "SUBTITLE") ?? null;
++
++  useEffect(() => {
++    if (!subtitleAsset) {
++      subtitleAssetIdRef.current = null;
++      setSubtitleText(null);
++      return;
++    }
++    if (subtitleAssetIdRef.current === subtitleAsset.id) return;
++    subtitleAssetIdRef.current = subtitleAsset.id;
++    let cancelled = false;
++    void (async () => {
++      try {
++        const res = await fetch(`/api/projects/${projectId}/assets/${subtitleAsset.id}`);
++        if (!res.ok) return;
++        const text = await res.text();
++        if (!cancelled) setSubtitleText(text);
++      } catch {
++        // SRT caption is supplementary; a fetch failure here leaves the
++        // player and retry/select controls fully usable.
++      }
++    })();
++    return () => {
++      cancelled = true;
++    };
++  }, [projectId, subtitleAsset]);
++
+   return (
+     <li>
+       <h2>Scene {scene.index}</h2>
+       <label>
+         Voiceover
+         <textarea value={voiceover} onChange={(e) => setVoiceover(e.target.value)} onBlur={save} />
+       </label>
+       <label>
+         Image prompt
+         <textarea value={imagePrompt} onChange={(e) => setImagePrompt(e.target.value)} onBlur={save} />
+@@ -414,13 +584,74 @@ function SceneCardItem({
+           ref={fileInputRef}
+           type="file"
+           accept="image/*"
+           disabled={uploading}
+           onChange={(e) => {
+             const file = e.target.files?.[0];
+             if (file) void handleUpload(file);
+           }}
+         />
+       </label>
++
++      {scene.audioStatus && <p>Audio status: {scene.audioStatus}</p>}
++
++      <button type="button" onClick={handleGenerateAudio} disabled={audioGenerating}>
++        {audioGenerating ? "Generating…" : audioTakes.length > 0 ? "Regenerate audio" : "Generate audio"}
++      </button>
++
++      {selectedAudio && (
++        // eslint-disable-next-line jsx-a11y/media-has-caption -- the SRT text is rendered alongside as plain text below, not as a <track>
++        <audio controls src={`/api/projects/${projectId}/assets/${selectedAudio.id}`} />
++      )}
++
++      {subtitleAsset && (
++        <p>
++          <em>{subtitleText ?? "Loading captions…"}</em>
++        </p>
++      )}
++
++      <button type="button" onClick={handleAudioRetry} disabled={audioRetrying}>
++        {audioRetrying ? "Retrying…" : "Retry audio"}
++      </button>
++
++      {audioTakes.length > 1 && (
++        <ul>
++          {audioTakes.map((take) => {
++            const isSelected = scene.selectedAudioId === take.id;
++            return (
++              <li key={take.id}>
++                <span>
++                  v{take.version} ({take.source})
++                </span>
++                {isSelected ? (
++                  <span>Selected</span>
++                ) : (
++                  <button
++                    type="button"
++                    onClick={() => handleAudioSelect(take.id)}
++                    disabled={audioSelecting === take.id}
++                  >
++                    {audioSelecting === take.id ? "Selecting…" : "Select this take"}
++                  </button>
++                )}
++              </li>
++            );
++          })}
++        </ul>
++      )}
++
++      <label>
++        Upload a replacement audio take
++        <input
++          ref={audioFileInputRef}
++          type="file"
++          accept="audio/*"
++          disabled={audioUploading}
++          onChange={(e) => {
++            const file = e.target.files?.[0];
++            if (file) void handleAudioUpload(file);
++          }}
++        />
++      </label>
+     </li>
+   );
+ }
+diff --git a/apps/web/src/app/projects/[id]/scenes/page.tsx b/apps/web/src/app/projects/[id]/scenes/page.tsx
+index e3a2545..99ab12b 100644
+--- a/apps/web/src/app/projects/[id]/scenes/page.tsx
++++ b/apps/web/src/app/projects/[id]/scenes/page.tsx
+@@ -12,20 +12,25 @@ import { SceneBoard } from "./SceneBoard";
+  * server/client boundary this way) to hand `SceneBoard` a serializable
+  * initial snapshot.
+  *
+  * Also touched (task-07, not in Files allowed, no other owner): widened
+  * the snapshot with `imageStatus`/`selectedImageId` plus each scene's own
+  * `SCENE_IMAGE`/`SCENE_IMAGE_PROCESSED` `Asset` rows, grouped in memory by
+  * `sceneId` -- same "two plain, separately-scoped Prisma queries, no new
+  * relation" pattern task-05 used for `characters/page.tsx` (`Scene` has no
+  * declared `assets` relation in `packages/db/prisma/schema.prisma` either;
+  * adding one is a schema change outside this task's Files allowed).
++ *
++ * Task 6 (M4 Voice): widened further with `audioStatus`/`selectedAudioId`
++ * plus each scene's `AUDIO`/`SUBTITLE` `Asset` rows, merged into the same
++ * per-scene `assets` array the image task-07 snapshot already builds (one
++ * widened `kind` filter, one grouping pass -- no second query needed).
+  */
+ export default async function ScenesPage({ params }: { params: Promise<{ id: string }> }) {
+   const session = await auth();
+   if (!session?.user?.id) {
+     redirect("/api/auth/signin");
+   }
+ 
+   const { id: projectId } = await params;
+   const access = await requireProjectOwner(projectId, session.user.id);
+   if (!access.ok) {
+@@ -42,34 +47,36 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
+           id: true,
+           index: true,
+           voiceover: true,
+           imagePrompt: true,
+           motionPrompt: true,
+           durationSec: true,
+           camera: true,
+           onScreenText: true,
+           imageStatus: true,
+           selectedImageId: true,
++          audioStatus: true,
++          selectedAudioId: true,
+         },
+         orderBy: { index: "asc" },
+       },
+     },
+   });
+   if (!project) {
+     notFound();
+   }
+ 
+   const sceneIds = project.scenes.map((scene) => scene.id);
+   const assets = await prisma.asset.findMany({
+     where: {
+       projectId,
+-      kind: { in: ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED"] },
++      kind: { in: ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED", "AUDIO", "SUBTITLE"] },
+       sceneId: { in: sceneIds },
+     },
+     select: {
+       id: true,
+       sceneId: true,
+       kind: true,
+       version: true,
+       source: true,
+       storageKey: true,
+     },
+diff --git a/apps/web/src/lib/queueClient.ts b/apps/web/src/lib/queueClient.ts
+index d662089..fe937ac 100644
+--- a/apps/web/src/lib/queueClient.ts
++++ b/apps/web/src/lib/queueClient.ts
+@@ -44,10 +44,20 @@ export function getCharacterImageQueue(connection?: IORedis): Queue {
+ 
+ let sceneImageQueue: Queue | undefined;
+ 
+ /** Lazily-created singleton `scene-image` queue, same shape as `getStoryQueue()`. */
+ export function getSceneImageQueue(connection?: IORedis): Queue {
+   if (!sceneImageQueue) {
+     sceneImageQueue = new Queue("scene-image", { connection: connection ?? createConnection() });
+   }
+   return sceneImageQueue;
+ }
++
++let ttsQueue: Queue | undefined;
++
++/** Lazily-created singleton `tts` queue, same shape as `getStoryQueue()`. */
++export function getTtsQueue(connection?: IORedis): Queue {
++  if (!ttsQueue) {
++    ttsQueue = new Queue("tts", { connection: connection ?? createConnection() });
++  }
++  return ttsQueue;
++}
+diff --git a/apps/worker/src/index.ts b/apps/worker/src/index.ts
+index c20adad..f3c3134 100644
+--- a/apps/worker/src/index.ts
++++ b/apps/worker/src/index.ts
+@@ -1,19 +1,20 @@
+ import { Worker } from "bullmq";
+ import { MockLLMProvider } from "@storyreel/core";
+ import { prisma } from "@storyreel/db";
+ import { QUEUE_NAMES, createConnection, type QueueName } from "./queues";
+ import { RedisPublisher } from "./lib/redisPubSub";
+ import { storyPlanPayloadSchema, processStoryPlan } from "./processors/storyPlan";
+ import { sceneScriptPayloadSchema, processSceneScript } from "./processors/sceneScript";
+ import { characterImagePayloadSchema, processCharacterImage } from "./processors/characterImage";
+ import { sceneImagePayloadSchema, processSceneImage } from "./processors/sceneImage";
++import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "./processors/ttsFitCheck";
+ 
+ /**
+  * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). The `story`
+  * queue dispatches on `job.data.type`: `STORY_PLAN` (M2 Task 2) and
+  * `SCENE_SCRIPT` (M2 Task 3) both have real processors. The rest get a
+  * no-op processor so the queue exists and is observable, pending their own
+  * tasks.
+  */
+ export interface WorkerHandle {
+   workers: Record<QueueName, Worker>;
+@@ -63,20 +64,29 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
+       );
+     } else if (name === "scene-image") {
+       workers[name] = new Worker(
+         name,
+         async (job) => {
+           const payload = sceneImagePayloadSchema.parse(job.data);
+           return processSceneImage(payload, { prisma, publisher });
+         },
+         { connection, concurrency: 4 },
+       );
++    } else if (name === "tts") {
++      workers[name] = new Worker(
++        name,
++        async (job) => {
++          const payload = ttsFitCheckPayloadSchema.parse(job.data);
++          return processTtsFitCheck(payload, { prisma, publisher });
++        },
++        { connection, concurrency: 4 },
++      );
+     } else {
+       workers[name] = new Worker(name, async () => undefined, { connection });
+     }
+   }
+ 
+   return { workers, publisherConnection };
+ }
+ 
+ /** Bound on how long SIGTERM waits for in-flight jobs before forcing worker close. */
+ const SHUTDOWN_TIMEOUT_MS = 10_000;
+diff --git a/apps/worker/src/processors/ttsFitCheck.test.ts b/apps/worker/src/processors/ttsFitCheck.test.ts
+new file mode 100644
+index 0000000..fc5c545
+--- /dev/null
++++ b/apps/worker/src/processors/ttsFitCheck.test.ts
+@@ -0,0 +1,339 @@
++import { randomUUID } from "node:crypto";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
++import type { MockInstance } from "vitest";
++import { GetObjectCommand } from "@aws-sdk/client-s3";
++import { MockTTSProvider } from "@storyreel/core";
++import { prisma } from "@storyreel/db";
++import { createConnection } from "../queues";
++import { RedisPublisher } from "../lib/redisPubSub";
++import { createS3Client, s3Bucket } from "../lib/s3";
++import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "./ttsFitCheck";
++
++const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
++
++// Local dev values matching infra/docker-compose.yml's `minio` service --
++// same precedent as sceneImage.test.ts.
++process.env.S3_ENDPOINT ??= "http://localhost:9000";
++process.env.S3_BUCKET ??= "storyreel";
++process.env.S3_ACCESS_KEY ??= "storyreel";
++process.env.S3_SECRET_KEY ??= "storyreel123";
++
++/**
++ * Integration test against live Postgres + Redis + MinIO (brief's Test /
++ * evidence line), exercising the real TTS processor end to end under
++ * `MOCK_PROVIDERS=true`. `MockTTSProvider#synthesize`'s own fixture ignores
++ * `ratePercent` (it only derives duration from word count), so this suite
++ * replaces it with a fixture that *does* shrink with rate (`scale = 100 /
++ * (100 + ratePercent)`, a plausible real-TTS relationship) -- the only way
++ * to deterministically exercise the §6.3 `rate_up` branch without a real
++ * provider.
++ */
++describe("processTtsFitCheck", () => {
++  const previousMock = process.env.MOCK_PROVIDERS;
++  const connection = createConnection(REDIS_URL);
++  const publisher = new RedisPublisher(connection);
++  const s3 = createS3Client();
++
++  let userId: string;
++  let projectId: string;
++  let fitsSceneId: string;
++  let overrunSceneId: string;
++  let forceSceneId: string;
++  let failSceneId: string;
++  let synthesizeSpy: MockInstance;
++
++  beforeAll(async () => {
++    process.env.MOCK_PROVIDERS = "true";
++
++    synthesizeSpy = vi
++      .spyOn(MockTTSProvider.prototype, "synthesize")
++      .mockImplementation(async (req: { text: string; ratePercent: number }) => {
++        const words = req.text.split(/\s+/).filter(Boolean);
++        const baseDurationSec = Math.max(1, words.length * 0.3);
++        const scale = 100 / (100 + req.ratePercent);
++        const durationSec = baseDurationSec * scale;
++        const step = durationSec / Math.max(1, words.length);
++        return {
++          audio: Buffer.from("fixture-tts-audio"),
++          durationSec,
++          words: words.map((text, i) => ({ text, start: i * step, end: (i + 1) * step })),
++        };
++      });
++
++    userId = randomUUID();
++    projectId = randomUUID();
++    fitsSceneId = randomUUID();
++    overrunSceneId = randomUUID();
++    forceSceneId = randomUUID();
++    failSceneId = randomUUID();
++
++    await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
++    await prisma.project.create({
++      data: {
++        id: projectId,
++        userId,
++        title: "Task 4 TTS integration test project",
++        status: "SCENES_READY",
++        layout: "LANDSCAPE",
++        style: "2D cartoon",
++        targetSeconds: 30,
++        genre: "folk tale",
++        audience: "kids",
++        brief: "A test brief",
++      },
++    });
++
++    await prisma.scene.create({
++      data: {
++        id: fitsSceneId,
++        projectId,
++        index: 0,
++        durationSec: 10,
++        characterSlugs: [],
++        setting: "a village square",
++        voiceover: "A short line that fits well",
++        imagePrompt: "The hero stands in a sunlit village square.",
++        motionPrompt: "slow pan",
++        imageStatus: "PENDING",
++        clipStatus: "PENDING",
++        audioStatus: "PENDING",
++      },
++    });
++
++    // 18 words -> base duration 5.4s. targetMaxSec = 5 - 0.3 = 4.7s.
++    // rate 0: 5.4s (overrun) -> rate 10: 5.4 * 100/110 = 4.909s (still over)
++    // -> rate 20: 5.4 * 100/120 = 4.5s (fits).
++    await prisma.scene.create({
++      data: {
++        id: overrunSceneId,
++        projectId,
++        index: 1,
++        durationSec: 5,
++        characterSlugs: [],
++        setting: "a forest path",
++        // Letter suffixes, not digits: `normalizeBurmeseText` spells out
++        // digit runs as space-separated Burmese digit words, which would
++        // split a token like "word10" into two words and silently change
++        // this count.
++        voiceover: Array.from({ length: 18 }, (_, i) => `word${String.fromCharCode(97 + i)}`).join(" "),
++        imagePrompt: "The hero walks along a forest path.",
++        motionPrompt: "slow pan",
++        imageStatus: "PENDING",
++        clipStatus: "PENDING",
++        audioStatus: "PENDING",
++      },
++    });
++
++    await prisma.scene.create({
++      data: {
++        id: forceSceneId,
++        projectId,
++        index: 2,
++        durationSec: 10,
++        characterSlugs: [],
++        setting: "a market",
++        voiceover: "Another short line that fits.",
++        imagePrompt: "The hero haggles in a busy market.",
++        motionPrompt: "slow pan",
++        imageStatus: "PENDING",
++        clipStatus: "PENDING",
++        audioStatus: "PENDING",
++      },
++    });
++
++    await prisma.scene.create({
++      data: {
++        id: failSceneId,
++        projectId,
++        index: 3,
++        durationSec: 10,
++        characterSlugs: [],
++        setting: "a river bank",
++        voiceover: "A line that will fail to synthesize.",
++        imagePrompt: "The hero stands at a river bank.",
++        motionPrompt: "slow pan",
++        imageStatus: "PENDING",
++        clipStatus: "PENDING",
++        audioStatus: "PENDING",
++      },
++    });
++  });
++
++  afterAll(async () => {
++    synthesizeSpy.mockRestore();
++    process.env.MOCK_PROVIDERS = previousMock;
++    await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
++    await prisma.job.deleteMany({ where: { projectId } });
++    await prisma.asset.deleteMany({ where: { projectId } });
++    await prisma.scene.deleteMany({ where: { projectId } });
++    await prisma.project.deleteMany({ where: { id: projectId } });
++    await prisma.user.deleteMany({ where: { id: userId } });
++    await prisma.$disconnect();
++    connection.disconnect();
++  });
++
++  it("synthesizes within budget on the first call: persists AUDIO + SUBTITLE Assets and marks SUCCEEDED", async () => {
++    const jobId = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId,
++        projectId,
++        sceneId: fitsSceneId,
++        type: "TTS",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `TTS:${fitsSceneId}`,
++      },
++    });
++    const callsBefore = synthesizeSpy.mock.calls.length;
++    const payload = ttsFitCheckPayloadSchema.parse({ jobId, projectId, sceneId: fitsSceneId });
++
++    const result = await processTtsFitCheck(payload, { prisma, publisher, s3 });
++
++    expect(result.deduped).toBe(false);
++    expect(result.assetId).toBeDefined();
++    expect(result.subtitleAssetId).toBeDefined();
++    expect(synthesizeSpy.mock.calls.length).toBe(callsBefore + 1);
++
++    const audioAsset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
++    expect(audioAsset.kind).toBe("AUDIO");
++    expect(audioAsset.sceneId).toBe(fitsSceneId);
++
++    const audioObject = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: audioAsset.storageKey }));
++    expect(audioObject.ContentLength).toBeGreaterThan(0);
++
++    const subtitleAsset = await prisma.asset.findUniqueOrThrow({ where: { id: result.subtitleAssetId! } });
++    expect(subtitleAsset.kind).toBe("SUBTITLE");
++    expect(subtitleAsset.mime).toBe("application/x-subrip");
++
++    const subtitleObject = await s3.send(
++      new GetObjectCommand({ Bucket: s3Bucket(), Key: subtitleAsset.storageKey }),
++    );
++    const srt = await subtitleObject.Body!.transformToString();
++    expect(srt).toContain("001\n");
++    expect(srt).toContain("-->");
++    expect(srt).toContain("A short line that fits well");
++
++    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: fitsSceneId } });
++    expect(scene.audioStatus).toBe("SUCCEEDED");
++    expect(scene.selectedAudioId).toBe(audioAsset.id);
++
++    const events = await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
++    expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
++  });
++
++  it("overrunning audio exercises the rate_up fit-strategy step before succeeding", async () => {
++    const jobId = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId,
++        projectId,
++        sceneId: overrunSceneId,
++        type: "TTS",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `TTS:${overrunSceneId}`,
++      },
++    });
++    const callsBefore = synthesizeSpy.mock.calls.length;
++    const payload = ttsFitCheckPayloadSchema.parse({ jobId, projectId, sceneId: overrunSceneId });
++
++    const result = await processTtsFitCheck(payload, { prisma, publisher, s3 });
++
++    // rate 0 (overrun) -> rate 10 (still over) -> rate 20 (fits): 3 calls.
++    expect(synthesizeSpy.mock.calls.length).toBe(callsBefore + 3);
++    const secondCallRatePercent = synthesizeSpy.mock.calls[callsBefore + 1]![0].ratePercent;
++    expect(secondCallRatePercent).toBe(10);
++
++    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: overrunSceneId } });
++    expect(scene.audioStatus).toBe("SUCCEEDED");
++
++    const audioAsset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
++    expect(audioAsset.durationSec).toBeLessThanOrEqual(4.7);
++  });
++
++  it("forceRegenerate: true skips the inputHash dedupe and always creates a new Asset version", async () => {
++    const callsBefore = synthesizeSpy.mock.calls.length;
++
++    const jobId1 = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId1,
++        projectId,
++        sceneId: forceSceneId,
++        type: "TTS",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `TTS:${forceSceneId}:force-1`,
++      },
++    });
++    const payload1 = ttsFitCheckPayloadSchema.parse({
++      jobId: jobId1,
++      projectId,
++      sceneId: forceSceneId,
++      forceRegenerate: true,
++    });
++    const result1 = await processTtsFitCheck(payload1, { prisma, publisher, s3 });
++    expect(result1.deduped).toBe(false);
++
++    const jobId2 = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId2,
++        projectId,
++        sceneId: forceSceneId,
++        type: "TTS",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `TTS:${forceSceneId}:force-2`,
++      },
++    });
++    const payload2 = ttsFitCheckPayloadSchema.parse({
++      jobId: jobId2,
++      projectId,
++      sceneId: forceSceneId,
++      forceRegenerate: true,
++    });
++    const result2 = await processTtsFitCheck(payload2, { prisma, publisher, s3 });
++    expect(result2.deduped).toBe(false);
++    expect(result2.assetId).not.toBe(result1.assetId);
++
++    expect(synthesizeSpy.mock.calls.length).toBe(callsBefore + 2);
++
++    const asset1 = await prisma.asset.findUniqueOrThrow({ where: { id: result1.assetId! } });
++    const asset2 = await prisma.asset.findUniqueOrThrow({ where: { id: result2.assetId! } });
++    expect(asset2.version).toBeGreaterThan(asset1.version);
++  });
++
++  it("marks Scene.audioStatus FAILED when the provider call throws", async () => {
++    const jobId = randomUUID();
++    await prisma.job.create({
++      data: {
++        id: jobId,
++        projectId,
++        sceneId: failSceneId,
++        type: "TTS",
++        status: "QUEUED",
++        maxAttempts: 4,
++        idempotencyKey: `TTS:${failSceneId}:fail-1`,
++      },
++    });
++    const payload = ttsFitCheckPayloadSchema.parse({
++      jobId,
++      projectId,
++      sceneId: failSceneId,
++      forceRegenerate: true,
++    });
++
++    synthesizeSpy.mockImplementationOnce(async () => {
++      throw new Error("simulated provider failure");
++    });
++
++    await expect(processTtsFitCheck(payload, { prisma, publisher, s3 })).rejects.toThrow(
++      "simulated provider failure",
++    );
++
++    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: failSceneId } });
++    expect(scene.audioStatus).toBe("FAILED");
++  });
++});
+diff --git a/apps/worker/src/processors/ttsFitCheck.ts b/apps/worker/src/processors/ttsFitCheck.ts
+new file mode 100644
+index 0000000..f607a51
+--- /dev/null
++++ b/apps/worker/src/processors/ttsFitCheck.ts
+@@ -0,0 +1,456 @@
++import { randomUUID, createHash } from "node:crypto";
++import { z } from "zod";
++import type { S3Client } from "@aws-sdk/client-s3";
++import type { PrismaClient } from "@storyreel/db";
++import type { ProviderContext } from "@storyreel/core";
++import {
++  MockLLMProvider,
++  ProviderError,
++  decideFitAction,
++  normalizeBurmeseText,
++  voFitSchema,
++  buildVoFitterSystemPrompt,
++} from "@storyreel/core";
++import { VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
++// Deep subpath import, not the package root -- same precedent as
++// sceneImage.ts's own `runWithProviders` import (not yet re-exported from
++// `@storyreel/core`'s package root; adding that export is outside this
++// task's Files allowed).
++import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
++import { appendJobEvent } from "../lib/jobEvents";
++import { RedisPublisher } from "../lib/redisPubSub";
++import { createS3Client, putObject } from "../lib/s3";
++import { getTTSProviders } from "../providers/ttsProviders";
++
++/** Real TTS payload (ARCHITECTURE.md §4.6 / §11 "enqueue TTS"). */
++export const ttsFitCheckPayloadSchema = z.object({
++  jobId: z.string(),
++  projectId: z.string(),
++  sceneId: z.string(),
++  /** Set by `scenes/run/route.ts` when `force: true` -- skips the inputHash dedupe check below so a retry always produces new audio. */
++  forceRegenerate: z.boolean().optional(),
++});
++export type TtsFitCheckPayload = z.infer<typeof ttsFitCheckPayloadSchema>;
++
++export interface TtsFitCheckDeps {
++  prisma: PrismaClient;
++  publisher: RedisPublisher;
++  /** Injectable for tests; defaults to `createS3Client()` (points at MinIO locally). */
++  s3?: S3Client;
++  /**
++   * Injectable for tests; defaults to a fresh `MockLLMProvider()`. No real
++   * OpenAI adapter this milestone (M2's established decision) -- the shorten
++   * branch below queues its own schema-valid fixture onto whichever
++   * instance is in play, same precedent as `storyPlan.ts`'s
++   * `buildFixtureStoryPlan`.
++   */
++  llm?: MockLLMProvider;
++}
++
++export interface ProcessTtsFitCheckResult {
++  assetId?: string;
++  subtitleAssetId?: string;
++  deduped: boolean;
++}
++
++/** ARCHITECTURE.md §6.1 "VO must end by `duration_sec − 0.3s`". */
++const VO_PADDING_SEC = 0.3;
++
++/**
++ * edge-tts never honors a wav request (Task 3's own finding) and Azure's
++ * default output is compressed too -- mp3 end to end keeps both real
++ * adapters and `MockTTSProvider` (whose fixture bytes are format-agnostic)
++ * consistent, so this processor always requests mp3.
++ */
++const TTS_FORMAT = "mp3" as const;
++const TTS_MIME = "audio/mpeg";
++
++function providerContext(): ProviderContext {
++  return {
++    credential: {
++      id: "mock-credential",
++      provider: "mock",
++      label: "mock",
++      enabled: true,
++      status: "HEALTHY",
++      cooldownUntil: null,
++      quotaResetAt: null,
++      maxConcurrency: 1,
++      inFlight: 0,
++      dailyLimit: null,
++      usedToday: 0,
++      priority: 100,
++      lastError: null,
++      lastCheckedAt: null,
++      meta: null,
++      secret: "mock-secret",
++    },
++    signal: new AbortController().signal,
++    log: {
++      debug: () => {},
++      info: () => {},
++      warn: () => {},
++      error: () => {},
++    },
++  };
++}
++
++/**
++ * Appends a JobEvent, but never lets a write failure escape and mask
++ * whatever error the caller is already handling -- same contract as
++ * `sceneImage.ts`'s helper of the same name (duplicated locally, per the
++ * plan's own established pattern).
++ */
++async function safeAppendJobEvent(
++  prisma: PrismaClient,
++  params: { jobId: string; level: string; message: string; data?: unknown },
++): Promise<void> {
++  try {
++    await appendJobEvent(prisma, params);
++  } catch (writeErr) {
++    console.error(`JobEvent write failed (job ${params.jobId}, message ${params.message})`, writeErr);
++  }
++}
++
++/** `HH:MM:SS,mmm`, the SRT timestamp format. */
++function formatSrtTimestamp(seconds: number): string {
++  const totalMs = Math.max(0, Math.round(seconds * 1000));
++  const ms = totalMs % 1000;
++  const totalSec = Math.floor(totalMs / 1000);
++  const s = totalSec % 60;
++  const totalMin = Math.floor(totalSec / 60);
++  const m = totalMin % 60;
++  const h = Math.floor(totalMin / 60);
++  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
++  return `${pad(h)}:${pad(m)}:${pad(s)},${pad(ms, 3)}`;
++}
++
++/**
++ * One SRT cue (`001`) spanning the final synthesis's whole utterance (first
++ * word's start to last word's end, per the brief's Change line -- not one
++ * cue per word), showing the *current* voiceover text (post-shorten, if
++ * shortened; the original if not).
++ */
++function buildSrt(
++  voiceover: string,
++  words: { text: string; start: number; end: number }[],
++  fallbackDurationSec: number,
++): string {
++  const start = words.length > 0 ? words[0]!.start : 0;
++  const end = words.length > 0 ? words[words.length - 1]!.end : fallbackDurationSec;
++  return `001\n${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}\n${voiceover}\n`;
++}
++
++/**
++ * AGENT_PROMPTS.md §4's `vo_fit` schema, transcribed verbatim as the JSON
++ * Schema object `LLMProvider#json` expects alongside its zod counterpart
++ * (`voFitSchema`, which already validates the parsed result -- this object
++ * is schema metadata passed through to the provider/fixture call, same
++ * `schema`/`zod` pairing `storyPlan.ts` uses).
++ */
++const VO_FIT_JSON_SCHEMA = {
++  type: "object",
++  additionalProperties: false,
++  required: ["voiceover"],
++  properties: { voiceover: { type: "string" } },
++};
++
++/**
++ * MOCK_PROVIDERS=true has no real VO-Fitter LLM this milestone (M2's
++ * decision) -- this processor queues its own schema-valid fixture built by
++ * trimming the current voiceover to the nearest word boundary under the
++ * measured overrun ratio (a deterministic stand-in for a real shortening
++ * call, same precedent as `storyPlan.ts`'s `buildFixtureStoryPlan`).
++ */
++function buildFixtureVoFit(voiceover: string, measuredSec: number, targetMaxSec: number): string {
++  const ratio = Math.max(0.3, Math.min(0.95, (targetMaxSec / measuredSec) * 0.9));
++  const words = voiceover.split(/\s+/).filter(Boolean);
++  const keep = Math.max(1, Math.round(words.length * ratio));
++  const shortened = words.slice(0, keep).join(" ");
++  return shortened.length > 0 ? shortened : voiceover;
++}
++
++/**
++ * Processes one `tts` queue TTS job: loads the `Scene` + `Project` (for
++ * `language`, `voiceId`, `speechRate`), normalizes the voiceover (Task 1),
++ * computes `inputHash` (voice + normalized text + the project's base
++ * `speechRate`, same sha256-join-"|" convention as `sceneImage.ts`),
++ * dedupe-checks `Asset(kind=AUDIO, sceneId, inputHash)` first (skipped when
++ * `forceRegenerate`); else runs the §6.3 fit-strategy loop in-process
++ * (`getTTSProviders` + `runWithProviders` to synthesize, `decideFitAction`
++ * to choose the next step: re-synthesize at a bumped rate, call the
++ * VO-Fitter on a shorten, or stop on `extend_scene`/`accept`/`accept_short`)
++ * until the loop settles, then persists `Asset(kind=AUDIO)` +
++ * `Asset(kind=SUBTITLE)` and sets `Scene.audioStatus`/`selectedAudioId`.
++ */
++export async function processTtsFitCheck(
++  payload: TtsFitCheckPayload,
++  deps: TtsFitCheckDeps,
++): Promise<ProcessTtsFitCheckResult> {
++  const { jobId, projectId, sceneId, forceRegenerate } = payload;
++  const { prisma, publisher } = deps;
++  const s3 = deps.s3 ?? createS3Client();
++  const llm = deps.llm ?? new MockLLMProvider();
++
++  await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
++
++  try {
++    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
++    const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
++
++    const voice = project.voiceId;
++    const baseRatePercent = project.speechRate;
++    const targetMaxSec = scene.durationSec - VO_PADDING_SEC;
++
++    const initialNormalized = normalizeBurmeseText(scene.voiceover).normalized;
++    // Assuming: dedupe keys only on the *initial* voice/text/rate (before any
++    // fit-strategy adjustment), same convention as sceneImage.ts computing
++    // inputHash from its own initial inputs. Risk: a re-run after a prior
++    // run's shorten always redoes the loop instead of hitting the dedupe
++    // (the loop is deterministic under MockTTSProvider/fixtures, so the
++    // result is stable). Verify by: a later task deciding whether the
++    // post-shorten text should fold into a second cache key.
++    const inputHash = createHash("sha256")
++      .update([voice, initialNormalized, String(baseRatePercent)].join("|"))
++      .digest("hex");
++
++    const existingAsset = forceRegenerate
++      ? null
++      : await prisma.asset.findFirst({
++          where: { sceneId, kind: "AUDIO", inputHash },
++          orderBy: { version: "desc" },
++        });
++
++    if (existingAsset) {
++      const existingSubtitle = await prisma.asset.findFirst({
++        where: { sceneId, kind: "SUBTITLE", inputHash },
++        orderBy: { version: "desc" },
++      });
++
++      await safeAppendJobEvent(prisma, {
++        jobId,
++        level: "info",
++        message: "SUCCEEDED",
++        data: { deduped: true, assetId: existingAsset.id },
++      });
++      await prisma.scene.update({
++        where: { id: sceneId },
++        data: {
++          audioStatus: "SUCCEEDED",
++          selectedAudioId: scene.selectedAudioId ?? existingAsset.id,
++        },
++      });
++      await publisher.publishJobProgress({ projectId, type: "TTS", status: "SUCCEEDED", sceneId });
++      return { assetId: existingAsset.id, subtitleAssetId: existingSubtitle?.id, deduped: true };
++    }
++
++    const providers = await getTTSProviders(prisma);
++
++    let currentVoiceover = scene.voiceover;
++    let currentNormalized = initialNormalized;
++    let loopRatePercent = 0;
++    let shortenAttempts = 0;
++
++    const synthesizeOnce = () =>
++      runWithProviders({
++        jobKind: "tts",
++        providers,
++        call: (provider) =>
++          provider.synthesize(
++            {
++              text: currentNormalized,
++              voice,
++              ratePercent: baseRatePercent + loopRatePercent,
++              format: TTS_FORMAT,
++            },
++            providerContext(),
++          ),
++      });
++
++    let synthesis = await synthesizeOnce();
++
++    // decideFitAction's own ladder (rate-up x2, shorten x2, then
++    // extend_scene/accept_short) terminates within 5 iterations; this guard
++    // is a defensive bound only, never expected to trip.
++    for (let guard = 0; guard < 20; guard += 1) {
++      const action = decideFitAction({
++        measuredSec: synthesis.durationSec,
++        targetMaxSec,
++        ratePercent: loopRatePercent,
++        shortenAttempts,
++        allowSceneExtend: process.env.ALLOW_SCENE_EXTEND === "true",
++      });
++
++      if (action.kind === "accept") {
++        break;
++      }
++
++      if (action.kind === "rate_up") {
++        loopRatePercent = action.ratePercent;
++        synthesis = await synthesizeOnce();
++        continue;
++      }
++
++      if (action.kind === "shorten") {
++        const fixtureVoiceover = buildFixtureVoFit(currentVoiceover, synthesis.durationSec, targetMaxSec);
++        llm.queueResult({ voiceover: fixtureVoiceover });
++
++        const fitted = await llm.json(
++          {
++            system: buildVoFitterSystemPrompt(),
++            input: [
++              {
++                voiceover: currentVoiceover,
++                measured_seconds: synthesis.durationSec,
++                max_seconds: targetMaxSec,
++                max_units: VO_MAX_UNITS_PER_SCENE,
++                unit_name: `Burmese ${vo_unit_name}`,
++                // Assuming: scene_context is the scene's own image_prompt
++                // only, not "+ previous/next voiceover for flow" (AGENT_
++                // PROMPTS.md §4's fuller description) -- gathering sibling
++                // scenes is an extra DB query this task's Goal line doesn't
++                // name. Risk: a shortened line may read slightly less
++                // continuous with neighbors. Verify by: a later continuity
++                // pass over generated subtitles.
++                scene_context: scene.imagePrompt,
++              },
++            ],
++            schemaName: "vo_fit",
++            schema: VO_FIT_JSON_SCHEMA,
++            zod: voFitSchema,
++          },
++          providerContext(),
++        );
++
++        const oldVoiceover = currentVoiceover;
++        currentVoiceover = fitted.voiceover;
++        currentNormalized = normalizeBurmeseText(currentVoiceover).normalized;
++        shortenAttempts = action.attempt;
++
++        await prisma.scene.update({ where: { id: sceneId }, data: { voiceover: currentVoiceover } });
++        await safeAppendJobEvent(prisma, {
++          jobId,
++          level: "info",
++          message: "VO_SHORTENED",
++          data: { attempt: action.attempt, oldVoiceover, newVoiceover: currentVoiceover },
++        });
++
++        synthesis = await synthesizeOnce();
++        continue;
++      }
++
++      if (action.kind === "extend_scene") {
++        // Not implemented -- needs EDL/timeline work out of M4's scope
++        // (§6.3 point 3: 0.8x playback / hold-last-frame / chain a second
++        // clip). Flag only; persist the current (still-overrunning) audio
++        // as a flagged take below.
++        await safeAppendJobEvent(prisma, {
++          jobId,
++          level: "warn",
++          message: "SCENE_EXTEND_NEEDED",
++          data: { measuredSec: synthesis.durationSec, targetMaxSec },
++        });
++        break;
++      }
++
++      // accept_short: give up gracefully, same flag-not-reject convention
++      // as the existing VO_BUDGET_EXCEEDED warning (sceneScript.ts).
++      await safeAppendJobEvent(prisma, {
++        jobId,
++        level: "warn",
++        message: "VO_BUDGET_EXCEEDED",
++        data: { measuredSec: synthesis.durationSec, targetMaxSec },
++      });
++      break;
++    }
++
++    const finalRatePercent = baseRatePercent + loopRatePercent;
++
++    const audioStorageKey = `projects/${projectId}/scenes/${sceneId}/${inputHash}.mp3`;
++    await putObject(audioStorageKey, synthesis.audio, TTS_MIME, { client: s3 });
++
++    const lastAudioAsset = await prisma.asset.findFirst({
++      where: { sceneId, kind: "AUDIO" },
++      orderBy: { version: "desc" },
++    });
++    const version = (lastAudioAsset?.version ?? 0) + 1;
++
++    const audioAsset = await prisma.asset.create({
++      data: {
++        id: randomUUID(),
++        projectId,
++        sceneId,
++        kind: "AUDIO",
++        source: "GENERATED",
++        storageKey: audioStorageKey,
++        mime: TTS_MIME,
++        durationSec: synthesis.durationSec,
++        inputHash,
++        params: { voiceId: voice, ratePercent: finalRatePercent, language: project.language },
++        costUsd: null,
++        version,
++      },
++    });
++
++    const srt = buildSrt(currentVoiceover, synthesis.words, synthesis.durationSec);
++    const subtitleStorageKey = `projects/${projectId}/scenes/${sceneId}/${inputHash}.srt`;
++    await putObject(subtitleStorageKey, Buffer.from(srt, "utf-8"), "application/x-subrip", { client: s3 });
++
++    const subtitleAsset = await prisma.asset.create({
++      data: {
++        id: randomUUID(),
++        projectId,
++        sceneId,
++        kind: "SUBTITLE",
++        source: "GENERATED",
++        storageKey: subtitleStorageKey,
++        mime: "application/x-subrip",
++        inputHash,
++        params: { voiceId: voice, ratePercent: finalRatePercent },
++        costUsd: null,
++        version,
++      },
++    });
++
++    await prisma.scene.update({
++      where: { id: sceneId },
++      data: {
++        audioStatus: "SUCCEEDED",
++        selectedAudioId: scene.selectedAudioId ?? audioAsset.id,
++      },
++    });
++
++    await safeAppendJobEvent(prisma, {
++      jobId,
++      level: "info",
++      message: "SUCCEEDED",
++      data: { assetId: audioAsset.id, subtitleAssetId: subtitleAsset.id },
++    });
++    await publisher.publishJobProgress({ projectId, type: "TTS", status: "SUCCEEDED", sceneId });
++
++    return { assetId: audioAsset.id, subtitleAssetId: subtitleAsset.id, deduped: false };
++  } catch (err) {
++    const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
++
++    await safeAppendJobEvent(prisma, {
++      jobId,
++      level: "error",
++      message: "FAILED",
++      data: { errorCode },
++    });
++
++    try {
++      await prisma.scene.update({ where: { id: sceneId }, data: { audioStatus: "FAILED" } });
++    } catch (updateErr) {
++      console.error(`Scene.audioStatus FAILED update failed (job ${jobId})`, updateErr);
++    }
++
++    try {
++      await publisher.publishJobProgress({ projectId, type: "TTS", status: "FAILED", sceneId });
++    } catch (publishErr) {
++      console.error(`FAILED progress publish failed (job ${jobId})`, publishErr);
++    }
++
++    throw err;
++  }
++}
+diff --git a/apps/worker/src/providers/ttsProviders.test.ts b/apps/worker/src/providers/ttsProviders.test.ts
+new file mode 100644
+index 0000000..c9d5607
+--- /dev/null
++++ b/apps/worker/src/providers/ttsProviders.test.ts
+@@ -0,0 +1,131 @@
++import { randomUUID } from "node:crypto";
++import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
++import { Redis } from "ioredis";
++import { prisma } from "@storyreel/db";
++import { CredentialScheduler, EdgeTTSProvider, MockTTSProvider, encrypt, type TTSProvider } from "@storyreel/core";
++import { getTTSProviders } from "./ttsProviders";
++
++const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
++const MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
++
++const ctx = {
++  credential: {} as never, // overwritten by the dispatcher before the fake provider sees it
++  signal: new AbortController().signal,
++  log: { debug() {}, info() {}, warn() {}, error() {} },
++};
++
++function fakeTTSProvider(): TTSProvider & { calls: number } {
++  return {
++    id: "fake-azure",
++    calls: 0,
++    async synthesize(req) {
++      this.calls += 1;
++      return { audio: Buffer.from("fake"), durationSec: 1, words: [{ text: req.text, start: 0, end: 1 }] };
++    },
++  };
++}
++
++describe("getTTSProviders", () => {
++  const previousMock = process.env.MOCK_PROVIDERS;
++  const redis = new Redis(REDIS_URL);
++  const credentialIds: string[] = [];
++  const schedulers: CredentialScheduler[] = [];
++
++  afterEach(async () => {
++    process.env.MOCK_PROVIDERS = previousMock;
++    await Promise.all(schedulers.map((s) => s.close()));
++    schedulers.length = 0;
++  });
++
++  afterAll(async () => {
++    await prisma.providerCredential.deleteMany({ where: { id: { in: credentialIds } } });
++    await redis.quit();
++  });
++
++  it("MOCK_PROVIDERS=true returns exactly one MockTTSProvider and never queries the database", async () => {
++    process.env.MOCK_PROVIDERS = "true";
++
++    const providers = await getTTSProviders(prisma);
++
++    expect(providers).toHaveLength(1);
++    expect(providers[0]).toBeInstanceOf(MockTTSProvider);
++  });
++
++  it("MOCK_PROVIDERS=false with a seeded azure_tts credential returns [wrapped-azure, edge] (Azure first), and the wrapped provider's synthesize() acquires/releases a lease", async () => {
++    process.env.MOCK_PROVIDERS = "false";
++
++    const credId = randomUUID();
++    credentialIds.push(credId);
++    await prisma.providerCredential.create({
++      data: {
++        id: credId,
++        provider: "azure_tts",
++        label: "test-azure",
++        secretEnc: encrypt("fake-azure-key", MASTER_KEY),
++        enabled: true,
++        status: "HEALTHY",
++        maxConcurrency: 1,
++        priority: 10,
++        meta: { region: "eastus" },
++      },
++    });
++
++    const scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    schedulers.push(scheduler);
++    const fake = fakeTTSProvider();
++
++    const providers = await getTTSProviders(prisma, {
++      scheduler,
++      masterKey: MASTER_KEY,
++      createProvider: () => fake,
++    });
++
++    expect(providers).toHaveLength(2);
++    expect(providers[1]).toBeInstanceOf(EdgeTTSProvider);
++
++    const before = await scheduler.liveInFlight(credId);
++    expect(before).toBe(0);
++
++    // Assert the lease is live *during* synthesize() (race-free: the fake
++    // provider's own synthesize() checks inFlight before returning), then
++    // confirm it is released afterward -- without a real Azure/network call.
++    const duringFake: TTSProvider = {
++      id: "fake-azure-during-check",
++      async synthesize(req) {
++        const during = await scheduler.liveInFlight(credId);
++        expect(during).toBe(1);
++        return { audio: Buffer.from("fake"), durationSec: 1, words: [{ text: req.text, start: 0, end: 1 }] };
++      },
++    };
++    const providersForDuringCheck = await getTTSProviders(prisma, {
++      scheduler,
++      masterKey: MASTER_KEY,
++      createProvider: () => duringFake,
++    });
++
++    await providersForDuringCheck[0]!.synthesize(
++      { text: "hello", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" },
++      ctx,
++    );
++
++    const after = await scheduler.liveInFlight(credId);
++    expect(after).toBe(0);
++
++    // This credential is scoped to this test only; remove it so the next
++    // test's "no azure_tts credentials" assertion isn't polluted by it.
++    await prisma.providerCredential.delete({ where: { id: credId } });
++    credentialIds.splice(credentialIds.indexOf(credId), 1);
++  });
++
++  it("MOCK_PROVIDERS=false with no azure_tts credentials returns only edge (no Azure entries)", async () => {
++    process.env.MOCK_PROVIDERS = "false";
++
++    const scheduler = new CredentialScheduler(new Redis(REDIS_URL));
++    schedulers.push(scheduler);
++
++    const providers = await getTTSProviders(prisma, { scheduler, masterKey: MASTER_KEY });
++
++    expect(providers).toHaveLength(1);
++    expect(providers[0]).toBeInstanceOf(EdgeTTSProvider);
++  });
++});
+diff --git a/apps/worker/src/providers/ttsProviders.ts b/apps/worker/src/providers/ttsProviders.ts
+new file mode 100644
+index 0000000..e26a52a
+--- /dev/null
++++ b/apps/worker/src/providers/ttsProviders.ts
+@@ -0,0 +1,151 @@
++import type { PrismaClient, ProviderCredential as DbProviderCredential } from "@storyreel/db";
++import {
++  AzureTTSProvider,
++  CredentialScheduler,
++  EdgeTTSProvider,
++  MockTTSProvider,
++  ProviderError,
++  decrypt,
++  type AcquireOutcome,
++  type CandidateCredential,
++  type DecryptedCredential,
++  type ProviderContext,
++  type TTSProvider,
++} from "@storyreel/core";
++
++/** The `jobType` ARCHITECTURE.md §8.1's `credentialScheduler.acquire` needs
++ * (lease TTL sizing). `TTSProvider#synthesize`'s own signature carries no
++ * job-type field, so `getTTSProviders` names it once per call. */
++export type TTSJobType = "TTS";
++
++export interface TTSProviderDeps {
++  /** Reused across calls in production; ttsProviders.test.ts passes one scoped to the test. */
++  scheduler?: CredentialScheduler;
++  /** Raw `MASTER_KEY` env value (base64, 32 bytes) used to decrypt `secretEnc`. Defaults to `process.env.MASTER_KEY`. */
++  masterKey?: string;
++  jobType?: TTSJobType;
++  /** Test seam: swap in a fake `TTSProvider` instead of constructing the real
++   * `AzureTTSProvider` (and never touching the Azure Speech SDK or the network). */
++  createProvider?: (opts: { apiKey: string; region?: string }) => TTSProvider;
++}
++
++function candidateFromRow(row: DbProviderCredential): CandidateCredential {
++  return {
++    id: row.id,
++    provider: row.provider,
++    enabled: row.enabled,
++    status: row.status,
++    cooldownUntil: row.cooldownUntil,
++    quotaResetAt: row.quotaResetAt,
++    maxConcurrency: row.maxConcurrency,
++    dailyLimit: row.dailyLimit,
++    usedToday: row.usedToday,
++    priority: row.priority,
++  };
++}
++
++/**
++ * Wraps one `azure_tts` `ProviderCredential` row into a `TTSProvider`.
++ * `synthesize()`: acquire a lease for this credential only (scheduler's
++ * capacity/cooldown/quota filtering and circuit breaker apply), decrypt
++ * `secretEnc` for the duration of the call only, run the real call, then
++ * release with the outcome the breaker expects.
++ *
++ * The decrypted secret lives only in this function's local `apiKey`
++ * variable: passed to `AzureTTSProvider`'s constructor (which itself never
++ * logs or re-exposes it) and nowhere else -- never logged, never put on
++ * `DecryptedCredential.secret` in a form this wrapper logs or returns.
++ */
++function wrapCredential(
++  row: DbProviderCredential,
++  deps: {
++    scheduler: CredentialScheduler;
++    masterKey: string;
++    jobType: TTSJobType;
++    createProvider: NonNullable<TTSProviderDeps["createProvider"]>;
++  },
++): TTSProvider {
++  const candidate = candidateFromRow(row);
++  const region = (row.meta as { region?: string } | null)?.region;
++
++  return {
++    id: `azure:${row.id}`,
++    async synthesize(
++      req: Parameters<TTSProvider["synthesize"]>[0],
++      ctx: ProviderContext,
++    ): ReturnType<TTSProvider["synthesize"]> {
++      const lease = await deps.scheduler.acquire("azure_tts", deps.jobType, [candidate]);
++      if (!lease) {
++        // WAITING_CREDENTIAL: no candidate currently has capacity. Surfaced as
++        // PROVIDER_UNAVAILABLE so `runWithProviders` falls back to the next
++        // provider in the array (edge-tts, per §8.3's ladder).
++        throw new ProviderError("PROVIDER_UNAVAILABLE", "No azure_tts credential currently has capacity");
++      }
++
++      let outcome: AcquireOutcome = "FAILURE";
++      try {
++        const apiKey = decrypt(row.secretEnc, deps.masterKey);
++        const provider = deps.createProvider({ apiKey, region });
++        const decryptedCredential: DecryptedCredential = {
++          id: row.id,
++          provider: row.provider,
++          label: row.label,
++          enabled: row.enabled,
++          status: row.status,
++          maxConcurrency: row.maxConcurrency,
++          inFlight: row.inFlight,
++          usedToday: row.usedToday,
++          priority: row.priority,
++          secret: apiKey,
++        };
++        const result = await provider.synthesize(req, { ...ctx, credential: decryptedCredential });
++        outcome = "SUCCESS";
++        return result;
++      } catch (err) {
++        if (err instanceof ProviderError && err.code === "AUTH_INVALID") outcome = "AUTH_INVALID";
++        else if (err instanceof ProviderError && err.code === "QUOTA_EXHAUSTED") outcome = "QUOTA_EXHAUSTED";
++        else outcome = "FAILURE";
++        throw err;
++      } finally {
++        await deps.scheduler.release(lease, outcome);
++      }
++    },
++  };
++}
++
++/**
++ * `MOCK_PROVIDERS=true` -- the gate M1/M2/M3 already use -- returns exactly
++ * one fixture `MockTTSProvider` and never queries the database or touches a
++ * real credential (no code path below this check runs). Otherwise, queries
++ * enabled `azure_tts` credentials (ordered by `priority asc`), wraps each in
++ * a credential-scheduler-wrapped `AzureTTSProvider`, then appends one
++ * `EdgeTTSProvider` unconditionally at the end -- edge-tts needs no
++ * credential row (§1: unofficial/free) -- so the returned array order is
++ * Azure-then-edge-tts, §8.3's "Audio" fallback ladder, and
++ * `runWithProviders`' own fallback logic tries them in that order.
++ */
++export async function getTTSProviders(
++  prisma: PrismaClient,
++  deps: TTSProviderDeps = {},
++): Promise<TTSProvider[]> {
++  if (process.env.MOCK_PROVIDERS === "true") {
++    return [new MockTTSProvider()];
++  }
++
++  const masterKey = deps.masterKey ?? process.env.MASTER_KEY;
++  if (!masterKey) {
++    throw new Error("MASTER_KEY is required to decrypt azure_tts provider credentials when MOCK_PROVIDERS is not true");
++  }
++
++  const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
++  const jobType = deps.jobType ?? "TTS";
++  const createProvider = deps.createProvider ?? ((opts) => new AzureTTSProvider(opts));
++
++  const rows = await prisma.providerCredential.findMany({
++    where: { provider: "azure_tts", enabled: true },
++    orderBy: { priority: "asc" },
++  });
++
++  const azureProviders = rows.map((row) => wrapCredential(row, { scheduler, masterKey, jobType, createProvider }));
++  return [...azureProviders, new EdgeTTSProvider()];
++}
+diff --git a/packages/core/package.json b/packages/core/package.json
+index 1881696..4080e73 100644
+--- a/packages/core/package.json
++++ b/packages/core/package.json
+@@ -5,19 +5,22 @@
+   "main": "./src/types/index.ts",
+   "types": "./src/types/index.ts",
+   "scripts": {
+     "build": "tsc -p tsconfig.json",
+     "test": "vitest run",
+     "lint": "tsc -p tsconfig.json --noEmit"
+   },
+   "dependencies": {
+     "@google/genai": "^3.7.0",
+     "ioredis": "^5.4.1",
++    "microsoft-cognitiveservices-speech-sdk": "^1.53.0",
++    "msedge-tts": "^2.1.1",
++    "myanmar-tools": "1.1.3",
+     "sharp": "^0.35.6",
+     "zod": "^3.23.8"
+   },
+   "devDependencies": {
+     "@types/node": "^20.14.9",
+     "typescript": "^5.6.3",
+     "vitest": "^2.1.4"
+   }
+ }
+diff --git a/packages/core/src/pipeline/fitStrategy.test.ts b/packages/core/src/pipeline/fitStrategy.test.ts
+new file mode 100644
+index 0000000..8e47005
+--- /dev/null
++++ b/packages/core/src/pipeline/fitStrategy.test.ts
+@@ -0,0 +1,91 @@
++import { describe, expect, it } from "vitest";
++import { decideFitAction } from "./fitStrategy";
++
++// Decision table for §6.3's ordered fit strategy: one row per overrun,
++// the same clip budget throughout, replaying the state the caller's loop
++// would produce at each step.
++describe("decideFitAction", () => {
++  it("within-budget: accepts immediately", () => {
++    expect(
++      decideFitAction({
++        measuredSec: 4.0,
++        targetMaxSec: 4.7,
++        ratePercent: 0,
++        shortenAttempts: 0,
++        allowSceneExtend: false,
++      }),
++    ).toEqual({ kind: "accept" });
++  });
++
++  it("first overrun: rates up +10", () => {
++    expect(
++      decideFitAction({
++        measuredSec: 6.2,
++        targetMaxSec: 4.7,
++        ratePercent: 0,
++        shortenAttempts: 0,
++        allowSceneExtend: false,
++      }),
++    ).toEqual({ kind: "rate_up", ratePercent: 10 });
++  });
++
++  it("second overrun: rates up +20", () => {
++    expect(
++      decideFitAction({
++        measuredSec: 5.6,
++        targetMaxSec: 4.7,
++        ratePercent: 10,
++        shortenAttempts: 0,
++        allowSceneExtend: false,
++      }),
++    ).toEqual({ kind: "rate_up", ratePercent: 20 });
++  });
++
++  it("third overrun (rate maxed): shortens attempt 1", () => {
++    expect(
++      decideFitAction({
++        measuredSec: 5.1,
++        targetMaxSec: 4.7,
++        ratePercent: 20,
++        shortenAttempts: 0,
++        allowSceneExtend: false,
++      }),
++    ).toEqual({ kind: "shorten", attempt: 1 });
++  });
++
++  it("fourth overrun: shortens attempt 2", () => {
++    expect(
++      decideFitAction({
++        measuredSec: 4.9,
++        targetMaxSec: 4.7,
++        ratePercent: 20,
++        shortenAttempts: 1,
++        allowSceneExtend: false,
++      }),
++    ).toEqual({ kind: "shorten", attempt: 2 });
++  });
++
++  it("fifth overrun with allowSceneExtend=true: extends the scene", () => {
++    expect(
++      decideFitAction({
++        measuredSec: 4.8,
++        targetMaxSec: 4.7,
++        ratePercent: 20,
++        shortenAttempts: 2,
++        allowSceneExtend: true,
++      }),
++    ).toEqual({ kind: "extend_scene" });
++  });
++
++  it("fifth overrun with allowSceneExtend=false: accepts short (accepts the overrun)", () => {
++    expect(
++      decideFitAction({
++        measuredSec: 4.8,
++        targetMaxSec: 4.7,
++        ratePercent: 20,
++        shortenAttempts: 2,
++        allowSceneExtend: false,
++      }),
++    ).toEqual({ kind: "accept_short" });
++  });
++});
+diff --git a/packages/core/src/pipeline/fitStrategy.ts b/packages/core/src/pipeline/fitStrategy.ts
+new file mode 100644
+index 0000000..46b36c1
+--- /dev/null
++++ b/packages/core/src/pipeline/fitStrategy.ts
+@@ -0,0 +1,56 @@
++/**
++ * ARCHITECTURE.md §6.3 "Fit strategy (FIT_CHECK job), in order":
++ *   1. Rate up: re-synthesise at +10%, then +20% (never above +25%).
++ *   2. Shorten: call the VO-Fitter agent, max 2 calls.
++ *   3. Extend scene: if still too long and ALLOW_SCENE_EXTEND=true, extend
++ *      the scene to fit.
++ *   4. If VO is much shorter than the clip, keep the clip length (silence
++ *      is fine) -- do not stretch speech.
++ *
++ * `decideFitAction` is the pure decision function: given the current state
++ * of a FIT_CHECK loop, it returns the single next action to take. The
++ * actual TTS/LLM calls, measurement and looping live in the caller
++ * (Task 4's processor); this module only decides what to do next.
++ */
++
++export type FitAction =
++  | { kind: "accept" }
++  | { kind: "rate_up"; ratePercent: number }
++  | { kind: "shorten"; attempt: 1 | 2 }
++  | { kind: "extend_scene" }
++  | { kind: "accept_short" };
++
++export interface DecideFitActionInput {
++  /** Measured VO duration in seconds, at the current rate/text. */
++  measuredSec: number;
++  /** `scene.duration_sec - VO_PADDING`, the budget the VO must end by. */
++  targetMaxSec: number;
++  /** The rate bump already applied: 0, 10 or 20. */
++  ratePercent: number;
++  /** How many VO-Fitter shorten calls have already been made (0, 1 or 2). */
++  shortenAttempts: number;
++  /** Config: whether scene extension is permitted as a last resort. */
++  allowSceneExtend: boolean;
++}
++
++export function decideFitAction(input: DecideFitActionInput): FitAction {
++  const { measuredSec, targetMaxSec, ratePercent, shortenAttempts, allowSceneExtend } = input;
++
++  if (measuredSec <= targetMaxSec) {
++    return { kind: "accept" };
++  }
++
++  if (ratePercent < 20) {
++    return { kind: "rate_up", ratePercent: ratePercent === 0 ? 10 : 20 };
++  }
++
++  if (shortenAttempts < 2) {
++    return { kind: "shorten", attempt: (shortenAttempts + 1) as 1 | 2 };
++  }
++
++  if (allowSceneExtend) {
++    return { kind: "extend_scene" };
++  }
++
++  return { kind: "accept_short" };
++}
+diff --git a/packages/core/src/providers/azure/AzureTTSProvider.test.ts b/packages/core/src/providers/azure/AzureTTSProvider.test.ts
+new file mode 100644
+index 0000000..97825d8
+--- /dev/null
++++ b/packages/core/src/providers/azure/AzureTTSProvider.test.ts
+@@ -0,0 +1,201 @@
++import { describe, expect, it, vi } from "vitest";
++import { CancellationErrorCode, ResultReason, SpeechSynthesisBoundaryType } from "microsoft-cognitiveservices-speech-sdk";
++import type { ProviderContext } from "../types";
++import type { AzureSpeechClient } from "./AzureTTSProvider";
++import { AzureTTSProvider, buildAzureSsml } from "./AzureTTSProvider";
++
++const ctx: ProviderContext = {
++  credential: {
++    id: "cred-1",
++    provider: "azure_tts",
++    label: "test",
++    enabled: true,
++    status: "HEALTHY",
++    maxConcurrency: 1,
++    inFlight: 0,
++    usedToday: 0,
++    priority: 100,
++    secret: "unused-in-these-tests",
++  },
++  signal: new AbortController().signal,
++  log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
++};
++
++function okResult(audioData = new TextEncoder().encode("fake-audio").buffer) {
++  return {
++    reason: ResultReason.SynthesizingAudioCompleted,
++    audioData,
++    audioDurationTicks: 30_000_000, // 3s
++    wordBoundaries: [
++      { text: "hello", boundaryType: SpeechSynthesisBoundaryType.Word, audioOffsetTicks: 0, durationTicks: 5_000_000 },
++      {
++        text: "world",
++        boundaryType: SpeechSynthesisBoundaryType.Word,
++        audioOffsetTicks: 10_000_000,
++        durationTicks: 5_000_000,
++      },
++    ],
++  };
++}
++
++function fakeClient(synthesizeSsml: AzureSpeechClient["synthesizeSsml"]): AzureSpeechClient {
++  return { synthesizeSsml };
++}
++
++describe("buildAzureSsml", () => {
++  it("embeds the voice, locale inferred from the voice name, ratePercent, and escapes XML-sensitive text", () => {
++    const ssml = buildAzureSsml("en-US-AriaNeural", 'say "hi" & <bye>', 15);
++    expect(ssml).toContain('xml:lang="en-US"');
++    expect(ssml).toContain('<voice name="en-US-AriaNeural">');
++    expect(ssml).toContain('<prosody rate="+15%">');
++    expect(ssml).toContain("say &quot;hi&quot; &amp; &lt;bye&gt;");
++  });
++
++  it("renders a negative ratePercent without a leading +", () => {
++    const ssml = buildAzureSsml("en-US-AriaNeural", "slow down", -10);
++    expect(ssml).toContain('rate="-10%"');
++  });
++});
++
++describe("AzureTTSProvider", () => {
++  it("sends the built SSML and the requested format to the client", async () => {
++    const synthesizeSsml = vi.fn().mockResolvedValue(okResult());
++    const provider = new AzureTTSProvider({ apiKey: "unused", client: fakeClient(synthesizeSsml) });
++
++    await provider.synthesize({ text: "hello world", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx);
++
++    expect(synthesizeSsml).toHaveBeenCalledTimes(1);
++    const [ssml, format] = synthesizeSsml.mock.calls[0]!;
++    expect(ssml).toContain("hello world");
++    expect(format).toBe("mp3");
++  });
++
++  it("returns the decoded audio buffer, duration from audioDurationTicks, and word boundaries converted to seconds", async () => {
++    const synthesizeSsml = vi.fn().mockResolvedValue(okResult());
++    const provider = new AzureTTSProvider({ apiKey: "unused", client: fakeClient(synthesizeSsml) });
++
++    const result = await provider.synthesize(
++      { text: "hello world", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" },
++      ctx,
++    );
++
++    expect(result.audio).toEqual(Buffer.from("fake-audio"));
++    expect(result.durationSec).toBe(3);
++    expect(result.words).toEqual([
++      { text: "hello", start: 0, end: 0.5 },
++      { text: "world", start: 1, end: 1.5 },
++    ]);
++  });
++
++  it("filters out non-Word boundary types (punctuation/sentence) from the returned words", async () => {
++    const synthesizeSsml = vi.fn().mockResolvedValue({
++      reason: ResultReason.SynthesizingAudioCompleted,
++      audioData: new TextEncoder().encode("a").buffer,
++      audioDurationTicks: 10_000_000,
++      wordBoundaries: [
++        {
++          text: "hello",
++          boundaryType: SpeechSynthesisBoundaryType.Word,
++          audioOffsetTicks: 0,
++          durationTicks: 5_000_000,
++        },
++        {
++          text: ",",
++          boundaryType: SpeechSynthesisBoundaryType.Punctuation,
++          audioOffsetTicks: 5_000_000,
++          durationTicks: 1_000_000,
++        },
++      ],
++    });
++    const provider = new AzureTTSProvider({ apiKey: "unused", client: fakeClient(synthesizeSsml) });
++
++    const result = await provider.synthesize({ text: "hello,", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx);
++
++    expect(result.words).toEqual([{ text: "hello", start: 0, end: 0.5 }]);
++  });
++
++  it("maps a Canceled result with AuthenticationFailure to AUTH_INVALID, never leaking apiKey", async () => {
++    const synthesizeSsml = vi.fn().mockResolvedValue({
++      reason: ResultReason.Canceled,
++      wordBoundaries: [],
++      errorCode: CancellationErrorCode.AuthenticationFailure,
++      errorDetails: "invalid subscription key",
++    });
++    const provider = new AzureTTSProvider({ apiKey: "super-secret-key", client: fakeClient(synthesizeSsml) });
++
++    await expect(
++      provider.synthesize({ text: "hi", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx),
++    ).rejects.toMatchObject({ code: "AUTH_INVALID" });
++
++    try {
++      await provider.synthesize({ text: "hi", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx);
++    } catch (err) {
++      expect(String((err as Error).message)).not.toContain("super-secret-key");
++      expect(JSON.stringify(err)).not.toContain("super-secret-key");
++    }
++  });
++
++  it("maps a Canceled result with Forbidden to AUTH_INVALID", async () => {
++    const synthesizeSsml = vi.fn().mockResolvedValue({
++      reason: ResultReason.Canceled,
++      wordBoundaries: [],
++      errorCode: CancellationErrorCode.Forbidden,
++    });
++    const provider = new AzureTTSProvider({ apiKey: "unused", client: fakeClient(synthesizeSsml) });
++
++    await expect(
++      provider.synthesize({ text: "hi", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx),
++    ).rejects.toMatchObject({ code: "AUTH_INVALID" });
++  });
++
++  it("maps a Canceled result with TooManyRequests to RATE_LIMITED", async () => {
++    const synthesizeSsml = vi.fn().mockResolvedValue({
++      reason: ResultReason.Canceled,
++      wordBoundaries: [],
++      errorCode: CancellationErrorCode.TooManyRequests,
++    });
++    const provider = new AzureTTSProvider({ apiKey: "unused", client: fakeClient(synthesizeSsml) });
++
++    await expect(
++      provider.synthesize({ text: "hi", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx),
++    ).rejects.toMatchObject({ code: "RATE_LIMITED" });
++  });
++
++  it("maps a Canceled result with ServiceError/ServiceTimeout/ConnectionFailure to PROVIDER_UNAVAILABLE", async () => {
++    for (const errorCode of [
++      CancellationErrorCode.ServiceError,
++      CancellationErrorCode.ServiceTimeout,
++      CancellationErrorCode.ConnectionFailure,
++      CancellationErrorCode.RuntimeError,
++    ]) {
++      const synthesizeSsml = vi.fn().mockResolvedValue({ reason: ResultReason.Canceled, wordBoundaries: [], errorCode });
++      const provider = new AzureTTSProvider({ apiKey: "unused", client: fakeClient(synthesizeSsml) });
++
++      await expect(
++        provider.synthesize({ text: "hi", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx),
++      ).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
++    }
++  });
++
++  it("maps a Canceled result with BadRequestParameters to BAD_INPUT", async () => {
++    const synthesizeSsml = vi.fn().mockResolvedValue({
++      reason: ResultReason.Canceled,
++      wordBoundaries: [],
++      errorCode: CancellationErrorCode.BadRequestParameters,
++    });
++    const provider = new AzureTTSProvider({ apiKey: "unused", client: fakeClient(synthesizeSsml) });
++
++    await expect(
++      provider.synthesize({ text: "hi", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx),
++    ).rejects.toMatchObject({ code: "BAD_INPUT" });
++  });
++
++  it("rethrows an unclassified thrown error as PROVIDER_UNAVAILABLE, never the original error", async () => {
++    const synthesizeSsml = vi.fn().mockRejectedValue(new Error("network down"));
++    const provider = new AzureTTSProvider({ apiKey: "unused", client: fakeClient(synthesizeSsml) });
++
++    await expect(
++      provider.synthesize({ text: "hi", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx),
++    ).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
++  });
++});
+diff --git a/packages/core/src/providers/azure/AzureTTSProvider.ts b/packages/core/src/providers/azure/AzureTTSProvider.ts
+new file mode 100644
+index 0000000..fdf1599
+--- /dev/null
++++ b/packages/core/src/providers/azure/AzureTTSProvider.ts
+@@ -0,0 +1,206 @@
++import {
++  CancellationDetails,
++  CancellationErrorCode,
++  ResultReason,
++  SpeechConfig,
++  SpeechSynthesisBoundaryType,
++  SpeechSynthesisOutputFormat,
++  SpeechSynthesizer,
++} from "microsoft-cognitiveservices-speech-sdk";
++import type { ProviderContext, TTSProvider } from "../types";
++import { ProviderError } from "../ProviderError";
++
++const TICKS_PER_SEC = 10_000_000; // the SDK's own unit (100-nanosecond ticks)
++
++interface AzureWordBoundary {
++  text: string;
++  boundaryType: SpeechSynthesisBoundaryType;
++  audioOffsetTicks: number;
++  durationTicks: number;
++}
++
++interface AzureSynthesisResult {
++  reason: ResultReason;
++  audioData?: ArrayBuffer;
++  audioDurationTicks?: number;
++  wordBoundaries: AzureWordBoundary[];
++  errorCode?: CancellationErrorCode;
++  errorDetails?: string;
++}
++
++/**
++ * The slice of `microsoft-cognitiveservices-speech-sdk` this adapter depends
++ * on, injectable via the constructor's `client` option so
++ * AzureTTSProvider.test.ts can prove SSML shape and error classification
++ * against a hand-built fake -- never a real network call. The real SDK's
++ * `SpeechSynthesizer` is callback-based (`speakSsmlAsync(ssml, cb, err)`);
++ * `realClient()` below wraps it into this Promise-returning shape.
++ */
++export interface AzureSpeechClient {
++  synthesizeSsml(ssml: string, format: "wav" | "mp3"): Promise<AzureSynthesisResult>;
++}
++
++function localeFromVoice(voice: string): string {
++  const parts = voice.split("-");
++  return parts.length >= 2 ? `${parts[0]}-${parts[1]}` : voice;
++}
++
++function escapeSsml(text: string): string {
++  return text
++    .replace(/&/g, "&amp;")
++    .replace(/</g, "&lt;")
++    .replace(/>/g, "&gt;")
++    .replace(/"/g, "&quot;")
++    .replace(/'/g, "&apos;");
++}
++
++/**
++ * Builds the SSML §6.3's fit strategy drives `ratePercent` into: a single
++ * `<voice>` wrapping a `<prosody rate="...">` around the (XML-escaped) text.
++ * `xml:lang` is inferred from `voice`'s own `xx-XX-...` ShortName convention
++ * (e.g. "en-US-AriaNeural" -> "en-US"), the same convention msedge-tts's own
++ * `MetadataOptions.voiceLocale` doc describes.
++ */
++export function buildAzureSsml(voice: string, text: string, ratePercent: number): string {
++  const locale = localeFromVoice(voice);
++  const rate = `${ratePercent >= 0 ? "+" : ""}${ratePercent}%`;
++  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${locale}"><voice name="${voice}"><prosody rate="${rate}">${escapeSsml(text)}</prosody></voice></speak>`;
++}
++
++/**
++ * Maps the SDK's own `CancellationErrorCode` (the Node SDK's actual error
++ * signal -- it does not surface raw HTTP status codes) to this project's
++ * `ProviderError` codes, per ARCHITECTURE.md §8.2's classification table:
++ * `AuthenticationFailure`/`Forbidden` (~401/403) -> `AUTH_INVALID`,
++ * `TooManyRequests` (~429) -> `RATE_LIMITED`, `ServiceTimeout`/`ServiceError`/
++ * `ConnectionFailure`/`RuntimeError` (~5xx/timeout) -> `PROVIDER_UNAVAILABLE`,
++ * `BadRequestParameters` -> `BAD_INPUT`. Never passes the raw SDK error
++ * details through (and never the apiKey used to construct the client).
++ */
++function classifyCancellation(errorCode: CancellationErrorCode | undefined): ProviderError {
++  switch (errorCode) {
++    case CancellationErrorCode.AuthenticationFailure:
++    case CancellationErrorCode.Forbidden:
++      return new ProviderError("AUTH_INVALID", "Azure TTS request was rejected (invalid credential)");
++    case CancellationErrorCode.TooManyRequests:
++      return new ProviderError("RATE_LIMITED", "Azure TTS request was rate-limited");
++    case CancellationErrorCode.BadRequestParameters:
++      return new ProviderError("BAD_INPUT", "Azure TTS request had invalid parameters");
++    default:
++      return new ProviderError("PROVIDER_UNAVAILABLE", "Azure TTS provider is unavailable");
++  }
++}
++
++/**
++ * Builds the real `AzureSpeechClient`, constructed fresh per call from
++ * `apiKey`/`region` only. `apiKey` lives only in this closure -- it is never
++ * stored on the returned object, logged, or placed in a thrown error.
++ */
++function realClient(apiKey: string, region: string): AzureSpeechClient {
++  return {
++    async synthesizeSsml(ssml, format) {
++      const speechConfig = SpeechConfig.fromSubscription(apiKey, region);
++      speechConfig.speechSynthesisOutputFormat =
++        format === "wav"
++          ? SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm
++          : SpeechSynthesisOutputFormat.Audio24Khz48KBitRateMonoMp3;
++      const synthesizer = new SpeechSynthesizer(speechConfig, null);
++      const wordBoundaries: AzureWordBoundary[] = [];
++      synthesizer.wordBoundary = (_sender, event) => {
++        wordBoundaries.push({
++          text: event.text,
++          boundaryType: event.boundaryType,
++          audioOffsetTicks: event.audioOffset,
++          durationTicks: event.duration,
++        });
++      };
++      try {
++        return await new Promise<AzureSynthesisResult>((resolve, reject) => {
++          synthesizer.speakSsmlAsync(
++            ssml,
++            (res) => {
++              if (res.reason === ResultReason.Canceled) {
++                const cancellation = CancellationDetails.fromResult(res);
++                resolve({
++                  reason: res.reason,
++                  wordBoundaries,
++                  errorCode: cancellation.ErrorCode,
++                  errorDetails: cancellation.errorDetails,
++                });
++                return;
++              }
++              resolve({
++                reason: res.reason,
++                audioData: res.audioData,
++                audioDurationTicks: res.audioDuration,
++                wordBoundaries,
++              });
++            },
++            (err) => reject(new Error(typeof err === "string" ? err : "Azure TTS synthesis failed")),
++          );
++        });
++      } finally {
++        synthesizer.close();
++        speechConfig.close();
++      }
++    },
++  };
++}
++
++/**
++ * Real `TTSProvider` for Azure Cognitive Services Speech (§8.3's "Azure TTS"
++ * -- first rung of the audio fallback ladder). Builds an SSML `<prosody
++ * rate="...">` embedding `req.ratePercent`, calls the SDK's synthesis API,
++ * extracts word-boundary events into `words`, classifies SDK errors per
++ * §8.2. `apiKey` is passed only to the constructor and never stored,
++ * logged, or placed in a thrown error -- same discipline as
++ * GeminiImageProvider.
++ */
++export class AzureTTSProvider implements TTSProvider {
++  id = "azure";
++  private client: AzureSpeechClient;
++
++  constructor(opts: { apiKey: string; region?: string; client?: AzureSpeechClient }) {
++    const region = opts.region ?? process.env.AZURE_SPEECH_REGION ?? "";
++    // `opts.client` is the unit-test seam; production always builds the real
++    // SDK client here, from `opts.apiKey`/`region` only.
++    this.client = opts.client ?? realClient(opts.apiKey, region);
++  }
++
++  async synthesize(
++    req: Parameters<TTSProvider["synthesize"]>[0],
++    _ctx: ProviderContext,
++  ): ReturnType<TTSProvider["synthesize"]> {
++    const ssml = buildAzureSsml(req.voice, req.text, req.ratePercent);
++
++    let result: AzureSynthesisResult;
++    try {
++      result = await this.client.synthesizeSsml(ssml, req.format);
++    } catch {
++      throw new ProviderError("PROVIDER_UNAVAILABLE", "Azure TTS request failed");
++    }
++
++    if (result.reason === ResultReason.Canceled || !result.audioData) {
++      throw classifyCancellation(result.errorCode);
++    }
++
++    const words = result.wordBoundaries
++      .filter((b) => b.boundaryType === SpeechSynthesisBoundaryType.Word)
++      .map((b) => ({
++        text: b.text,
++        start: b.audioOffsetTicks / TICKS_PER_SEC,
++        end: (b.audioOffsetTicks + b.durationTicks) / TICKS_PER_SEC,
++      }));
++
++    const durationSec =
++      result.audioDurationTicks != null
++        ? result.audioDurationTicks / TICKS_PER_SEC
++        : (words[words.length - 1]?.end ?? 0);
++
++    return {
++      audio: Buffer.from(result.audioData),
++      durationSec,
++      words,
++    };
++  }
++}
+diff --git a/packages/core/src/providers/edge/EdgeTTSProvider.test.ts b/packages/core/src/providers/edge/EdgeTTSProvider.test.ts
+new file mode 100644
+index 0000000..63c4630
+--- /dev/null
++++ b/packages/core/src/providers/edge/EdgeTTSProvider.test.ts
+@@ -0,0 +1,171 @@
++import { Readable } from "node:stream";
++import { describe, expect, it, vi } from "vitest";
++import type { ProviderContext } from "../types";
++import type { EdgeSpeechClient } from "./EdgeTTSProvider";
++import { EdgeTTSProvider } from "./EdgeTTSProvider";
++
++const ctx: ProviderContext = {
++  credential: {
++    id: "cred-1",
++    provider: "edge_tts",
++    label: "test",
++    enabled: true,
++    status: "HEALTHY",
++    maxConcurrency: 1,
++    inFlight: 0,
++    usedToday: 0,
++    priority: 100,
++    secret: "unused-in-these-tests",
++  },
++  signal: new AbortController().signal,
++  log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
++};
++
++/** A Readable that emits each `chunks` entry as its own `data` event, then ends. */
++function readableFromChunks(chunks: Buffer[]): Readable {
++  let i = 0;
++  return new Readable({
++    read() {
++      if (i < chunks.length) {
++        this.push(chunks[i]!);
++        i += 1;
++      } else {
++        this.push(null);
++      }
++    },
++  });
++}
++
++function metadataMessage(type: string, offset: number, duration: number, text: string): Buffer {
++  return Buffer.from(
++    JSON.stringify({ Metadata: [{ Type: type, Data: { Offset: offset, Duration: duration, text: { Text: text } } }] }),
++  );
++}
++
++function fakeClient(opts: {
++  audioChunks?: Buffer[];
++  metadataChunks?: Buffer[] | null;
++  setMetadata?: EdgeSpeechClient["setMetadata"];
++  toStream?: EdgeSpeechClient["toStream"];
++}): EdgeSpeechClient {
++  return {
++    setMetadata: opts.setMetadata ?? vi.fn().mockResolvedValue(undefined),
++    toStream:
++      opts.toStream ??
++      vi.fn().mockReturnValue({
++        audioStream: readableFromChunks(opts.audioChunks ?? [Buffer.from("fake-audio")]),
++        metadataStream: opts.metadataChunks === null ? null : readableFromChunks(opts.metadataChunks ?? []),
++      }),
++  };
++}
++
++describe("EdgeTTSProvider", () => {
++  it("has id 'edge' and takes no credential", () => {
++    const provider = new EdgeTTSProvider({ client: fakeClient({}) });
++    expect(provider.id).toBe("edge");
++  });
++
++  it("passes the escaped text and ratePercent as a '+N%'/'-N%' string to toStream", async () => {
++    const toStream = vi.fn().mockReturnValue({
++      audioStream: readableFromChunks([Buffer.from("a")]),
++      metadataStream: null,
++    });
++    const provider = new EdgeTTSProvider({ client: fakeClient({ toStream }) });
++
++    await provider.synthesize({ text: 'say "hi" & <bye>', voice: "en-US-AriaNeural", ratePercent: 12, format: "mp3" }, ctx);
++
++    expect(toStream).toHaveBeenCalledTimes(1);
++    const [input, options] = toStream.mock.calls[0]!;
++    expect(input).toBe("say &quot;hi&quot; &amp; &lt;bye&gt;");
++    expect(options).toEqual({ rate: "+12%" });
++  });
++
++  it("derives words from the metadata stream's WordBoundary events (ticks -> seconds)", async () => {
++    const provider = new EdgeTTSProvider({
++      client: fakeClient({
++        audioChunks: [Buffer.from("fake-audio-bytes")],
++        metadataChunks: [metadataMessage("WordBoundary", 0, 5_000_000, "hello"), metadataMessage("WordBoundary", 10_000_000, 5_000_000, "world")],
++      }),
++    });
++
++    const result = await provider.synthesize(
++      { text: "hello world", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" },
++      ctx,
++    );
++
++    expect(result.audio).toEqual(Buffer.from("fake-audio-bytes"));
++    expect(result.words).toEqual([
++      { text: "hello", start: 0, end: 0.5 },
++      { text: "world", start: 1, end: 1.5 },
++    ]);
++    expect(result.durationSec).toBe(1.5);
++  });
++
++  it("ignores SentenceBoundary metadata entries when deriving words", async () => {
++    const provider = new EdgeTTSProvider({
++      client: fakeClient({
++        audioChunks: [Buffer.from("a")],
++        metadataChunks: [
++          metadataMessage("SentenceBoundary", 0, 10_000_000, "hello world"),
++          metadataMessage("WordBoundary", 0, 5_000_000, "hello"),
++        ],
++      }),
++    });
++
++    const result = await provider.synthesize({ text: "hello world", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx);
++
++    expect(result.words).toEqual([{ text: "hello", start: 0, end: 0.5 }]);
++  });
++
++  it("falls back to an even-split word estimate when metadataStream is null", async () => {
++    const audio = Buffer.alloc(6000); // 6000 bytes * 8 / 48000 bps = 1s
++    const provider = new EdgeTTSProvider({
++      client: fakeClient({ audioChunks: [audio], metadataChunks: null }),
++    });
++
++    const result = await provider.synthesize({ text: "hello world", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx);
++
++    expect(result.durationSec).toBe(1);
++    expect(result.words).toEqual([
++      { text: "hello", start: 0, end: 0.5 },
++      { text: "world", start: 0.5, end: 1 },
++    ]);
++  });
++
++  it("falls back to an even-split word estimate when the metadata stream yields no boundaries", async () => {
++    const audio = Buffer.alloc(6000);
++    const provider = new EdgeTTSProvider({
++      client: fakeClient({ audioChunks: [audio], metadataChunks: [] }),
++    });
++
++    const result = await provider.synthesize({ text: "hello world", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx);
++
++    expect(result.words).toHaveLength(2);
++    expect(result.durationSec).toBe(1);
++  });
++
++  it("throws PROVIDER_UNAVAILABLE when setMetadata rejects", async () => {
++    const provider = new EdgeTTSProvider({
++      client: fakeClient({ setMetadata: vi.fn().mockRejectedValue(new Error("connection refused")) }),
++    });
++
++    await expect(
++      provider.synthesize({ text: "hi", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx),
++    ).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
++  });
++
++  it("throws PROVIDER_UNAVAILABLE when the audio stream errors, never the raw stream error", async () => {
++    const erroringStream = new Readable({
++      read() {
++        this.destroy(new Error("socket closed"));
++      },
++    });
++    const provider = new EdgeTTSProvider({
++      client: fakeClient({ toStream: vi.fn().mockReturnValue({ audioStream: erroringStream, metadataStream: null }) }),
++    });
++
++    await expect(
++      provider.synthesize({ text: "hi", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx),
++    ).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
++  });
++});
+diff --git a/packages/core/src/providers/edge/EdgeTTSProvider.ts b/packages/core/src/providers/edge/EdgeTTSProvider.ts
+new file mode 100644
+index 0000000..f884784
+--- /dev/null
++++ b/packages/core/src/providers/edge/EdgeTTSProvider.ts
+@@ -0,0 +1,159 @@
++import type { Readable } from "node:stream";
++import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
++import type { ProviderContext, TTSProvider } from "../types";
++import { ProviderError } from "../ProviderError";
++
++const TICKS_PER_SEC = 10_000_000; // the package's own unit (100-nanosecond ticks, same as Azure's)
++// AUDIO_24KHZ_48KBITRATE_MONO_MP3's own constant bitrate, used only as a last-resort
++// duration estimate when no word-boundary metadata came back.
++const MP3_BITRATE_BPS = 48_000;
++
++interface EdgeWordBoundaryData {
++  Offset: number;
++  Duration: number;
++  text?: { Text?: string };
++}
++
++/**
++ * The slice of `msedge-tts`'s `MsEdgeTTS` this adapter depends on, injectable
++ * via the constructor's `client` option so EdgeTTSProvider.test.ts can prove
++ * request shape and the metadata-stream/fallback paths against a hand-built
++ * fake -- never a real network call. `MsEdgeTTS` itself structurally
++ * satisfies this (its own methods have these signatures).
++ */
++export interface EdgeSpeechClient {
++  setMetadata(
++    voiceName: string,
++    outputFormat: OUTPUT_FORMAT,
++    metadataOptions?: { wordBoundaryEnabled?: boolean },
++  ): Promise<void>;
++  toStream(input: string, options?: { rate?: string }): { audioStream: Readable; metadataStream: Readable | null };
++}
++
++function escapeSsml(text: string): string {
++  return text
++    .replace(/&/g, "&amp;")
++    .replace(/</g, "&lt;")
++    .replace(/>/g, "&gt;")
++    .replace(/"/g, "&quot;")
++    .replace(/'/g, "&apos;");
++}
++
++function collectStream(stream: Readable): Promise<Buffer> {
++  return new Promise((resolve, reject) => {
++    const chunks: Buffer[] = [];
++    stream.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
++    stream.on("end", () => resolve(Buffer.concat(chunks)));
++    stream.on("error", (err) => reject(err));
++  });
++}
++
++/**
++ * Each `data` event on the metadata stream is one complete JSON message
++ * (msedge-tts's own README: `{"Metadata":[{"Type":"WordBoundary","Data":{
++ * "Offset":...,"Duration":...,"text":{"Text":"..."}}}]}`) -- collected and
++ * parsed per-chunk, never concatenated first (concatenating two complete
++ * JSON messages would produce invalid JSON). A malformed chunk is skipped,
++ * never fails the whole stream; a stream `error` resolves with whatever
++ * boundaries were collected so far, falling back to the even-split estimate.
++ */
++function collectWordBoundaries(stream: Readable): Promise<EdgeWordBoundaryData[]> {
++  return new Promise((resolve) => {
++    const events: EdgeWordBoundaryData[] = [];
++    stream.on("data", (chunk) => {
++      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
++      try {
++        const parsed: unknown = JSON.parse(buf.toString("utf8"));
++        const metadata = (parsed as { Metadata?: unknown[] })?.Metadata;
++        if (Array.isArray(metadata)) {
++          for (const entry of metadata) {
++            const e = entry as { Type?: string; Data?: EdgeWordBoundaryData };
++            if (e?.Type === "WordBoundary" && e.Data) events.push(e.Data);
++          }
++        }
++      } catch {
++        // malformed metadata chunk -- ignore, never blocks audio delivery
++      }
++    });
++    stream.on("end", () => resolve(events));
++    stream.on("error", () => resolve(events));
++  });
++}
++
++function estimateDurationSec(audio: Buffer): number {
++  return Math.max(1, (audio.length * 8) / MP3_BITRATE_BPS);
++}
++
++/**
++ * Real `TTSProvider` for edge-tts (§8.3's "edge-tts" -- second/last-resort
++ * rung of the audio fallback ladder; unofficial and free, ARCHITECTURE §1,
++ * so it needs no `ProviderCredential` row and takes no `apiKey`).
++ * `synthesize()` requests word-boundary metadata from the package's own
++ * stream API and derives `words` from it when present; the package's own
++ * README documents the exact `{Offset, Duration, text.Text}` shape used
++ * here (ticks, same 100-nanosecond unit Azure's SDK uses). When the
++ * metadata stream is absent or yields no boundaries (a transient service
++ * quirk, not every call), falls back to an even-split estimate over a
++ * byte-length-based duration guess -- same style as MockTTSProvider.
++ */
++export class EdgeTTSProvider implements TTSProvider {
++  id = "edge";
++  private client: EdgeSpeechClient;
++
++  constructor(opts: { client?: EdgeSpeechClient } = {}) {
++    this.client = opts.client ?? new MsEdgeTTS();
++  }
++
++  async synthesize(
++    req: Parameters<TTSProvider["synthesize"]>[0],
++    _ctx: ProviderContext,
++  ): ReturnType<TTSProvider["synthesize"]> {
++    const rate = `${req.ratePercent >= 0 ? "+" : ""}${req.ratePercent}%`;
++    const text = escapeSsml(req.text);
++
++    try {
++      await this.client.setMetadata(req.voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
++        wordBoundaryEnabled: true,
++      });
++    } catch {
++      throw new ProviderError("PROVIDER_UNAVAILABLE", "edge-tts connection failed");
++    }
++
++    let audioStream: Readable;
++    let metadataStream: Readable | null;
++    try {
++      ({ audioStream, metadataStream } = this.client.toStream(text, { rate }));
++    } catch {
++      throw new ProviderError("PROVIDER_UNAVAILABLE", "edge-tts synthesis request failed");
++    }
++
++    let audio: Buffer;
++    try {
++      audio = await collectStream(audioStream);
++    } catch {
++      throw new ProviderError("PROVIDER_UNAVAILABLE", "edge-tts audio stream failed");
++    }
++
++    const boundaries = metadataStream ? await collectWordBoundaries(metadataStream) : [];
++    if (boundaries.length > 0) {
++      const words = boundaries.map((b) => ({
++        text: b.text?.Text ?? "",
++        start: b.Offset / TICKS_PER_SEC,
++        end: (b.Offset + b.Duration) / TICKS_PER_SEC,
++      }));
++      const durationSec = words[words.length - 1]?.end ?? estimateDurationSec(audio);
++      return { audio, durationSec, words };
++    }
++
++    // Fallback: no usable word-boundary metadata this call -- even-split
++    // estimate (documented above), never a failure.
++    const durationSec = estimateDurationSec(audio);
++    const plainWords = req.text.split(/\s+/).filter(Boolean);
++    const step = durationSec / Math.max(1, plainWords.length);
++    return {
++      audio,
++      durationSec,
++      words: plainWords.map((wordText, i) => ({ text: wordText, start: i * step, end: (i + 1) * step })),
++    };
++  }
++}
+diff --git a/packages/core/src/schemas/index.ts b/packages/core/src/schemas/index.ts
+index dfc7374..11d3973 100644
+--- a/packages/core/src/schemas/index.ts
++++ b/packages/core/src/schemas/index.ts
+@@ -5,10 +5,11 @@ export * from "./project";
+ export * from "./referenceImage";
+ export * from "./character";
+ export * from "./scene";
+ export * from "./asset";
+ export * from "./job";
+ export * from "./jobEvent";
+ export * from "./providerCredential";
+ export * from "./usageLedger";
+ export * from "./storyPlan";
+ export * from "./sceneBatch";
++export * from "./voFit";
+diff --git a/packages/core/src/schemas/voFit.test.ts b/packages/core/src/schemas/voFit.test.ts
+new file mode 100644
+index 0000000..d2a5045
+--- /dev/null
++++ b/packages/core/src/schemas/voFit.test.ts
+@@ -0,0 +1,26 @@
++import { describe, expect, it } from "vitest";
++import { buildVoFitterSystemPrompt, voFitSchema } from "./voFit";
++
++describe("voFitSchema", () => {
++  it("round-trips a valid vo_fit payload", () => {
++    const parsed = voFitSchema.parse({ voiceover: "A shorter line." });
++    expect(parsed).toEqual({ voiceover: "A shorter line." });
++  });
++
++  it("rejects an extra property (additionalProperties: false)", () => {
++    expect(() =>
++      voFitSchema.parse({ voiceover: "A shorter line.", extra: "nope" }),
++    ).toThrow();
++  });
++});
++
++describe("buildVoFitterSystemPrompt", () => {
++  it("returns the AGENT_PROMPTS.md §4 system prompt verbatim", () => {
++    expect(buildVoFitterSystemPrompt()).toBe(
++      "You shorten one line of narration so it can be spoken within a time limit,\n" +
++        "keeping its meaning, tone and story role. Language: {language_name}, Unicode.\n" +
++        "Rules: keep names; keep the key event; remove filler and secondary clauses;\n" +
++        "spoken style; no emojis; numbers as words. Return JSON only.",
++    );
++  });
++});
+diff --git a/packages/core/src/schemas/voFit.ts b/packages/core/src/schemas/voFit.ts
+new file mode 100644
+index 0000000..da54732
+--- /dev/null
++++ b/packages/core/src/schemas/voFit.ts
+@@ -0,0 +1,26 @@
++import { z } from "zod";
++
++// AGENT_PROMPTS.md §4 "Schema `vo_fit`":
++// {"type":"object","additionalProperties":false,"required":["voiceover"],
++//  "properties":{"voiceover":{"type":"string"}}}
++export const voFitSchema = z
++  .object({
++    voiceover: z.string(),
++  })
++  .strict();
++export type VoFit = z.infer<typeof voFitSchema>;
++
++/**
++ * AGENT_PROMPTS.md §4 "System prompt", transcribed verbatim. Static text
++ * only -- per-call variables (language_name, measured_seconds, max_seconds,
++ * max_units, unit_name, scene_context) live in the input object sent
++ * alongside this prompt, not interpolated into the prompt text itself.
++ */
++export function buildVoFitterSystemPrompt(): string {
++  return (
++    "You shorten one line of narration so it can be spoken within a time limit,\n" +
++    "keeping its meaning, tone and story role. Language: {language_name}, Unicode.\n" +
++    "Rules: keep names; keep the key event; remove filler and secondary clauses;\n" +
++    "spoken style; no emojis; numbers as words. Return JSON only."
++  );
++}
+diff --git a/packages/core/src/text/burmeseNormalize.test.ts b/packages/core/src/text/burmeseNormalize.test.ts
+new file mode 100644
+index 0000000..8a8cbd6
+--- /dev/null
++++ b/packages/core/src/text/burmeseNormalize.test.ts
+@@ -0,0 +1,73 @@
++import { ZawgyiConverter } from "myanmar-tools";
++import { describe, expect, it } from "vitest";
++import { normalizeBurmeseText } from "./burmeseNormalize";
++
++const converter = new ZawgyiConverter();
++
++describe("normalizeBurmeseText - Zawgyi detection/conversion", () => {
++  // Real Zawgyi sentences (state counsellor's office press release,
++  // 26-July-2018), taken from myanmar-tools' own `mmgov_zawgyi_src.txt`
++  // test corpus, with no digits/emoji/pause punctuation so the only
++  // transform in play is the Zawgyi->Unicode conversion itself.
++  it("detects Zawgyi and converts to the same Unicode myanmar-tools itself produces", () => {
++    const zawgyiText =
++      "ႏိုင္ငံေတာ္၏အတုိင္ပင္ခံပုဂၢိဳလ္ ေဒၚေအာင္ဆန္းစုၾကည္သည္ ယေန႔နံနက္ပိုင္းတြင္ ကရင္ျပည္နယ္ ဘားအံၿမိဳ႕ရွိ";
++
++    const { normalized, wasZawgyi } = normalizeBurmeseText(zawgyiText);
++
++    expect(wasZawgyi).toBe(true);
++    expect(normalized).toBe(converter.zawgyiToUnicode(zawgyiText));
++  });
++
++  it("does not flag already-Unicode Burmese text as Zawgyi", () => {
++    const unicodeText = "မြန်မာနိုင်ငံသည် အရှေ့တောင်အာရှတွင် တည်ရှိသည်";
++
++    const { normalized, wasZawgyi } = normalizeBurmeseText(unicodeText);
++
++    expect(wasZawgyi).toBe(false);
++    expect(normalized).toBe(unicodeText);
++  });
++});
++
++describe("normalizeBurmeseText - digit/number-word conversion", () => {
++  const cases: Array<[string, string]> = [
++    ["0", "သုည"],
++    ["1", "တစ်"],
++    ["9", "ကိုး"],
++    ["26", "နှစ် ခြောက်"], // digit-by-digit place-value rendering, not "twenty-six"
++    ["၂၆", "နှစ် ခြောက်"], // Myanmar-digit input renders identically to ASCII-digit input
++  ];
++
++  it.each(cases)("renders digit run %j as %j", (input, expected) => {
++    expect(normalizeBurmeseText(input).normalized).toBe(expected);
++  });
++
++  it("renders digits inline within surrounding text", () => {
++    const { normalized } = normalizeBurmeseText("ကား 3 စီး");
++    expect(normalized).toBe("ကား သုံး စီး");
++  });
++});
++
++describe("normalizeBurmeseText - emoji stripping", () => {
++  it("strips a simple emoji codepoint", () => {
++    expect(normalizeBurmeseText("မင်္ဂလာပါ 😀").normalized).toBe("မင်္ဂလာပါ ");
++  });
++
++  it("strips a ZWJ emoji sequence (family) with no residual joiner", () => {
++    const { normalized } = normalizeBurmeseText("ပျော်ရွှင်ပါစေ 👨‍👩‍👧‍👦 ပါ");
++    expect(normalized).toBe("ပျော်ရွှင်ပါစေ  ပါ");
++    expect(normalized).not.toMatch(/‍/u);
++  });
++});
++
++describe("normalizeBurmeseText - pause-marker mapping", () => {
++  it("maps the sentence-final pause (။) to <pause:long>", () => {
++    expect(normalizeBurmeseText("ဟုတ်ကဲ့။").normalized).toBe("ဟုတ်ကဲ့<pause:long>");
++  });
++
++  it("maps the short pause (၊) to <pause:short>", () => {
++    expect(normalizeBurmeseText("တစ်၊ နှစ်၊ သုံး။").normalized).toBe(
++      "တစ်<pause:short> နှစ်<pause:short> သုံး<pause:long>"
++    );
++  });
++});
+diff --git a/packages/core/src/text/burmeseNormalize.ts b/packages/core/src/text/burmeseNormalize.ts
+new file mode 100644
+index 0000000..f0e403b
+--- /dev/null
++++ b/packages/core/src/text/burmeseNormalize.ts
+@@ -0,0 +1,136 @@
++// ARCHITECTURE.md §6.2 "Text normalisation (Burmese)":
++// - Detect and convert Zawgyi -> Unicode before anything else (many Myanmar
++//   users still type Zawgyi; TTS and fonts expect Unicode). Use a Zawgyi
++//   detector (`myanmar-tools`' `ZawgyiDetector`) + converter
++//   (`myanmar-tools`' `ZawgyiConverter`).
++// - Convert digits/dates/currency to Burmese words; spell out common
++//   English abbreviations; strip emojis; map `။` -> sentence pause,
++//   `၊` -> short pause.
++// - Keep the original text for subtitles; send the normalised text to TTS.
++//
++// This function is the TTS-input side only: callers keep the caller's
++// original (un-normalised) text for subtitles, per §6.2's own instruction.
++//
++// `myanmar-tools` ships no type declarations and no `@types/myanmar-tools`
++// package exists (confirmed via `npm view @types/myanmar-tools` -> 404).
++// The ambient declaration lives in the sibling `myanmar-tools.d.ts`; the
++// triple-slash reference below is load-bearing, not decorative -- a
++// standalone ambient `.d.ts` is only picked up by a TypeScript program
++// whose own `tsconfig.json#include` glob happens to reach it, and
++// apps/worker's/apps/web's tsconfigs each `include` only their own `src`,
++// so neither saw this sibling file and failed with "Could not find a
++// declaration file for module 'myanmar-tools'" the moment either
++// compilation pulled this file in transitively via `@storyreel/core`'s
++// package root. A triple-slash reference is followed by every consumer's
++// compilation that reaches *this* file through the import graph,
++// regardless of that consumer's own `include` glob (unlike a `declare
++// module` augmentation written directly in this file, which TypeScript
++// rejects for an untyped module with no existing declaration to augment).
++/// <reference path="../types/myanmar-tools.d.ts" />
++import { ZawgyiConverter, ZawgyiDetector } from "myanmar-tools";
++
++export interface BurmeseNormalizeResult {
++  /** The normalised text, for TTS input only -- never for subtitles. */
++  normalized: string;
++  /** Whether the input was detected as Zawgyi (and so was converted). */
++  wasZawgyi: boolean;
++}
++
++// myanmar-tools' own documented usage (README / ZawgyiDetector): treat
++// anything with Zawgyi probability > 0.5 as Zawgyi.
++const ZAWGYI_PROBABILITY_THRESHOLD = 0.5;
++
++const detector = new ZawgyiDetector();
++const converter = new ZawgyiConverter();
++
++// Burmese digit words 0-9 (spoken names for a single digit).
++const BURMESE_DIGIT_WORDS = [
++  "သုည", // 0
++  "တစ်", // 1
++  "နှစ်", // 2
++  "သုံး", // 3
++  "လေး", // 4
++  "ငါး", // 5
++  "ခြောက်", // 6
++  "ခုနှစ်", // 7
++  "ရှစ်", // 8
++  "ကိုး", // 9
++];
++
++const ASCII_DIGIT_START = 0x30; // '0'
++const ASCII_DIGIT_END = 0x39; // '9'
++const MYANMAR_DIGIT_START = 0x1040; // '၀'
++const MYANMAR_DIGIT_END = 0x1049; // '၉'
++
++function digitValue(digitChar: string): number {
++  const codepoint = digitChar.codePointAt(0);
++  if (codepoint === undefined) return 0;
++  if (codepoint >= ASCII_DIGIT_START && codepoint <= ASCII_DIGIT_END) {
++    return codepoint - ASCII_DIGIT_START;
++  }
++  return codepoint - MYANMAR_DIGIT_START;
++}
++
++// Simplification (documented, not a full date/currency-locale library):
++// this is a basic place-value renderer that spells out each digit of a run
++// individually (e.g. "26" -> "နှစ် ခြောက်", read digit-by-digit, the way
++// Burmese speakers commonly read phone numbers, IDs and most bare numerals
++// aloud). It does NOT group digits into cardinal numbers ("twenty-six"
++// style), and it does NOT special-case date formats (DD/MM/YYYY) or
++// currency symbols/units -- ARCHITECTURE.md §6.2 asks for "digits/dates/
++// currency to Burmese words" but names no grouping rule or currency-unit
++// table, and a locale-aware cardinal/date/currency renderer is out of
++// scope for this task (simplest viable: digit-by-digit covers TTS/VO-budget
++// accuracy, which is this task's actual purpose per §6.1).
++function digitsToWords(text: string): string {
++  return text.replace(/[0-9၀-၉]+/gu, (run) =>
++    Array.from(run)
++      .map((digitChar) => BURMESE_DIGIT_WORDS[digitValue(digitChar)])
++      .join(" ")
++  );
++}
++
++// Emoji codepoint ranges + the variation-selector/ZWJ codepoints Unicode
++// emoji sequences use. `\p{Extended_Pictographic}` (Unicode property
++// escape, supported by the project's Node/TS target) covers the emoji
++// codepoint ranges themselves; VS16 and ZWJ are added so multi-codepoint
++// emoji sequences (flags, skin-tone modifiers, ZWJ sequences) are fully
++// removed rather than leaving stray joiner/selector codepoints behind.
++const EMOJI_REGEX = /[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu;
++
++function stripEmojis(text: string): string {
++  return text.replace(EMOJI_REGEX, "");
++}
++
++// §6.2: map `။` (sentence-final pause) and `၊` (short/comma pause) to an
++// explicit, parseable pause-marker token. A later TTS-input builder can
++// either keep these as SSML `<break>` tags or strip them back out for
++// display; they are never sent to subtitles (callers keep the original
++// text for that).
++const SENTENCE_PAUSE = "။";
++const SHORT_PAUSE = "၊";
++const SENTENCE_PAUSE_MARKER = "<pause:long>";
++const SHORT_PAUSE_MARKER = "<pause:short>";
++
++function mapPauseMarkers(text: string): string {
++  return text.split(SENTENCE_PAUSE).join(SENTENCE_PAUSE_MARKER).split(SHORT_PAUSE).join(SHORT_PAUSE_MARKER);
++}
++
++/**
++ * Normalises Burmese text for TTS input, per ARCHITECTURE.md §6.2:
++ * detects and converts Zawgyi -> Unicode, spells out digits as Burmese
++ * words, strips emoji codepoints, and maps `။`/`၊` to explicit pause
++ * markers. The original (un-normalised) text is what callers must keep for
++ * subtitles -- this function's output is for TTS only.
++ */
++export function normalizeBurmeseText(text: string): BurmeseNormalizeResult {
++  const probability = detector.getZawgyiProbability(text);
++  const wasZawgyi = probability > ZAWGYI_PROBABILITY_THRESHOLD;
++
++  let working = wasZawgyi ? converter.zawgyiToUnicode(text) : text;
++  working = digitsToWords(working);
++  working = stripEmojis(working);
++  working = mapPauseMarkers(working);
++
++  return { normalized: working, wasZawgyi };
++}
+diff --git a/packages/core/src/text/burmeseSyllables.test.ts b/packages/core/src/text/burmeseSyllables.test.ts
+index a79135c..34b202c 100644
+--- a/packages/core/src/text/burmeseSyllables.test.ts
++++ b/packages/core/src/text/burmeseSyllables.test.ts
+@@ -9,20 +9,26 @@ const cases: Array<[string, number]> = [
+   ["", 0],
+   ["hello", 0], // non-Myanmar text contributes 0
+   ["123", 0],
+   ["ရွာ", 1], // ya + wa-medial + aa-sign -> one cluster
+   ["မြန်မာ", 3], // consonant starts: မ, န, မ
+   ["ကျေးဇူးတင်ပါတယ်", 7],
+   ["သူငယ်ချင်း", 5],
+   ["ပန်းပွင့်", 4],
+   ["တစ်ခါက ရွာလေးတစ်ရွာမှာ...", 10], // includes a space and ASCII ellipsis, neither counted
+   ["၁၂၃", 0], // Myanmar digits are not syllable starts
++  // Kinzi fix: "မင်္ဂလာပါ" (mingalarpa, "auspicious") is hand-verified as
++  // 4 syllables -- min-ga-la-pa. The kinzi "င်္" (consonant + asat U+103A +
++  // virama U+1039) stacks onto the following "ဂ" as ONE cluster; the
++  // pre-fix counter counted it as a separate cluster start, overcounting
++  // to 5 (docs/STATUS.md's Known gaps, now fixed).
++  ["မင်္ဂလာပါ", 4],
+ ];
+ 
+ describe("countBurmeseSyllables", () => {
+   it.each(cases)("counts %j as %i syllables", (text, expected) => {
+     expect(countBurmeseSyllables(text)).toBe(expected);
+   });
+ });
+ 
+ describe("VO budget constants", () => {
+   it("exports the ARCHITECTURE.md §6.1 documented defaults", () => {
+diff --git a/packages/core/src/text/burmeseSyllables.ts b/packages/core/src/text/burmeseSyllables.ts
+index ec6290d..9cea48f 100644
+--- a/packages/core/src/text/burmeseSyllables.ts
++++ b/packages/core/src/text/burmeseSyllables.ts
+@@ -26,33 +26,58 @@ const COMBINING_CODEPOINTS = new Set<number>([
+ ]);
+ 
+ // Myanmar digits (1040-1049) and punctuation are not syllable starts.
+ const NON_CLUSTER_START = new Set<number>([
+   0x1040, 0x1041, 0x1042, 0x1043, 0x1044, 0x1045, 0x1046, 0x1047, 0x1048, 0x1049, 0x104a, 0x104b,
+ ]);
+ 
+ const MYANMAR_BLOCK_START = 0x1000;
+ const MYANMAR_BLOCK_END = 0x109f;
+ 
++// Kinzi (consonant + U+103A asat + U+1039 virama, e.g. the "င်္" in
++// "မင်္ဂလာပါ") renders as a mark stacked over the FOLLOWING consonant, and
++// is pronounced as part of that following consonant's syllable, not as a
++// syllable of its own (fixed: the M2-era counter double-counted it --
++// docs/STATUS.md's Known gaps, deferred to "alongside M4").
++const KINZI_ASAT = 0x103a;
++const KINZI_VIRAMA = 0x1039;
++
++function isClusterStart(codepoint: number): boolean {
++  if (codepoint < MYANMAR_BLOCK_START || codepoint > MYANMAR_BLOCK_END) return false;
++  if (COMBINING_CODEPOINTS.has(codepoint)) return false;
++  if (NON_CLUSTER_START.has(codepoint)) return false;
++  return true;
++}
++
+ /**
+  * Counts Burmese syllable clusters in `text`: each Myanmar-block codepoint
+  * that is not a combining mark, digit, or punctuation mark starts a new
+- * syllable cluster. Non-Myanmar text contributes 0.
++ * syllable cluster -- except a consonant that prefixes a kinzi (itself
++ * immediately followed by asat U+103A + virama U+1039 + another
++ * consonant), which is folded into the following consonant's cluster
++ * rather than counted as its own. Non-Myanmar text contributes 0.
+  */
+ export function countBurmeseSyllables(text: string): number {
++  const chars = Array.from(text);
+   let count = 0;
+-  for (const char of text) {
+-    const codepoint = char.codePointAt(0);
++  for (let i = 0; i < chars.length; i++) {
++    const codepoint = chars[i]?.codePointAt(0);
+     if (codepoint === undefined) continue;
+-    if (codepoint < MYANMAR_BLOCK_START || codepoint > MYANMAR_BLOCK_END) continue;
+-    if (COMBINING_CODEPOINTS.has(codepoint)) continue;
+-    if (NON_CLUSTER_START.has(codepoint)) continue;
++    if (!isClusterStart(codepoint)) continue;
++
++    const next1 = chars[i + 1]?.codePointAt(0);
++    const next2 = chars[i + 2]?.codePointAt(0);
++    const next3 = chars[i + 3]?.codePointAt(0);
++    const isKinziPrefix =
++      next1 === KINZI_ASAT && next2 === KINZI_VIRAMA && next3 !== undefined && isClusterStart(next3);
++    if (isKinziPrefix) continue;
++
+     count += 1;
+   }
+   return count;
+ }
+ 
+ // ARCHITECTURE.md §6.1's own placeholder starting point for the per-scene VO
+ // budget ("start at ~14 syllables per 5s and adjust"). Calibrating this in
+ // week 1 is explicitly out of scope for this task; this ships the
+ // documented default, not a calibration tool.
+ export const VO_MAX_UNITS_PER_SCENE = 14;
+diff --git a/packages/core/src/types/index.ts b/packages/core/src/types/index.ts
+index 59711b9..2392a83 100644
+--- a/packages/core/src/types/index.ts
++++ b/packages/core/src/types/index.ts
+@@ -11,20 +11,29 @@ export * from "../providers/types";
+ export { MockLLMProvider } from "../providers/mock/mockLLMProvider";
+ export { MockImageProvider } from "../providers/mock/mockImageProvider";
+ export { MockVideoProvider } from "../providers/mock/mockVideoProvider";
+ export { MockTTSProvider } from "../providers/mock/mockTTSProvider";
+ 
+ // Task 3 (M3 Images): the first real (non-mock) provider adapter, plus the
+ // credential-scheduler primitives apps/worker's dispatcher (imageProviders.ts)
+ // needs to acquire/release leases and decrypt a `ProviderCredential.secretEnc`.
+ export { GeminiImageProvider } from "../providers/gemini/GeminiImageProvider";
+ export type { GeminiContentClient } from "../providers/gemini/GeminiImageProvider";
++
++// Task 3 (M4 Voice): real TTSProvider adapters -- Azure Cognitive Services
++// Speech (first rung of §8.3's audio fallback ladder) and edge-tts (second/
++// last-resort rung) -- plus apps/worker's dispatcher (ttsProviders.ts) reuses
++// the same CredentialScheduler/decrypt primitives exported above.
++export { AzureTTSProvider, buildAzureSsml } from "../providers/azure/AzureTTSProvider";
++export type { AzureSpeechClient } from "../providers/azure/AzureTTSProvider";
++export { EdgeTTSProvider } from "../providers/edge/EdgeTTSProvider";
++export type { EdgeSpeechClient } from "../providers/edge/EdgeTTSProvider";
+ export { CredentialScheduler, CredentialSchedulerRedisError } from "../pipeline/credentialScheduler";
+ export type {
+   AcquireLease,
+   AcquireOutcome,
+   CandidateCredential,
+   ReleaseResult,
+ } from "../pipeline/credentialScheduler";
+ export { decrypt, encrypt } from "../crypto";
+ 
+ // `callWithRepair` (Task 1, packages/core/src/pipeline/llmJsonWithRepair.ts)
+@@ -44,10 +53,22 @@ export type { EstimateProjectInput, EstimateProjectResult } from "../pricing/pri
+ export {
+   GEMINI_ASPECT_RATIO_BY_LAYOUT,
+   VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER,
+ } from "../media/sizes";
+ export type { PixelSize } from "../media/sizes";
+ export {
+   cropResizeToSize,
+   generateThumbnail,
+   normalizeToPng,
+ } from "../media/imageProcessing";
++
++// Task 1 (M4 Voice): §6.2's Burmese text-normalisation pipeline, re-exported
++// so apps/worker's TTS processor (a later M4 task) can import it from the
++// package root.
++export { normalizeBurmeseText } from "../text/burmeseNormalize";
++export type { BurmeseNormalizeResult } from "../text/burmeseNormalize";
++
++// Task 2 (M4 Voice): §6.3's fit-strategy decision function, re-exported so
++// apps/worker's FIT_CHECK processor (Task 4) can import it from the
++// package root.
++export { decideFitAction } from "../pipeline/fitStrategy";
++export type { DecideFitActionInput, FitAction } from "../pipeline/fitStrategy";
+diff --git a/packages/core/src/types/myanmar-tools.d.ts b/packages/core/src/types/myanmar-tools.d.ts
+new file mode 100644
+index 0000000..b746e96
+--- /dev/null
++++ b/packages/core/src/types/myanmar-tools.d.ts
+@@ -0,0 +1,20 @@
++// `myanmar-tools` (Google's Zawgyi detector/converter) ships no type
++// declarations and no `@types/myanmar-tools` package exists (confirmed via
++// `npm view @types/myanmar-tools` -> 404). This is the minimal ambient
++// declaration for the two classes/methods burmeseNormalize.ts uses, per the
++// library's own README and src/zawgyi_detector.ts / src/zawgyi_converter.ts.
++//
++// Loaded via a triple-slash reference from burmeseNormalize.ts (the one
++// file that imports this package), not relied on via tsconfig#include --
++// see that file's comment for why a bare sibling .d.ts isn't picked up by
++// a consuming package's own compilation otherwise.
++declare module "myanmar-tools" {
++  export class ZawgyiDetector {
++    getZawgyiProbability(input: string): number;
++  }
++
++  export class ZawgyiConverter {
++    zawgyiToUnicode(input: string): string;
++    unicodeToZawgyi(input: string): string;
++  }
++}
