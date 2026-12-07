@@ -12,6 +12,7 @@ import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders"
 import { safeAppendJobEvent } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, fetchAssetBytes, putObject } from "../lib/s3";
+import { parseProviderId, recordUsage } from "../lib/usageLedger";
 import { getVideoProviders } from "../providers/videoProviders";
 
 /** Real VIDEO_CLIP payload (ARCHITECTURE.md §4.5 / §11 "enqueue VIDEO_CLIP"). */
@@ -254,21 +255,33 @@ export async function processVideoClip(
       seed?: number;
       meta: Record<string, unknown>;
       costUsd?: number;
+      /** `parseProviderId`'s input: the wrapped-credential provider id for a real generate(), or `"ken_burns"` for the local fallback (no `ProviderCredential` row). */
+      providerId: string;
     }
 
     async function attemptGenerate(): Promise<Attempt> {
       try {
+        let usedProviderId = "unknown";
         const result = await runWithProviders({
           jobKind: "video",
           providers,
           sleep: deps.sleep,
-          call: (provider) =>
-            provider.generate(
+          call: (provider) => {
+            usedProviderId = provider.id;
+            return provider.generate(
               { image: imageBytes, prompt, negativePrompt, durationSec: scene.durationSec, steps: DEFAULT_STEPS },
               providerContext(),
-            ),
+            );
+          },
         });
-        return { video: result.video, source: "GENERATED", seed: result.seed, meta: result.meta, costUsd: result.costUsd };
+        return {
+          video: result.video,
+          source: "GENERATED",
+          seed: result.seed,
+          meta: result.meta,
+          costUsd: result.costUsd,
+          providerId: usedProviderId,
+        };
       } catch (err) {
         if (err instanceof ProviderError && LADDER_EXHAUSTED_CODES.has(err.code)) {
           await safeAppendJobEvent(prisma, {
@@ -278,7 +291,7 @@ export async function processVideoClip(
             data: { errorCode: err.code },
           });
           const video = await renderKenBurns(imageBytes, { durationSec: scene.durationSec, width, height });
-          return { video, source: "FALLBACK", meta: {} };
+          return { video, source: "FALLBACK", meta: {}, providerId: "ken_burns" };
         }
         throw err;
       }
@@ -345,6 +358,16 @@ export async function processVideoClip(
         costUsd: attempt.costUsd ?? null,
         version,
       },
+    });
+
+    const { provider: usedProvider, credentialId: usedCredentialId } = parseProviderId(attempt.providerId);
+    await recordUsage(prisma, {
+      projectId,
+      credentialId: usedCredentialId,
+      provider: usedProvider,
+      unitType: "clip",
+      units: 1,
+      costUsd: attempt.costUsd ?? null,
     });
 
     await prisma.scene.update({

@@ -2,6 +2,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
+import { checkBudget } from "../../../../../../lib/budget";
 import { getStoryQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
@@ -21,6 +22,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const access = await requireProjectOwner(projectId, session.user.id);
   if (!access.ok) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: access.status });
+  }
+
+  const budget = await checkBudget(prisma, projectId);
+  if (!budget.withinBudget) {
+    return NextResponse.json(
+      { error: "BUDGET_EXCEEDED", spentUsd: budget.spentUsd, capUsd: budget.capUsd },
+      { status: 402 },
+    );
   }
 
   const idempotencyKey = createHash("sha256").update(`SCENE_SCRIPT:${projectId}`).digest("hex");

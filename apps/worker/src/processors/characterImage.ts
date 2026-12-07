@@ -13,6 +13,7 @@ import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders"
 import { safeAppendJobEvent } from "../lib/jobEvents";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject, s3Bucket } from "../lib/s3";
+import { parseProviderId, recordUsage } from "../lib/usageLedger";
 import { getImageProviders } from "../providers/imageProviders";
 
 /** Real CHARACTER_IMAGE payload (ARCHITECTURE.md §4.2 / §11 "enqueue CHARACTER_IMAGE"). */
@@ -184,10 +185,14 @@ export async function processCharacterImage(
     );
 
     const providers = await getImageProviders(prisma, { jobType: "CHARACTER_IMAGE" });
+    let usedProviderId = "unknown";
     const result = await runWithProviders({
       jobKind: "image",
       providers,
-      call: (provider) => provider.generate({ prompt, refs, aspectRatio }, providerContext()),
+      call: (provider) => {
+        usedProviderId = provider.id;
+        return provider.generate({ prompt, refs, aspectRatio }, providerContext());
+      },
     });
 
     const png = await normalizeToPng(result.image);
@@ -214,6 +219,16 @@ export async function processCharacterImage(
         costUsd: result.costUsd ?? null,
         version,
       },
+    });
+
+    const { provider: usedProvider, credentialId: usedCredentialId } = parseProviderId(usedProviderId);
+    await recordUsage(prisma, {
+      projectId,
+      credentialId: usedCredentialId,
+      provider: usedProvider,
+      unitType: "image",
+      units: 1,
+      costUsd: result.costUsd ?? null,
     });
 
     await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED", data: { assetId: asset.id } });

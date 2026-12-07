@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
+import { checkBudget } from "../../../../../../lib/budget";
 import { getCharacterImageQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
@@ -50,6 +51,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const parsed = bodySchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) {
     return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
+  }
+
+  const budget = await checkBudget(prisma, projectId);
+  if (!budget.withinBudget) {
+    return NextResponse.json(
+      { error: "BUDGET_EXCEEDED", spentUsd: budget.spentUsd, capUsd: budget.capUsd },
+      { status: 402 },
+    );
   }
 
   const characters = await prisma.character.findMany({
