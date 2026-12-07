@@ -3,34 +3,45 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
-import { getSceneImageQueue } from "../../../../../../lib/queueClient";
+import { getSceneImageQueue, getTtsQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
 /**
  * POST /api/projects/:id/scenes/run (ARCHITECTURE.md §11 "enqueue
- * SCENE_IMAGE"; this task's Goal: `{ stages: ["image"], ids?: string[] }`).
- * `stages` is a literal-array per §11's spec even though only `"image"` is
- * implemented until M4/M5 add `"clip"`/`"audio"` -- `z.literal("image")`
- * rejects any other stage value as a 400 VALIDATION_ERROR, not a silent
- * no-op. Same shape as `characters/generate/route.ts`: `requireProjectOwner`,
- * all-or-selected `Scene` rows, one `Job{type:"SCENE_IMAGE"}` + enqueue per
- * scene, idempotency key scoped per-scene (`SCENE_IMAGE:${sceneId}`) so
- * scenes can be (re-)run independently of one another
- * (apps/worker/src/processors/sceneImage.ts's own inputHash dedupe then
+ * SCENE_IMAGE"/"TTS"; this task's Goal: `{ stages: ["image","audio"],
+ * ids?: string[], force?: boolean }`). `stages` is a literal-union array per
+ * §11's spec even though only `"image"`/`"audio"` are implemented until M5
+ * adds `"clip"` -- an unsupported stage value still 400s VALIDATION_ERROR,
+ * not a silent no-op. Same shape as `characters/generate/route.ts`:
+ * `requireProjectOwner`, all-or-selected `Scene` rows, one `Job` + enqueue
+ * per scene per requested stage, idempotency key scoped per-scene
+ * (`SCENE_IMAGE:${sceneId}` / `TTS:${sceneId}`) so scenes can be (re-)run
+ * independently of one another (the processor's own inputHash dedupe then
  * decides whether a re-run actually spends a provider call). Enqueues onto
- * the `scene-image` BullMQ queue (apps/worker/src/queues.ts `QUEUE_NAMES`,
- * already named since M1) via `queueClient.ts`'s `getSceneImageQueue()`
- * singleton (same shape as `getStoryQueue()`), never a fresh
- * `Queue`/connection per request.
+ * the `scene-image`/`tts` BullMQ queues (apps/worker/src/queues.ts
+ * `QUEUE_NAMES`, already named since M1) via `queueClient.ts`'s
+ * `getSceneImageQueue()`/`getTtsQueue()` singletons (same shape as
+ * `getStoryQueue()`), never a fresh `Queue`/connection per request.
  *
- * Each selected scene's `imageStatus` is set to `"QUEUED"` before the Job
- * row + enqueue (brief's Change line), so a client polling the project
- * state sees the queued state immediately rather than racing the worker's
- * own first `"RUNNING"` JobEvent.
+ * Each selected scene's `imageStatus`/`audioStatus` is set to `"QUEUED"`
+ * before the Job row + enqueue (brief's Change line), so a client polling
+ * the project state sees the queued state immediately rather than racing
+ * the worker's own first `"RUNNING"` JobEvent.
+ *
+ * `force: true` mirrors the image stage's dedicated
+ * `scenes/[sid]/image/retry/route.ts` precedent for the `"audio"` stage
+ * (no dedicated audio retry route exists yet, so `scenes/run` itself carries
+ * the force flag): the per-scene idempotency key gets a fresh `randomUUID()`
+ * suffix so the call is never deduped against a prior Job, and the enqueued
+ * payload carries `forceRegenerate: true` so `ttsFitCheck.ts`'s own
+ * inputHash dedupe is skipped too -- a forced re-run always produces new
+ * audio. This only affects the `"audio"` stage per this task's scope; the
+ * `"image"` stage keeps its existing (force-less) behavior unchanged.
  */
 const bodySchema = z.object({
-  stages: z.array(z.literal("image")),
+  stages: z.array(z.union([z.literal("image"), z.literal("audio")])),
   ids: z.array(z.string()).optional(),
+  force: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -58,37 +69,76 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     orderBy: { index: "asc" },
   });
 
-  const queue = getSceneImageQueue();
+  const stages = parsed.data.stages;
+  const force = parsed.data.force ?? false;
+  const sceneImageQueue = stages.includes("image") ? getSceneImageQueue() : undefined;
+  const ttsQueue = stages.includes("audio") ? getTtsQueue() : undefined;
 
-  const jobs = await Promise.all(
+  const jobsPerScene = await Promise.all(
     scenes.map(async (scene) => {
-      const idempotencyKey = createHash("sha256").update(`SCENE_IMAGE:${scene.id}`).digest("hex");
+      const sceneJobs = [];
 
-      const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
-      if (existing) {
-        return existing;
+      if (sceneImageQueue) {
+        const idempotencyKey = createHash("sha256").update(`SCENE_IMAGE:${scene.id}`).digest("hex");
+
+        const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
+        if (existing) {
+          sceneJobs.push(existing);
+        } else {
+          await prisma.scene.update({ where: { id: scene.id }, data: { imageStatus: "QUEUED" } });
+
+          const jobId = randomUUID();
+          const job = await prisma.job.create({
+            data: {
+              id: jobId,
+              projectId,
+              sceneId: scene.id,
+              type: "SCENE_IMAGE",
+              status: "QUEUED",
+              maxAttempts: 4,
+              idempotencyKey,
+            },
+          });
+
+          await sceneImageQueue.add("scene-image-job", { jobId, projectId, sceneId: scene.id });
+          sceneJobs.push(job);
+        }
       }
 
-      await prisma.scene.update({ where: { id: scene.id }, data: { imageStatus: "QUEUED" } });
+      if (ttsQueue) {
+        const idempotencyKey = createHash("sha256")
+          .update(force ? `TTS:${scene.id}:${randomUUID()}` : `TTS:${scene.id}`)
+          .digest("hex");
 
-      const jobId = randomUUID();
-      const job = await prisma.job.create({
-        data: {
-          id: jobId,
-          projectId,
-          sceneId: scene.id,
-          type: "SCENE_IMAGE",
-          status: "QUEUED",
-          maxAttempts: 4,
-          idempotencyKey,
-        },
-      });
+        const existing = force ? null : await prisma.job.findUnique({ where: { idempotencyKey } });
+        if (existing) {
+          sceneJobs.push(existing);
+        } else {
+          await prisma.scene.update({ where: { id: scene.id }, data: { audioStatus: "QUEUED" } });
 
-      await queue.add("scene-image-job", { jobId, projectId, sceneId: scene.id });
+          const jobId = randomUUID();
+          const job = await prisma.job.create({
+            data: {
+              id: jobId,
+              projectId,
+              sceneId: scene.id,
+              type: "TTS",
+              status: "QUEUED",
+              maxAttempts: 4,
+              idempotencyKey,
+            },
+          });
 
-      return job;
+          await ttsQueue.add("tts-job", { jobId, projectId, sceneId: scene.id, forceRegenerate: force || undefined });
+          sceneJobs.push(job);
+        }
+      }
+
+      return sceneJobs;
     }),
   );
+
+  const jobs = jobsPerScene.flat();
 
   return NextResponse.json({ jobs }, { status: 202 });
 }

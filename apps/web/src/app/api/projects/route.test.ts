@@ -13,6 +13,7 @@ import { RedisPublisher, projectEventsChannel } from "@storyreel/worker/src/lib/
 import { storyPlanPayloadSchema, processStoryPlan } from "@storyreel/worker/src/processors/storyPlan";
 import { characterImagePayloadSchema, processCharacterImage } from "@storyreel/worker/src/processors/characterImage";
 import { sceneImagePayloadSchema, processSceneImage } from "@storyreel/worker/src/processors/sceneImage";
+import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "@storyreel/worker/src/processors/ttsFitCheck";
 import { createS3Client, s3Bucket, putObject } from "@storyreel/worker/src/lib/s3";
 
 import { POST as createProject } from "./route";
@@ -72,6 +73,9 @@ describe("apps/web projects API routes", () => {
   let sceneImageQueue: Queue;
   let sceneImageQueueEvents: QueueEvents;
   let sceneImageWorker: Worker;
+  let ttsQueue: Queue;
+  let ttsQueueEvents: QueueEvents;
+  let ttsWorker: Worker;
   let generateImageSpy: MockInstance;
   let s3: S3Client;
 
@@ -141,6 +145,20 @@ describe("apps/web projects API routes", () => {
       },
       { connection },
     );
+
+    ttsQueue = new Queue("tts", { connection });
+    ttsQueueEvents = new QueueEvents("tts", { connection: createConnection(REDIS_URL) });
+    await ttsQueueEvents.waitUntilReady();
+
+    ttsWorker = new Worker(
+      "tts",
+      async (job) => {
+        const payload = ttsFitCheckPayloadSchema.parse(job.data);
+        const publisher = new RedisPublisher(connection.duplicate());
+        return processTtsFitCheck(payload, { prisma, publisher, s3 });
+      },
+      { connection },
+    );
   });
 
   afterAll(async () => {
@@ -157,6 +175,10 @@ describe("apps/web projects API routes", () => {
     await sceneImageQueueEvents?.close();
     await sceneImageQueue?.obliterate({ force: true }).catch(() => {});
     await sceneImageQueue?.close();
+    await ttsWorker?.close();
+    await ttsQueueEvents?.close();
+    await ttsQueue?.obliterate({ force: true }).catch(() => {});
+    await ttsQueue?.close();
     if (projectId) {
       await prisma.asset.deleteMany({ where: { projectId } });
       await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
@@ -775,6 +797,103 @@ describe("apps/web projects API routes", () => {
       }
     },
     15_000,
+  );
+
+  it(
+    "enqueues scenes:run{stages:['audio']}, the real worker processes a scene, and it ends with " +
+      "Asset(AUDIO)+Asset(SUBTITLE) and Scene.audioStatus=SUCCEEDED",
+    async () => {
+      mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+      const sceneId = randomUUID();
+      await prisma.scene.create({
+        data: {
+          id: sceneId,
+          projectId,
+          index: 1,
+          durationSec: 10,
+          characterSlugs: [],
+          setting: "a test setting",
+          voiceover: "A short test line.",
+          imagePrompt: "The character stands in a test setting.",
+          motionPrompt: "slow pan",
+          imageStatus: "PENDING",
+          clipStatus: "PENDING",
+          audioStatus: "PENDING",
+        },
+      });
+
+      try {
+        const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+          method: "POST",
+          body: JSON.stringify({ stages: ["audio"], ids: [sceneId] }),
+          headers: { "content-type": "application/json" },
+        });
+
+        const res = await runScenes(req, { params: Promise.resolve({ id: projectId }) });
+        expect(res.status).toBe(202);
+        const body = await res.json();
+        expect(body.jobs).toHaveLength(1);
+        expect(body.jobs[0].type).toBe("TTS");
+        expect(body.jobs[0].status).toBe("QUEUED");
+
+        const queuedScene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+        expect(queuedScene.audioStatus).toBe("QUEUED");
+
+        const bullJob = await ttsQueue.getJob(body.jobs[0].id);
+        if (bullJob) {
+          await bullJob.waitUntilFinished(ttsQueueEvents, 10_000);
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+
+        const audioAsset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "AUDIO" } });
+        expect(audioAsset.projectId).toBe(projectId);
+        const subtitleAsset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "SUBTITLE" } });
+        expect(subtitleAsset.mime).toBe("application/x-subrip");
+
+        const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+        expect(scene.audioStatus).toBe("SUCCEEDED");
+        expect(scene.selectedAudioId).toBe(audioAsset.id);
+
+        // Repeat call returns the same Job (per-scene idempotency key).
+        const req2 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+          method: "POST",
+          body: JSON.stringify({ stages: ["audio"], ids: [sceneId] }),
+          headers: { "content-type": "application/json" },
+        });
+        const res2 = await runScenes(req2, { params: Promise.resolve({ id: projectId }) });
+        expect(res2.status).toBe(202);
+        const body2 = await res2.json();
+        expect(body2.jobs[0].id).toBe(body.jobs[0].id);
+
+        // `force: true` bypasses that idempotency key and always re-enqueues.
+        const req3 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
+          method: "POST",
+          body: JSON.stringify({ stages: ["audio"], ids: [sceneId], force: true }),
+          headers: { "content-type": "application/json" },
+        });
+        const res3 = await runScenes(req3, { params: Promise.resolve({ id: projectId }) });
+        expect(res3.status).toBe(202);
+        const body3 = await res3.json();
+        expect(body3.jobs[0].id).not.toBe(body.jobs[0].id);
+
+        const forcedBullJob = await ttsQueue.getJob(body3.jobs[0].id);
+        if (forcedBullJob) {
+          await forcedBullJob.waitUntilFinished(ttsQueueEvents, 10_000);
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+        const audioAssetCount = await prisma.asset.count({ where: { sceneId, kind: "AUDIO" } });
+        expect(audioAssetCount).toBe(2);
+      } finally {
+        await prisma.asset.deleteMany({ where: { sceneId } });
+        await prisma.jobEvent.deleteMany({ where: { job: { sceneId } } });
+        await prisma.job.deleteMany({ where: { sceneId } });
+        await prisma.scene.deleteMany({ where: { id: sceneId } });
+      }
+    },
+    20_000,
   );
 
   it("returns 404 (not 403) when a second user requests another user's project's scenes/run", async () => {

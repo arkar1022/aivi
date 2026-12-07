@@ -7,6 +7,7 @@ import { storyPlanPayloadSchema, processStoryPlan } from "./processors/storyPlan
 import { sceneScriptPayloadSchema, processSceneScript } from "./processors/sceneScript";
 import { characterImagePayloadSchema, processCharacterImage } from "./processors/characterImage";
 import { sceneImagePayloadSchema, processSceneImage } from "./processors/sceneImage";
+import { ttsFitCheckPayloadSchema, processTtsFitCheck } from "./processors/ttsFitCheck";
 
 /**
  * Boots one BullMQ Worker per named queue (ARCHITECTURE.md §2). The `story`
@@ -67,6 +68,15 @@ export function startWorkers(connection = createConnection()): WorkerHandle {
         async (job) => {
           const payload = sceneImagePayloadSchema.parse(job.data);
           return processSceneImage(payload, { prisma, publisher });
+        },
+        { connection, concurrency: 4 },
+      );
+    } else if (name === "tts") {
+      workers[name] = new Worker(
+        name,
+        async (job) => {
+          const payload = ttsFitCheckPayloadSchema.parse(job.data);
+          return processTtsFitCheck(payload, { prisma, publisher });
         },
         { connection, concurrency: 4 },
       );

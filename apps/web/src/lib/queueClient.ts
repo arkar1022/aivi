@@ -51,3 +51,13 @@ export function getSceneImageQueue(connection?: IORedis): Queue {
   }
   return sceneImageQueue;
 }
+
+let ttsQueue: Queue | undefined;
+
+/** Lazily-created singleton `tts` queue, same shape as `getStoryQueue()`. */
+export function getTtsQueue(connection?: IORedis): Queue {
+  if (!ttsQueue) {
+    ttsQueue = new Queue("tts", { connection: connection ?? createConnection() });
+  }
+  return ttsQueue;
+}
