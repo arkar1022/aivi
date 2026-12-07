@@ -123,4 +123,40 @@ describe("POST /api/projects/:id/characters/generate", () => {
     const body = await res.json();
     expect(body.jobs).toHaveLength(1);
   });
+
+  it("returns 429 RATE_LIMITED and creates no Job when the concurrent-pipeline limit is reached (Task 2)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const projectId = await createProject(null);
+
+    // Seed enough in-flight (QUEUED/RUNNING) jobs for this user, across
+    // whatever projects earlier tests in this file already created, to hit
+    // the default concurrent-pipelines limit (3) regardless of test order.
+    const existing = await prisma.job.count({
+      where: { status: { in: ["QUEUED", "RUNNING"] }, project: { userId } },
+    });
+    for (let i = existing; i < 3; i++) {
+      await prisma.job.create({
+        data: {
+          id: randomUUID(),
+          projectId,
+          type: "STORY_PLAN",
+          status: "QUEUED",
+          maxAttempts: 3,
+          idempotencyKey: randomUUID(),
+        },
+      });
+    }
+    const jobCountBefore = await prisma.job.count({ where: { projectId } });
+
+    const res = await generateRoute(makeRequest(projectId), { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(429);
+    const body = await res.json();
+    expect(body.error).toBe("RATE_LIMITED");
+    expect(body.reason).toBe("concurrent_pipelines");
+
+    const jobCountAfter = await prisma.job.count({ where: { projectId } });
+    expect(jobCountAfter).toBe(jobCountBefore);
+    const characterImageJobs = await prisma.job.findMany({ where: { projectId, type: "CHARACTER_IMAGE" } });
+    expect(characterImageJobs).toHaveLength(0);
+  });
 });

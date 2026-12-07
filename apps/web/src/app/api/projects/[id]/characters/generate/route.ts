@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
 import { checkBudget } from "../../../../../../lib/budget";
+import { checkConcurrentPipelines } from "../../../../../../lib/rateLimit";
 import { getCharacterImageQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
@@ -59,6 +60,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       { error: "BUDGET_EXCEEDED", spentUsd: budget.spentUsd, capUsd: budget.capUsd },
       { status: 402 },
     );
+  }
+
+  // Task 2 (M8 Hardening) rate-limit gate: concurrent pipelines, right after
+  // Task 1's budget gate above (this task's own ordering choice: budget
+  // first since an over-budget project should never also need a rate-limit
+  // check; concurrent-pipelines second; consistent across all four routes).
+  const withinConcurrencyLimit = await checkConcurrentPipelines(prisma, access.project.userId);
+  if (!withinConcurrencyLimit) {
+    return NextResponse.json({ error: "RATE_LIMITED", reason: "concurrent_pipelines" }, { status: 429 });
   }
 
   const characters = await prisma.character.findMany({

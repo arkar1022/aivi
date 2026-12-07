@@ -245,6 +245,57 @@ describe("apps/web projects API routes", () => {
     expect(res.status).toBe(401);
   });
 
+  it("returns 429 RATE_LIMITED and creates no Project once the projects/day limit is reached (Task 2)", async () => {
+    const rateLimitedUserId = randomUUID();
+    await prisma.user.create({
+      data: { id: rateLimitedUserId, email: `${rateLimitedUserId}@example.test`, role: "USER" },
+    });
+    mockAuth.mockResolvedValue({ user: { id: rateLimitedUserId, role: "USER" } } as never);
+
+    const createdProjectIds: string[] = [];
+    try {
+      function makeCreateReq(): NextRequest {
+        return new NextRequest("http://localhost/api/projects", {
+          method: "POST",
+          body: JSON.stringify({
+            title: "Task 2 rate limit project",
+            layout: "LANDSCAPE",
+            style: "2D cartoon",
+            targetSeconds: 30,
+            genre: "folk tale",
+            audience: "kids",
+            brief: "A test brief",
+          }),
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      // Default limit is 10/day -- the first 10 requests for this fresh
+      // user (today's real UTC date -- the route itself calls
+      // `checkProjectsPerDay` with no `now` override, see rateLimit.ts) must
+      // all succeed.
+      for (let i = 0; i < 10; i++) {
+        const res = await createProject(makeCreateReq());
+        expect(res.status).toBe(201);
+        const body = await res.json();
+        createdProjectIds.push(body.project.id);
+      }
+
+      // The 11th request the same UTC day is blocked.
+      const blockedRes = await createProject(makeCreateReq());
+      expect(blockedRes.status).toBe(429);
+      const blockedBody = await blockedRes.json();
+      expect(blockedBody.error).toBe("RATE_LIMITED");
+      expect(blockedBody.reason).toBe("projects_per_day");
+
+      const count = await prisma.project.count({ where: { userId: rateLimitedUserId } });
+      expect(count).toBe(10);
+    } finally {
+      await prisma.project.deleteMany({ where: { id: { in: createdProjectIds } } });
+      await prisma.user.deleteMany({ where: { id: rateLimitedUserId } });
+    }
+  });
+
   it("creates a project row in Postgres for an authenticated request", async () => {
     mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
 
@@ -375,6 +426,15 @@ describe("apps/web projects API routes", () => {
         // job may already be picked up/removed by the time we look it up
         await new Promise((resolve) => setTimeout(resolve, 1_000));
       }
+      // No production code updates `Job.status` in Postgres once a BullMQ
+      // job finishes (apps/worker's processors only publish SSE progress and
+      // update the Project/Scene/Character rows they own) -- this test file
+      // hand-rolls its own Worker callbacks above, so it also takes on
+      // marking the Job row SUCCEEDED here itself, the same way a real
+      // completion path would, so Task 2's `checkConcurrentPipelines` (which
+      // counts QUEUED/RUNNING Job rows) doesn't see this job as still
+      // in-flight for the rest of this describe block's later tests.
+      await prisma.job.update({ where: { id: job.id }, data: { status: "SUCCEEDED" } });
 
       let received = "";
       const deadline = Date.now() + 5_000;
@@ -648,6 +708,10 @@ describe("apps/web projects API routes", () => {
           } else {
             await new Promise((resolve) => setTimeout(resolve, 1_000));
           }
+          // See the story:generate test's own comment above -- marking the
+          // Job row SUCCEEDED here keeps Task 2's `checkConcurrentPipelines`
+          // from treating a finished job as still in-flight.
+          await prisma.job.update({ where: { id: job.id }, data: { status: "SUCCEEDED" } });
         }),
       );
 
@@ -802,6 +866,10 @@ describe("apps/web projects API routes", () => {
         } else {
           await new Promise((resolve) => setTimeout(resolve, 1_000));
         }
+        // See the story:generate test's own comment above -- marking the Job
+        // row SUCCEEDED here keeps Task 2's `checkConcurrentPipelines` from
+        // treating a finished job as still in-flight.
+        await prisma.job.update({ where: { id: body.jobs[0].id }, data: { status: "SUCCEEDED" } });
 
         const asset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "SCENE_IMAGE" } });
         expect(asset.projectId).toBe(projectId);
@@ -880,6 +948,10 @@ describe("apps/web projects API routes", () => {
         } else {
           await new Promise((resolve) => setTimeout(resolve, 1_000));
         }
+        // See the story:generate test's own comment above -- marking the Job
+        // row SUCCEEDED here keeps Task 2's `checkConcurrentPipelines` from
+        // treating a finished job as still in-flight.
+        await prisma.job.update({ where: { id: body.jobs[0].id }, data: { status: "SUCCEEDED" } });
 
         const audioAsset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "AUDIO" } });
         expect(audioAsset.projectId).toBe(projectId);
@@ -918,6 +990,10 @@ describe("apps/web projects API routes", () => {
         } else {
           await new Promise((resolve) => setTimeout(resolve, 1_000));
         }
+        // See the story:generate test's own comment above -- marking the Job
+        // row SUCCEEDED here keeps Task 2's `checkConcurrentPipelines` from
+        // treating a finished job as still in-flight.
+        await prisma.job.update({ where: { id: body3.jobs[0].id }, data: { status: "SUCCEEDED" } });
         const audioAssetCount = await prisma.asset.count({ where: { sceneId, kind: "AUDIO" } });
         expect(audioAssetCount).toBe(2);
       } finally {
@@ -998,6 +1074,10 @@ describe("apps/web projects API routes", () => {
         } else {
           await new Promise((resolve) => setTimeout(resolve, 1_000));
         }
+        // See the story:generate test's own comment above -- marking the Job
+        // row SUCCEEDED here keeps Task 2's `checkConcurrentPipelines` from
+        // treating a finished job as still in-flight.
+        await prisma.job.update({ where: { id: body.jobs[0].id }, data: { status: "SUCCEEDED" } });
 
         const asset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "CLIP" } });
         expect(asset.projectId).toBe(projectId);

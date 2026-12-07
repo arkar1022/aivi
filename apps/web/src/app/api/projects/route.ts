@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { projectSchema } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../auth";
+import { checkProjectsPerDay, getRateLimitRedis } from "../../../lib/rateLimit";
 
 /**
  * POST /api/projects (ARCHITECTURE.md §11 "create (setup)"). Body is the
@@ -42,6 +43,13 @@ export async function POST(req: NextRequest) {
   const parsed = createProjectInputSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
+  }
+
+  // Task 2 (M8 Hardening) rate-limit gate: projects/day, after validation but
+  // before the Project row is created.
+  const allowed = await checkProjectsPerDay(getRateLimitRedis(), session.user.id);
+  if (!allowed) {
+    return NextResponse.json({ error: "RATE_LIMITED", reason: "projects_per_day" }, { status: 429 });
   }
 
   const project = await prisma.project.create({
