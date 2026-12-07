@@ -14,10 +14,20 @@ export function createConnection(redisUrl = process.env.REDIS_URL ?? "redis://12
 
 let storyQueue: Queue | undefined;
 
-/** Lazily-created singleton `story` queue, matching apps/worker's `QUEUE_NAMES[0]`. */
-export function getStoryQueue(connection: IORedis = createConnection()): Queue {
+/**
+ * Lazily-created singleton `story` queue, matching apps/worker's
+ * `QUEUE_NAMES[0]`. `connection` is optional, not a `= createConnection()`
+ * default: a JS default-parameter expression is evaluated on every call
+ * where the argument is omitted, regardless of whether the function body
+ * ends up using it — so a `= createConnection()` default silently opened
+ * (and leaked) a fresh Redis connection on every call even once the
+ * singleton below already existed (M3 track-end review round 2 caught this
+ * surviving the first fix pass on the two newer queues below; fixed here
+ * for all three at once since it's the same root cause).
+ */
+export function getStoryQueue(connection?: IORedis): Queue {
   if (!storyQueue) {
-    storyQueue = new Queue("story", { connection });
+    storyQueue = new Queue("story", { connection: connection ?? createConnection() });
   }
   return storyQueue;
 }
@@ -25,9 +35,9 @@ export function getStoryQueue(connection: IORedis = createConnection()): Queue {
 let characterImageQueue: Queue | undefined;
 
 /** Lazily-created singleton `character-image` queue, same shape as `getStoryQueue()`. */
-export function getCharacterImageQueue(connection: IORedis = createConnection()): Queue {
+export function getCharacterImageQueue(connection?: IORedis): Queue {
   if (!characterImageQueue) {
-    characterImageQueue = new Queue("character-image", { connection });
+    characterImageQueue = new Queue("character-image", { connection: connection ?? createConnection() });
   }
   return characterImageQueue;
 }
@@ -35,9 +45,9 @@ export function getCharacterImageQueue(connection: IORedis = createConnection())
 let sceneImageQueue: Queue | undefined;
 
 /** Lazily-created singleton `scene-image` queue, same shape as `getStoryQueue()`. */
-export function getSceneImageQueue(connection: IORedis = createConnection()): Queue {
+export function getSceneImageQueue(connection?: IORedis): Queue {
   if (!sceneImageQueue) {
-    sceneImageQueue = new Queue("scene-image", { connection });
+    sceneImageQueue = new Queue("scene-image", { connection: connection ?? createConnection() });
   }
   return sceneImageQueue;
 }
