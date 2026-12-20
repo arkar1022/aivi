@@ -9,6 +9,19 @@ import { createConnection } from "../queues";
 import { RedisPublisher, projectEventsChannel } from "../lib/redisPubSub";
 import { sceneScriptPayloadSchema, processSceneScript } from "./sceneScript";
 
+/**
+ * Bug fix: these tests asserted the exact JobEvent message sequence, which
+ * broke the moment `processSceneScript` started also emitting
+ * "SCENE_SCRIPT_PROGRESS" (two per chunk -- a "writing" and a "complete"
+ * phase marker, for the scenes page's own progress bar) alongside its
+ * terminal RUNNING/SUCCEEDED/FAILED events. None of these tests are about
+ * progress reporting, so filter those out instead of hardcoding how many a
+ * given scene count happens to produce.
+ */
+function nonProgressMessages(events: { message: string }[]): string[] {
+  return events.filter((e) => e.message !== "SCENE_SCRIPT_PROGRESS").map((e) => e.message);
+}
+
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 // A test-only BullMQ queue name, distinct from the real "story" queue (same
 // reasoning as storyPlan.test.ts: vitest runs test files concurrently
@@ -173,7 +186,7 @@ describe("story queue worker (sceneScript)", () => {
         expect(firstChunkInput.previous_scenes).toEqual([]);
 
         const events = await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
-        expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
+        expect(nonProgressMessages(events)).toEqual(["RUNNING", "SUCCEEDED"]);
 
         const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
         expect(jobRow.status).toBe("SUCCEEDED");
@@ -182,6 +195,165 @@ describe("story queue worker (sceneScript)", () => {
       } finally {
         await worker.close();
         publisherConnection.disconnect();
+      }
+    },
+    15_000,
+  );
+});
+
+/**
+ * Task 7: `speaker_slug` threads through the LLM response to `Scene.speakerSlug`.
+ * Own project/job/connection (small 1-chunk project, English so the my-MM
+ * voiceover superRefine doesn't apply) so this scenario doesn't share state
+ * with the describe blocks above.
+ */
+describe("story queue worker (sceneScript) speaker_slug persistence", () => {
+  const connection = createConnection(REDIS_URL);
+  const SPEAKER_QUEUE_NAME = `scene-script-speaker-test-${randomUUID()}`;
+  let queue: Queue;
+  let queueEvents: QueueEvents;
+  let worker: Worker;
+
+  beforeAll(async () => {
+    queue = new Queue(SPEAKER_QUEUE_NAME, { connection });
+    queueEvents = new QueueEvents(SPEAKER_QUEUE_NAME, { connection: createConnection(REDIS_URL) });
+    await queueEvents.waitUntilReady();
+  });
+
+  afterAll(async () => {
+    await worker?.close();
+    await queueEvents.close();
+    await queue.obliterate({ force: true }).catch(() => {});
+    await queue.close();
+    connection.disconnect();
+  });
+
+  it(
+    "persists a mocked scene_batch response's non-null speaker_slug to Scene.speakerSlug",
+    async () => {
+      const userId = randomUUID();
+      const projectId = randomUUID();
+      const jobId = randomUUID();
+      const characterSlug = "c1";
+
+      await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
+      await prisma.project.create({
+        data: {
+          id: projectId,
+          userId,
+          title: "Speaker slug test project",
+          status: "STORY_READY",
+          layout: "LANDSCAPE",
+          style: "2D cartoon",
+          // 10s / 5s-per-scene = 2 scenes -> one chunk.
+          targetSeconds: 10,
+          genre: "folk tale",
+          audience: "kids",
+          brief: "A grandmother teaches her grandchild an old folk tale.",
+          language: "en-US",
+          tone: "mixed",
+        },
+      });
+      await prisma.character.create({
+        data: {
+          id: randomUUID(),
+          projectId,
+          slug: characterSlug,
+          name: "Lead",
+          nameEn: "Lead Character",
+          role: "protagonist",
+          description: "The story's main character.",
+          personality: "brave and curious",
+          imagePrompt: "Full body character reference sheet.",
+          visualAnchor: "A friendly character, simple silhouette.",
+          referenceImageIds: [],
+          order: 0,
+        },
+      });
+      await prisma.job.create({
+        data: {
+          id: jobId,
+          projectId,
+          type: "SCENE_SCRIPT",
+          status: "QUEUED",
+          maxAttempts: 3,
+          idempotencyKey: `test-${jobId}`,
+        },
+      });
+
+      const publisherConnection = connection.duplicate();
+      const publisher = new RedisPublisher(publisherConnection);
+      const llm = new MockLLMProvider();
+      // Queued ahead of processSceneScript's own fixture queueResult call for
+      // this (only) chunk, so the mock's FIFO resultQueue serves this one
+      // first -- scene 2 carries a non-null speaker_slug naming the known
+      // character.
+      llm.queueResult({
+        scenes: [
+          {
+            index: 1,
+            act: 1,
+            duration_sec: 5,
+            characters: [characterSlug],
+            speaker_slug: null,
+            setting_slug: null,
+            voiceover: "A narrator sets the scene.",
+            image_prompt: "Scene 1: a clean establishing shot in the project style.",
+            motion_prompt: "Scene 1: gentle camera motion.",
+            camera: "static",
+            shot_type: "wide",
+            mood: "calm",
+            sfx_hint: null,
+            on_screen_text: null,
+            continuity_note: null,
+          },
+          {
+            index: 2,
+            act: 1,
+            duration_sec: 5,
+            characters: [characterSlug],
+            speaker_slug: characterSlug,
+            setting_slug: null,
+            voiceover: "I remember that day clearly.",
+            image_prompt: "Scene 2: a clean establishing shot in the project style.",
+            motion_prompt: "Scene 2: gentle camera motion.",
+            camera: "static",
+            shot_type: "wide",
+            mood: "calm",
+            sfx_hint: null,
+            on_screen_text: null,
+            continuity_note: null,
+          },
+        ],
+      });
+
+      worker = new Worker(
+        SPEAKER_QUEUE_NAME,
+        async (job) => {
+          const payload = sceneScriptPayloadSchema.parse(job.data);
+          return processSceneScript(payload, { prisma, llm, publisher });
+        },
+        { connection },
+      );
+
+      try {
+        const job = await queue.add("story-job", { jobId, projectId });
+        await job.waitUntilFinished(queueEvents, 10_000);
+
+        const scene1 = await prisma.scene.findUnique({ where: { projectId_index: { projectId, index: 1 } } });
+        expect(scene1?.speakerSlug).toBeNull();
+
+        const scene2 = await prisma.scene.findUnique({ where: { projectId_index: { projectId, index: 2 } } });
+        expect(scene2?.speakerSlug).toBe(characterSlug);
+      } finally {
+        await worker.close();
+        publisherConnection.disconnect();
+        await prisma.scene.deleteMany({ where: { projectId } });
+        await prisma.character.deleteMany({ where: { projectId } });
+        await prisma.jobEvent.deleteMany({ where: { jobId } });
+        await prisma.job.deleteMany({ where: { id: jobId } });
+        await prisma.project.deleteMany({ where: { id: projectId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
       }
     },
     15_000,
@@ -284,7 +456,7 @@ describe("story queue worker (sceneScript) duration budget", () => {
       expect(warning).toBeDefined();
       expect(warning?.level).toBe("warn");
       expect(warning?.data).toEqual({ totalDurationSec: 50, targetSeconds: 47 });
-      expect(events.map((e) => e.message)).toEqual(["RUNNING", "DURATION_BUDGET_EXCEEDED", "SUCCEEDED"]);
+      expect(nonProgressMessages(events)).toEqual(["RUNNING", "DURATION_BUDGET_EXCEEDED", "SUCCEEDED"]);
     },
     15_000,
   );
@@ -295,7 +467,7 @@ describe("story queue worker (sceneScript) duration budget", () => {
     "does not flag a warning when the fixture's total duration is within 5% of targetSeconds",
     async () => {
       const events = await runProject(50);
-      expect(events.map((e) => e.message)).toEqual(["RUNNING", "SUCCEEDED"]);
+      expect(nonProgressMessages(events)).toEqual(["RUNNING", "SUCCEEDED"]);
     },
     15_000,
   );

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { PrismaClient } from "@storyreel/db";
-import type { ProviderContext } from "@storyreel/core";
-import { MockLLMProvider, ProviderError, buildSceneBatchSchema, callWithRepair } from "@storyreel/core";
+import { Prisma, type PrismaClient } from "@storyreel/db";
+import type { LLMProvider, ProviderContext } from "@storyreel/core";
+import { MockLLMProvider, ProviderError, buildSceneBatchSchema, buildScriptStylePromptSnapshot, callWithRepair, resolveUsedLLMProviderId } from "@storyreel/core";
 import type { SceneBatch, SceneBatchScene } from "@storyreel/core";
 import { countBurmeseSyllables, VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
@@ -18,14 +18,13 @@ import { RedisPublisher } from "../lib/redisPubSub";
 export const sceneScriptPayloadSchema = z.object({
   jobId: z.string(),
   projectId: z.string(),
+  forceRegenerate: z.boolean().optional(),
 });
 export type SceneScriptPayload = z.infer<typeof sceneScriptPayloadSchema>;
 
 export interface SceneScriptDeps {
   prisma: PrismaClient;
-  // `MockLLMProvider`, not the generic `LLMProvider`: this processor queues
-  // its own fixture per chunk (MOCK_PROVIDERS=true for all of M2).
-  llm: MockLLMProvider;
+  llm: LLMProvider;
   publisher: RedisPublisher;
 }
 
@@ -61,14 +60,16 @@ function buildSystemPrompt(params: {
   sceneSeconds: number;
   targetSeconds: number;
   languageName: string;
+  languageCode: string;
+  scriptStyle: string | null;
   voMaxUnits: number;
   voUnitName: string;
 }): string {
-  const { fromIndex, toIndex, sceneCount, sceneSeconds, targetSeconds, languageName: langName, voMaxUnits, voUnitName } =
+  const { fromIndex, toIndex, sceneCount, sceneSeconds, targetSeconds, languageName: langName, languageCode, scriptStyle, voMaxUnits, voUnitName } =
     params;
   return `You are the storyboard writer for an animated narrated video. You receive an
 approved story plan and must write scenes ${fromIndex}..${toIndex} of
-${sceneCount}. Each scene becomes: one still image (Gemini), animated into a
+${sceneCount}. Each scene becomes: one still image (OpenAI Images API), animated into a
 ~5 second clip (Wan 2.2 image-to-video), with one voice-over line (TTS).
 
 HARD RULES
@@ -76,10 +77,54 @@ HARD RULES
 2. duration_sec ≤ ${sceneSeconds}. Use ${sceneSeconds} unless the story needs a
    shorter beat; the sum over the whole video must stay within ±5% of
    ${targetSeconds}.
-3. voiceover: ${langName}, Unicode, natural spoken style, ONE short sentence
-   or phrase that a narrator can say comfortably within (duration_sec − 0.3)
-   seconds. Budget: at most ${voMaxUnits} ${voUnitName}. No stage directions,
-   no emojis, write numbers as words.
+3. voiceover: ${langName}, Unicode, everyday spoken language, one clear,
+   complete sentence per scene. Keep it concise enough to fit the scene; never
+   pad a line just to use the syllable budget. Make every line sound like
+   something a person would naturally say aloud, not a translated outline or
+   a poetic fragment. Write one coherent narration across the scenes, following
+   the approved story plan's through-line. Do not turn the scenes into a list
+   of unrelated facts or image captions. Each sentence must be grammatically
+   complete by itself, while its idea should connect naturally to the previous
+   scene when the story calls for it. Do not make one sentence grammatically
+   depend on the next. Use simple sentence order, familiar spoken words, and
+   idiomatic Burmese phrasing rather than word-for-word translation. Use the
+   conjunctions and connecting words needed to express real relationships
+   between ideas; in Burmese, use forms such as "နဲ့", "ပြီးတော့", "ဒါကြောင့်",
+   "ဒါပေမယ့်", or "အပြင်" only when a native speaker would naturally use them.
+   Do not omit a needed link, and do not force a connector just to join scenes.
+   In Burmese, avoid
+   repeated openers such as "သို့သော်", "ထို့နောက်", and "ဒါကြောင့်". Never
+   finish a line with an unfinished connector or relative clause, including
+   "နဲ့", "သလို", "တဲ့", "ပြီး", "ကြောင့်", "ဖို့", or "ကို". Finish each
+   Burmese voiceover with a complete spoken predicate and the Burmese full
+   stop "။". The final scene must provide a satisfying conclusion, with no
+   handoff to an imaginary next scene. Keep each line within ${voMaxUnits}
+   ${voUnitName} when possible, but prefer a natural complete sentence over
+   awkward compression. Use courteous spoken Burmese and prefer polite endings
+   such as "ပါတယ်။" when they fit. For ordinary explanatory statements, use a
+   natural polite spoken ending (for example "ပါတယ်။", "နေပါတယ်။", or
+   "ဖြစ်ပါတယ်။"); use an invitation, question, or other ending only when the
+   sentence genuinely calls for it. Vary endings naturally; do not append
+   "ပါတယ်" mechanically to every line, and avoid bare informal "တယ်" endings
+   in polite narration. Avoid choppy fragments and awkward phrases such as
+   inserting "အတူ လှည့်ကြည့်ကြရအောင်" as a generic opener; the opening should
+   introduce this specific story naturally. The voiceover field must contain ONLY words the narrator
+   should speak. Never include tone labels or production directions such as
+   "pause", "long pause", "short pause", bracketed/parenthesized directions,
+   or speaker notes. Use ordinary sentence punctuation for natural phrasing;
+   use commas and full stops, not ellipses as a timing instruction. No stage
+   directions, no emojis, write numbers as words.
+\nUSER-SELECTED NARRATION STYLE\n${buildScriptStylePromptSnapshot(scriptStyle, languageCode)}
+
+EXCEPTION for the Mixed narration & dialogue style: when the user-selected
+narration style above is "Mixed narration & dialogue", some scenes may
+instead be one story-plan character's own first-person words, exactly as that
+character would say them -- set that scene's speaker_slug to that character's
+slug. Every other scene, and every scene under any other narration style,
+keeps speaker_slug null and stays third-person narration. A speaker_slug line
+is still read by the single narrator voice; do not imply a different voice or
+accent is used.
+
 4. image_prompt (ENGLISH): ONE frozen moment, written for an image model:
    shot type + subject(s) + action/pose + expression + setting + time of day +
    lighting + composition. For every character in the scene, paste their
@@ -116,6 +161,7 @@ const sceneBatchJsonSchema = {
           "act",
           "duration_sec",
           "characters",
+          "speaker_slug",
           "setting_slug",
           "voiceover",
           "image_prompt",
@@ -132,6 +178,7 @@ const sceneBatchJsonSchema = {
           act: { type: "integer" },
           duration_sec: { type: "number" },
           characters: { type: "array", items: { type: "string" } },
+          speaker_slug: { type: ["string", "null"] },
           setting_slug: { type: ["string", "null"] },
           voiceover: { type: "string" },
           image_prompt: { type: "string" },
@@ -157,6 +204,8 @@ interface SceneScriptUserInput {
   language_name: string;
   known_character_slugs: string[];
   previous_scenes: unknown[];
+  story_plan: unknown;
+  characters: { slug: string; name_en: string | null; visual_anchor: string; description: string }[];
 }
 
 function buildUserInput(params: {
@@ -166,6 +215,8 @@ function buildUserInput(params: {
   language: string;
   knownCharacterSlugs: string[];
   previousScenes: { index: number; voiceover: string; continuity_note: string | null }[];
+  storyPlan: unknown;
+  characters: { slug: string; nameEn: string | null; visualAnchor: string; description: string }[];
 }): SceneScriptUserInput {
   return {
     from_index: params.fromIndex,
@@ -176,6 +227,13 @@ function buildUserInput(params: {
     language_name: languageName(params.language),
     known_character_slugs: params.knownCharacterSlugs,
     previous_scenes: params.previousScenes,
+    story_plan: params.storyPlan,
+    characters: params.characters.map((character) => ({
+      slug: character.slug,
+      name_en: character.nameEn,
+      visual_anchor: character.visualAnchor,
+      description: character.description,
+    })),
   };
 }
 
@@ -183,16 +241,44 @@ function buildUserInput(params: {
  * Deterministic schema-valid `scene_batch` fixture for one chunk, built from
  * this chunk's own request input (same seeding pattern `storyPlan.ts` uses).
  */
+// Burmese digit words, matching this project's own spoken-number convention
+// (packages/core/src/text/burmeseNormalize.ts reads digits the same way) --
+// keeps the fixture's voiceover readable instead of embedding a bare ASCII
+// numeral in an otherwise-Burmese sentence.
+const BURMESE_DIGIT_WORDS = ["သုည", "တစ်", "နှစ်", "သုံး", "လေး", "ငါး", "ခြောက်", "ခုနှစ်", "ရှစ်", "ကိုး"];
+function burmeseDigitWord(n: number): string {
+  return BURMESE_DIGIT_WORDS[n % 10] ?? String(n);
+}
+
+/**
+ * Bug fix: `buildSceneBatchSchema`'s own `superRefine` (packages/core/src/
+ * schemas/sceneBatch.ts) requires a `my-MM` scene's voiceover to end with
+ * "။" and not a dangling connector/particle before it -- a real Burmese-
+ * quality check, not a bug. This fixture's old placeholder
+ * (`Scene ${index} voiceover.`, a plain English sentence with a Latin
+ * period) failed that check on every attempt once that superRefine landed,
+ * including the one repair retry `callWithRepair` gets, so
+ * `sceneScript.test.ts` (which never overrides `Project.language` away
+ * from its "my-MM" schema default) saw "no fixture queued" on the second
+ * `.json()` call rather than the real validation failure. Produces a
+ * schema-valid Burmese sentence per language; English/other languages keep
+ * the previous placeholder shape since the superRefine only runs for
+ * "my-MM".
+ */
 function buildFixtureSceneBatch(input: SceneScriptUserInput): SceneBatch {
   const scenes: SceneBatchScene[] = [];
   for (let index = input.from_index; index <= input.to_index; index += 1) {
+    const voiceover = input.language_code === "my-MM"
+      ? `ဒါဟာ မြင်ကွင်း ${burmeseDigitWord(index)} ဖြစ်ပါတယ်။`
+      : `Scene ${index} voiceover.`;
     scenes.push({
       index,
       act: 1,
       duration_sec: SCENE_SECONDS,
       characters: input.known_character_slugs.length > 0 ? [input.known_character_slugs[0]!] : [],
+      speaker_slug: null,
       setting_slug: null,
-      voiceover: `Scene ${index} voiceover.`,
+      voiceover,
       image_prompt: `Scene ${index}: a clean establishing shot in the project style.`,
       motion_prompt: `Scene ${index}: gentle camera motion.`,
       camera: "static",
@@ -252,6 +338,7 @@ export async function processSceneScript(
   deps: SceneScriptDeps,
 ): Promise<{ sceneCount: number }> {
   const { jobId, projectId } = payload;
+  const forceRegenerate = payload.forceRegenerate ?? false;
   const { prisma, llm, publisher } = deps;
 
   await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
@@ -265,9 +352,25 @@ export async function processSceneScript(
 
     let previousScenes: { index: number; voiceover: string; continuity_note: string | null }[] = [];
     let totalDurationSec = 0;
+    const generatedScenes: SceneBatchScene[] = [];
 
     for (let fromIndex = 1; fromIndex <= sceneCount; fromIndex += SCENE_CHUNK) {
       const toIndex = Math.min(fromIndex + SCENE_CHUNK - 1, sceneCount);
+
+      const progress = {
+        completedScenes: fromIndex - 1,
+        totalScenes: sceneCount,
+        fromScene: fromIndex,
+        toScene: toIndex,
+        phase: "writing",
+      };
+      await safeAppendJobEvent(prisma, {
+        jobId,
+        level: "info",
+        message: "SCENE_SCRIPT_PROGRESS",
+        data: progress,
+      });
+      await publisher.publishJobProgress({ projectId, type: "SCENE_SCRIPT", status: "RUNNING", progress });
 
       const userInput = buildUserInput({
         fromIndex,
@@ -276,6 +379,8 @@ export async function processSceneScript(
         language: project.language,
         knownCharacterSlugs,
         previousScenes,
+        storyPlan: project.story,
+        characters,
       });
       const system = buildSystemPrompt({
         fromIndex,
@@ -284,14 +389,16 @@ export async function processSceneScript(
         sceneSeconds: SCENE_SECONDS,
         targetSeconds: project.targetSeconds,
         languageName: languageName(project.language),
+        languageCode: project.language,
+        scriptStyle: project.tone,
         voMaxUnits: VO_MAX_UNITS_PER_SCENE,
         voUnitName: vo_unit_name,
       });
       const input: unknown[] = [{ type: "input_text", text: JSON.stringify(userInput) }];
 
-      llm.queueResult(buildFixtureSceneBatch(userInput));
+      if (llm instanceof MockLLMProvider) llm.queueResult(buildFixtureSceneBatch(userInput));
 
-      const schema = buildSceneBatchSchema({ fromIndex, toIndex, knownCharacterSlugs });
+      const schema = buildSceneBatchSchema({ fromIndex, toIndex, knownCharacterSlugs, languageCode: project.language });
       const batch = await callWithRepair(
         llm,
         {
@@ -323,35 +430,7 @@ export async function processSceneScript(
           });
         }
 
-        await prisma.scene.create({
-          data: {
-            id: randomUUID(),
-            projectId,
-            index: scene.index,
-            act: scene.act,
-            durationSec: scene.duration_sec,
-            characterSlugs: scene.characters,
-            setting: scene.setting_slug ?? "",
-            settingSlug: scene.setting_slug,
-            voiceover: scene.voiceover,
-            imagePrompt: scene.image_prompt,
-            motionPrompt: scene.motion_prompt,
-            camera: scene.camera,
-            shotType: scene.shot_type,
-            mood: scene.mood,
-            sfxHint: scene.sfx_hint,
-            continuityNote: scene.continuity_note,
-            onScreenText: scene.on_screen_text,
-            // Overrun scenes stay PENDING rather than auto-advancing, per
-            // AGENT_PROMPTS §3's "flagged, not repaired" -- the JobEvent
-            // warning above is the flag; every scene (over budget or not)
-            // starts at the same PENDING status otherwise, so this field
-            // carries no extra "flagged" state of its own to invent.
-            imageStatus: "PENDING",
-            clipStatus: "PENDING",
-            audioStatus: "PENDING",
-          },
-        });
+        generatedScenes.push(scene);
       }
 
       previousScenes = batch.scenes.slice(-CONTINUITY_SCENES).map((scene) => ({
@@ -359,6 +438,21 @@ export async function processSceneScript(
         voiceover: scene.voiceover,
         continuity_note: scene.continuity_note,
       }));
+
+      const completedProgress = {
+        completedScenes: toIndex,
+        totalScenes: sceneCount,
+        fromScene: fromIndex,
+        toScene: toIndex,
+        phase: "complete",
+      };
+      await safeAppendJobEvent(prisma, {
+        jobId,
+        level: "info",
+        message: "SCENE_SCRIPT_PROGRESS",
+        data: completedProgress,
+      });
+      await publisher.publishJobProgress({ projectId, type: "SCENE_SCRIPT", status: "RUNNING", progress: completedProgress });
     }
 
     // ARCHITECTURE.md §4.3: the sum of every scene's duration_sec must stay
@@ -377,10 +471,52 @@ export async function processSceneScript(
       });
     }
 
+    // Persist only after every LLM chunk has succeeded, so a failed later
+    // chunk cannot leave a half-replaced script. Forced regeneration keeps
+    // each Scene id (and its historical assets) but deselects old outputs
+    // and marks them stale for the next generation pass.
+    await prisma.$transaction(async (tx) => {
+      for (const scene of generatedScenes) {
+        const data = {
+          act: scene.act,
+          durationSec: scene.duration_sec,
+          characterSlugs: scene.characters,
+          speakerSlug: scene.speaker_slug,
+          setting: scene.setting_slug ?? "",
+          settingSlug: scene.setting_slug,
+          voiceover: scene.voiceover,
+          imagePrompt: scene.image_prompt,
+          motionPrompt: scene.motion_prompt,
+          camera: scene.camera,
+          shotType: scene.shot_type,
+          mood: scene.mood,
+          sfxHint: scene.sfx_hint,
+          continuityNote: scene.continuity_note,
+          onScreenText: scene.on_screen_text,
+          imageStatus: forceRegenerate ? "STALE" as const : "PENDING" as const,
+          clipStatus: forceRegenerate ? "STALE" as const : "PENDING" as const,
+          audioStatus: forceRegenerate ? "STALE" as const : "PENDING" as const,
+          ...(forceRegenerate ? { selectedImageId: null, selectedClipId: null, selectedAudioId: null } : {}),
+        };
+        const existing = forceRegenerate
+          ? await tx.scene.findFirst({ where: { projectId, index: scene.index }, select: { id: true } })
+          : null;
+        if (existing) {
+          await tx.scene.update({ where: { id: existing.id }, data });
+        } else {
+          await tx.scene.create({ data: { id: randomUUID(), projectId, index: scene.index, ...data } });
+        }
+      }
+      if (forceRegenerate) {
+        await tx.project.update({ where: { id: projectId }, data: { edl: Prisma.DbNull } });
+      }
+    });
+
     await prisma.project.update({ where: { id: projectId }, data: { status: "SCENES_READY" } });
 
-    await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED" });
-    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
+    const usedProvider = resolveUsedLLMProviderId(llm);
+    await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED", data: { provider: usedProvider } });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED", provider: usedProvider });
     await publisher.publishJobProgress({ projectId, type: "SCENE_SCRIPT", status: "SUCCEEDED" });
 
     return { sceneCount };
@@ -395,6 +531,10 @@ export async function processSceneScript(
       data: { errorCode },
     });
     await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
+
+    if (forceRegenerate) {
+      await prisma.project.update({ where: { id: projectId }, data: { status: "SCENES_READY" } }).catch(() => undefined);
+    }
 
     try {
       await publisher.publishJobProgress({ projectId, type: "SCENE_SCRIPT", status: "FAILED" });
