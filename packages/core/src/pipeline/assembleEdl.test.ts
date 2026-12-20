@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { assembleEdl } from "./assembleEdl";
-import type { Scene } from "../schemas/scene";
+import type { EdlSceneInput } from "./assembleEdl";
 import type { Asset } from "../schemas/asset";
 
 // Minimal builders -- only the fields assembleEdl/edl assembly actually
 // reads are given real values; the rest are schema-valid filler.
-function makeScene(overrides: Partial<Scene> & { index: number; id: string }): Scene {
-  return {
+function makeScene(overrides: Partial<EdlSceneInput> & { index: number; id: string }): EdlSceneInput {
+  const scene: EdlSceneInput = {
     projectId: "proj_1",
     act: 1,
     durationSec: 5,
@@ -31,6 +31,8 @@ function makeScene(overrides: Partial<Scene> & { index: number; id: string }): S
     selectedAudioId: null,
     ...overrides,
   };
+  scene.subClips ??= scene.selectedClipId ? [{ order: 1, selectedClipId: scene.selectedClipId }] : [];
+  return scene;
 }
 
 function makeAsset(overrides: Partial<Asset> & { id: string; kind: Asset["kind"] }): Asset {
@@ -172,5 +174,30 @@ describe("assembleEdl", () => {
     expect(edl.tracks.voice[1]!.start).toBe(5);
     expect(edl.tracks.video[2]!.start).toBe(10); // 5 (scene0) + 5 (scene1 stretched, not nominal 3)
     expect(edl.tracks.voice[2]!.start).toBe(10);
+  });
+
+  it("groups three sub-clips under one voice, stretches them together and freezes only the last", () => {
+    const first = makeScene({ id: "sc1", index: 1, durationSec: 12, voiceover: "First sentence. Second sentence!", selectedAudioId: "aud1", subClips: [
+      { order: 3, selectedClipId: "clip3" }, { order: 1, selectedClipId: "clip1" }, { order: 2, selectedClipId: "clip2" },
+    ] });
+    const second = makeScene({ id: "sc2", index: 2, selectedClipId: "clip4", selectedAudioId: "aud2" });
+    const clips = [1, 2, 3].map((i) => makeAsset({ id: `clip${i}`, kind: "CLIP", sceneId: "sc1", durationSec: 4 }));
+    clips.push(makeAsset({ id: "clip4", kind: "CLIP", sceneId: "sc2", durationSec: 5 }));
+    const audio1 = makeAsset({ id: "aud1", kind: "AUDIO", sceneId: "sc1", durationSec: 16 });
+    const audio2 = makeAsset({ id: "aud2", kind: "AUDIO", sceneId: "sc2", durationSec: 3 });
+    const { edl } = assembleEdl({ layout: "LANDSCAPE", language: "en-US" }, [first, second], [...clips, audio1, audio2]);
+    expect(edl.version).toBe(4);
+    expect(edl.tracks.video.map((v) => v.assetId)).toEqual(["clip1", "clip2", "clip3", "clip4"]);
+    expect(edl.tracks.video.slice(0, 3).map((v) => v.start)).toEqual([0, 5, 10]);
+    expect(edl.tracks.video.slice(0, 3).map((v) => v.group)).toEqual(["scene-1", "scene-1", "scene-1"]);
+    expect(edl.tracks.video.slice(0, 3).map((v) => v.speed)).toEqual([0.8, 0.8, 0.8]);
+    expect(edl.tracks.video[0]?.freezeTailSec).toBeUndefined();
+    expect(edl.tracks.video[1]?.freezeTailSec).toBeUndefined();
+    expect(edl.tracks.video[2]?.freezeTailSec).toBeCloseTo(1.3);
+    expect(edl.tracks.video[3]?.start).toBeCloseTo(16.3);
+    expect(edl.tracks.voice).toHaveLength(2);
+    expect(edl.tracks.voice[0]).toMatchObject({ group: "scene-1", start: 0 });
+    expect(edl.tracks.subtitle.slice(0, 2).map((cue) => cue.text)).toEqual(["First sentence.", "Second sentence!"]);
+    expect(edl.tracks.subtitle[1]?.end).toBeCloseTo(16.3);
   });
 });

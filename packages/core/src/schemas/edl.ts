@@ -30,6 +30,7 @@ export type EdlTransition = z.infer<typeof edlTransitionSchema>;
 
 export const edlVideoClipSchema = z.object({
   id: z.string(),
+  group: z.string().optional(),
   assetId: z.string(),
   start: z.number().nonnegative(),
   in: z.number().nonnegative(),
@@ -46,6 +47,7 @@ export type EdlVideoClip = z.infer<typeof edlVideoClipSchema>;
 
 export const edlVoiceClipSchema = z.object({
   id: z.string(),
+  group: z.string().optional(),
   assetId: z.string(),
   start: z.number().nonnegative(),
   gainDb: z.number(),
@@ -64,6 +66,7 @@ export type EdlMusicClip = z.infer<typeof edlMusicClipSchema>;
 
 export const edlSubtitleCueSchema = z.object({
   id: z.string(),
+  group: z.string().optional(),
   start: z.number().nonnegative(),
   end: z.number().nonnegative(),
   text: z.string(),
@@ -87,7 +90,9 @@ export const edlSubtitleStyleSchema = z.object({
   size: z.number().positive(),
   color: z.string(),
   outline: z.number().nonnegative(),
+  outlineColor: z.string().optional(),
   position: z.string(),
+  animation: z.enum(["none", "slide_in", "word_by_word"]).optional(),
 });
 export type EdlSubtitleStyle = z.infer<typeof edlSubtitleStyleSchema>;
 
