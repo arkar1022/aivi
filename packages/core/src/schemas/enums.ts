@@ -48,6 +48,7 @@ export const assetKindSchema = z.enum([
   "UPLOAD",
   "RENDER",
   "ZIP",
+  "OBJECT_IMAGE",
 ]);
 export type AssetKind = z.infer<typeof assetKindSchema>;
 
@@ -64,6 +65,7 @@ export const jobTypeSchema = z.enum([
   "FIT_CHECK",
   "RENDER",
   "ZIP",
+  "OBJECT_IMAGE",
 ]);
 export type JobType = z.infer<typeof jobTypeSchema>;
 

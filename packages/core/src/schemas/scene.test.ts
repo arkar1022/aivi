@@ -45,4 +45,14 @@ describe("sceneSchema", () => {
   it("rejects a scene with an invalid shotType", () => {
     expect(() => sceneSchema.parse({ ...validScene, shotType: "ultra_wide" })).toThrow();
   });
+
+  it("defaults objectSlugs to [] when absent", () => {
+    const parsed = sceneSchema.parse(validScene);
+    expect(parsed.objectSlugs).toEqual([]);
+  });
+
+  it("round-trips objectSlugs when present", () => {
+    const parsed = sceneSchema.parse({ ...validScene, objectSlugs: ["o1"] });
+    expect(parsed.objectSlugs).toEqual(["o1"]);
+  });
 });

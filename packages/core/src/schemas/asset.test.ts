@@ -25,4 +25,10 @@ describe("assetSchema", () => {
     const { inputHash: _inputHash, ...missingInputHash } = validAsset;
     expect(() => assetSchema.parse(missingInputHash)).toThrow();
   });
+
+  it("parses an OBJECT_IMAGE asset with objectId", () => {
+    const parsed = assetSchema.parse({ ...validAsset, kind: "OBJECT_IMAGE", objectId: "obj_1" });
+    expect(parsed.kind).toBe("OBJECT_IMAGE");
+    expect(parsed.objectId).toBe("obj_1");
+  });
 });

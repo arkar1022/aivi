@@ -7,6 +7,7 @@ export const assetSchema = z.object({
   projectId: z.string(),
   sceneId: z.string().nullable().optional(),
   characterId: z.string().nullable().optional(),
+  objectId: z.string().nullable().optional(),
   kind: assetKindSchema,
   source: assetSourceSchema,
   provider: z.string().nullable().optional(),

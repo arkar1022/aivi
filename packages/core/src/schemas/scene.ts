@@ -22,6 +22,7 @@ export const sceneSchema = z.object({
   durationSec: z.number().positive(),
   characterSlugs: z.array(z.string()),
   speakerSlug: z.string().nullable().optional(),
+  objectSlugs: z.array(z.string()).default([]),
   setting: z.string(),
   settingSlug: z.string().nullable().optional(),
   voiceover: z.string(),
