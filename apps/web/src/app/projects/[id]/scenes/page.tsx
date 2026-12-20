@@ -71,6 +71,10 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
           selectedAudioId: true,
           clipStatus: true,
           selectedClipId: true,
+          subClips: {
+            orderBy: { order: "asc" },
+            select: { id: true, order: true, durationSec: true, motionPrompt: true, camera: true, imageSource: true, imagePrompt: true, imageStatus: true, selectedImageId: true, clipStatus: true, selectedClipId: true },
+          },
         },
         orderBy: { index: "asc" },
       },
@@ -131,6 +135,7 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
     select: {
       id: true,
       sceneId: true,
+      subClipId: true,
       kind: true,
       version: true,
       source: true,

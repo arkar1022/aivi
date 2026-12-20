@@ -41,6 +41,8 @@ describe("POST /api/projects/:id/scenes/run", () => {
     await prisma.jobEvent.deleteMany({ where: { job: { projectId: { in: projectIds } } } });
     await prisma.job.deleteMany({ where: { projectId: { in: projectIds } } });
     await prisma.usageLedger.deleteMany({ where: { projectId: { in: projectIds } } });
+    await prisma.asset.deleteMany({ where: { projectId: { in: projectIds } } });
+    await prisma.sceneSubClip.deleteMany({ where: { scene: { projectId: { in: projectIds } } } });
     await prisma.scene.deleteMany({ where: { projectId: { in: projectIds } } });
     await prisma.project.deleteMany({ where: { id: { in: projectIds } } });
     await prisma.user.deleteMany({ where: { id: userId } });
@@ -168,5 +170,35 @@ describe("POST /api/projects/:id/scenes/run", () => {
     expect(jobCountAfter).toBe(jobCountBefore);
     const sceneImageJobs = await prisma.job.findMany({ where: { projectId, type: "SCENE_IMAGE" } });
     expect(sceneImageJobs).toHaveLength(0);
+  });
+
+  it("queues exactly the server-selected fallback subclips", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    await prisma.job.updateMany({ where: { projectId: { in: projectIds }, status: { in: ["QUEUED", "RUNNING"] } }, data: { status: "SUCCEEDED" } });
+    const projectId = await createProjectWithScene(null);
+    const scene = await prisma.scene.findFirstOrThrow({ where: { projectId } });
+    const ids = [randomUUID(), randomUUID(), randomUUID()];
+    await prisma.sceneSubClip.createMany({ data: ids.map((id, order) => ({
+      id, sceneId: scene.id, order, durationSec: order === 0 ? 3 : 1,
+      motionPrompt: "pan", camera: "wide", imageSource: "SCENE_IMAGE", clipStatus: "SUCCEEDED",
+    })) });
+    for (const [order, id] of ids.entries()) {
+      const assetId = randomUUID();
+      await prisma.asset.create({ data: {
+        id: assetId, projectId, sceneId: scene.id, subClipId: id, kind: "CLIP",
+        source: order === 1 ? "FALLBACK" : "GENERATED", storageKey: `clip-${assetId}.mp4`, mime: "video/mp4",
+        inputHash: randomUUID(), params: {}, version: 1,
+      } });
+      await prisma.sceneSubClip.update({ where: { id }, data: { selectedClipId: assetId } });
+    }
+    const res = await runRoute(makeRequest(projectId, { stages: ["clip"], force: true, fallbackOnly: true, subClipIds: ids }), {
+      params: Promise.resolve({ id: projectId }),
+    });
+    expect(res.status).toBe(202);
+    expect((await res.json()).queuedCount).toBe(1);
+    const jobs = await prisma.job.findMany({ where: { projectId, type: "VIDEO_CLIP" } });
+    expect(jobs.map((job) => job.subClipId)).toEqual([ids[1]]);
+    expect((await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: ids[0] } })).clipStatus).toBe("SUCCEEDED");
+    expect((await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: ids[2] } })).clipStatus).toBe("SUCCEEDED");
   });
 });

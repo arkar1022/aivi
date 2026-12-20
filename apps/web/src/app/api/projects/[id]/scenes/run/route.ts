@@ -1,10 +1,10 @@
 import { randomUUID, createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@storyreel/db";
+import { Prisma, prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
 import { checkBudget } from "../../../../../../lib/budget";
-import { checkConcurrentPipelines } from "../../../../../../lib/rateLimit";
+import { CONCURRENT_PIPELINE_RETRY_AFTER_SECONDS, getConcurrentPipelineStatus } from "../../../../../../lib/rateLimit";
 import { getSceneImageQueue, getTtsQueue, getVideoQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
@@ -46,6 +46,8 @@ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess"
 const bodySchema = z.object({
   stages: z.array(z.union([z.literal("image"), z.literal("clip"), z.literal("audio")])),
   ids: z.array(z.string()).optional(),
+  subClipIds: z.array(z.string()).optional(),
+  fallbackOnly: z.boolean().optional(),
   force: z.boolean().optional(),
 });
 
@@ -77,9 +79,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // Task 2 (M8 Hardening) rate-limit gate: concurrent pipelines, right after
   // Task 1's budget gate above (this task's own ordering choice: budget
   // first, concurrent-pipelines second; consistent across all four routes).
-  const withinConcurrencyLimit = await checkConcurrentPipelines(prisma, access.project.userId);
-  if (!withinConcurrencyLimit) {
-    return NextResponse.json({ error: "RATE_LIMITED", reason: "concurrent_pipelines" }, { status: 429 });
+  const concurrency = await getConcurrentPipelineStatus(prisma, access.project.userId);
+  if (!concurrency.allowed) {
+    return NextResponse.json({
+      error: "RATE_LIMITED",
+      reason: "concurrent_pipelines",
+      ...concurrency,
+      retryAfterSeconds: CONCURRENT_PIPELINE_RETRY_AFTER_SECONDS,
+      message: `StoryReel's generation limit is ${concurrency.limit} active projects. ${concurrency.activePipelines} currently have generation work in progress. This is an app concurrency limit, not an OpenAI image-credit or token limit.`,
+    }, { status: 429 });
   }
 
   const scenes = await prisma.scene.findMany({
@@ -88,10 +96,30 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       ...(parsed.data.ids ? { id: { in: parsed.data.ids } } : {}),
     },
     orderBy: { index: "asc" },
+    include: { subClips: { orderBy: { order: "asc" } } },
   });
 
   const stages = parsed.data.stages;
-  const force = parsed.data.force ?? false;
+  if (parsed.data.fallbackOnly && (stages.length !== 1 || stages[0] !== "clip")) {
+    return NextResponse.json({ error: "VALIDATION_ERROR" }, { status: 400 });
+  }
+  const force = (parsed.data.force ?? false) || parsed.data.fallbackOnly === true;
+  const allowedSubClipIds = parsed.data.subClipIds ? new Set(parsed.data.subClipIds) : null;
+  let fallbackIds: Set<string> | null = null;
+  if (parsed.data.fallbackOnly) {
+    const selectedIds = scenes.flatMap((scene) => scene.subClips.map((subClip) => subClip.selectedClipId).filter((id): id is string => id !== null));
+    const fallbackAssets = await prisma.asset.findMany({
+      where: { id: { in: selectedIds }, projectId, kind: "CLIP", source: "FALLBACK" },
+      select: { id: true, subClipId: true },
+    });
+    const fallbackAssetIds = new Set(fallbackAssets.map((asset) => asset.id));
+    fallbackIds = new Set(scenes.flatMap((scene) => scene.subClips
+      .filter((subClip) => subClip.selectedClipId && fallbackAssetIds.has(subClip.selectedClipId))
+      .map((subClip) => subClip.id)));
+  }
+  if (force) {
+    await prisma.project.update({ where: { id: projectId }, data: { edl: Prisma.DbNull } });
+  }
   const sceneImageQueue = stages.includes("image") ? getSceneImageQueue() : undefined;
   const videoQueue = stages.includes("clip") ? getVideoQueue() : undefined;
   const ttsQueue = stages.includes("audio") ? getTtsQueue() : undefined;
@@ -101,13 +129,22 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const sceneJobs = [];
 
       if (sceneImageQueue) {
-        const idempotencyKey = createHash("sha256").update(`SCENE_IMAGE:${scene.id}`).digest("hex");
+        if (!allowedSubClipIds || scene.subClips.some((subClip) => allowedSubClipIds.has(subClip.id) && subClip.imageSource === "SCENE_IMAGE")) {
+        const idempotencyKey = createHash("sha256")
+          .update(force ? `SCENE_IMAGE:${scene.id}:${randomUUID()}` : `SCENE_IMAGE:${scene.id}`)
+          .digest("hex");
 
-        const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
+        const existing = force ? null : await prisma.job.findUnique({ where: { idempotencyKey } });
         if (existing) {
           sceneJobs.push(existing);
         } else {
-          await prisma.scene.update({ where: { id: scene.id }, data: { imageStatus: "QUEUED" } });
+          await prisma.scene.update({
+            where: { id: scene.id },
+            data: force
+              ? { imageStatus: "QUEUED", clipStatus: "STALE" }
+              : { imageStatus: "QUEUED" },
+          });
+          if (force) await prisma.sceneSubClip.updateMany({ where: { sceneId: scene.id, imageSource: "SCENE_IMAGE" }, data: { clipStatus: "STALE", selectedClipId: null } });
 
           const jobId = randomUUID();
           const job = await prisma.job.create({
@@ -122,37 +159,65 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             },
           });
 
-          await sceneImageQueue.add("scene-image-job", { jobId, projectId, sceneId: scene.id });
+          await sceneImageQueue.add("scene-image-job", { jobId, projectId, sceneId: scene.id, forceRegenerate: force || undefined });
+          sceneJobs.push(job);
+        }
+        }
+        for (const subClip of scene.subClips) {
+          if (subClip.imageSource !== "FRESH") continue;
+          if (allowedSubClipIds && !allowedSubClipIds.has(subClip.id)) continue;
+          const subKey = createHash("sha256")
+            .update(force ? `SCENE_IMAGE:${subClip.id}:${randomUUID()}` : `SCENE_IMAGE:${subClip.id}`)
+            .digest("hex");
+          const prior = force ? null : await prisma.job.findUnique({ where: { idempotencyKey: subKey } });
+          if (prior) {
+            sceneJobs.push(prior);
+            continue;
+          }
+          await prisma.sceneSubClip.update({ where: { id: subClip.id }, data: { imageStatus: "QUEUED", ...(force ? { clipStatus: "STALE", selectedClipId: null } : {}) } });
+          const jobId = randomUUID();
+          const job = await prisma.job.create({
+            data: { id: jobId, projectId, sceneId: scene.id, subClipId: subClip.id, type: "SCENE_IMAGE", status: "QUEUED", maxAttempts: 4, idempotencyKey: subKey },
+          });
+          await sceneImageQueue.add("scene-image-job", { jobId, projectId, sceneId: scene.id, subClipId: subClip.id, forceRegenerate: force || undefined });
           sceneJobs.push(job);
         }
       }
 
       if (videoQueue) {
-        const idempotencyKey = createHash("sha256")
-          .update(force ? `VIDEO_CLIP:${scene.id}:${randomUUID()}` : `VIDEO_CLIP:${scene.id}`)
+        for (const subClip of scene.subClips) {
+          if (allowedSubClipIds && !allowedSubClipIds.has(subClip.id)) continue;
+          if (fallbackIds && !fallbackIds.has(subClip.id)) continue;
+          const idempotencyKey = createHash("sha256")
+          .update(force ? `VIDEO_CLIP:${subClip.id}:${randomUUID()}` : `VIDEO_CLIP:${subClip.id}`)
           .digest("hex");
 
-        const existing = force ? null : await prisma.job.findUnique({ where: { idempotencyKey } });
-        if (existing) {
-          sceneJobs.push(existing);
-        } else {
-          await prisma.scene.update({ where: { id: scene.id }, data: { clipStatus: "QUEUED" } });
+          const existing = force ? null : await prisma.job.findUnique({ where: { idempotencyKey } });
+          if (existing) {
+            sceneJobs.push(existing);
+          } else {
+            await prisma.sceneSubClip.update({
+            where: { id: subClip.id },
+            data: { clipStatus: "QUEUED" },
+            });
 
-          const jobId = randomUUID();
-          const job = await prisma.job.create({
+            const jobId = randomUUID();
+            const job = await prisma.job.create({
             data: {
               id: jobId,
               projectId,
               sceneId: scene.id,
+              subClipId: subClip.id,
               type: "VIDEO_CLIP",
               status: "QUEUED",
               maxAttempts: 4,
               idempotencyKey,
             },
-          });
+            });
 
-          await videoQueue.add("video-job", { jobId, projectId, sceneId: scene.id, forceRegenerate: force || undefined });
-          sceneJobs.push(job);
+            await videoQueue.add("video-job", { jobId, projectId, sceneId: scene.id, subClipId: subClip.id, forceRegenerate: force || undefined });
+            sceneJobs.push(job);
+          }
         }
       }
 
@@ -165,7 +230,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         if (existing) {
           sceneJobs.push(existing);
         } else {
-          await prisma.scene.update({ where: { id: scene.id }, data: { audioStatus: "QUEUED" } });
+          await prisma.scene.update({
+            where: { id: scene.id },
+            data: { audioStatus: "QUEUED" },
+          });
 
           const jobId = randomUUID();
           const job = await prisma.job.create({
@@ -191,5 +259,5 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const jobs = jobsPerScene.flat();
 
-  return NextResponse.json({ jobs }, { status: 202 });
+  return NextResponse.json({ jobs, queuedCount: jobs.length }, { status: 202 });
 }

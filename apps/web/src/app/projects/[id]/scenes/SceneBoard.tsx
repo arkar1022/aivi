@@ -88,6 +88,7 @@ import { ScriptStylePicker } from "../../../ScriptStylePicker";
  */
 
 interface SceneTake {
+  subClipId?: string | null;
   id: string;
   kind: string;
   version: number;
@@ -139,6 +140,19 @@ interface SceneCard {
   selectedAudioId?: string | null;
   clipStatus?: string;
   selectedClipId?: string | null;
+  subClips?: Array<{
+    id: string;
+    order: number;
+    durationSec: number;
+    motionPrompt: string;
+    camera: string;
+    imageSource: "SCENE_IMAGE" | "FRESH";
+    imagePrompt: string | null;
+    imageStatus: string | null;
+    selectedImageId: string | null;
+    clipStatus: string;
+    selectedClipId: string | null;
+  }>;
   imageErrorCode?: string | null;
   imageErrorMessage?: string | null;
   imageRetryAfterSec?: number | null;
@@ -1299,7 +1313,7 @@ function SceneCardItem({
     onError(null);
     setClipRetrying(true);
     try {
-      const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/${scene.id}/clip/retry`, {
+      const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/${scene.id}/subclips/${scene.subClips?.[0]?.id}/clip/retry`, {
         method: "POST",
       }, onRateLimitCountdown);
       if (!res.ok) {
@@ -1319,7 +1333,7 @@ function SceneCardItem({
     onError(null);
     setClipSelecting(assetId);
     try {
-      const res = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/clip/select`, {
+      const res = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/subclips/${scene.subClips?.[0]?.id}/clip/select`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ assetId }),
@@ -1341,7 +1355,7 @@ function SceneCardItem({
     onError(null);
     setClipUploading(true);
     try {
-      const presignRes = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/clip/upload`, {
+      const presignRes = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/subclips/${scene.subClips?.[0]?.id}/clip/upload`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename: file.name, mime: file.type || "application/octet-stream" }),
@@ -1387,9 +1401,9 @@ function SceneCardItem({
     audioTakes.find((a) => a.id === scene.selectedAudioId) ?? audioTakes[audioTakes.length - 1] ?? null;
   const subtitleAsset = assets.find((a) => a.kind === "SUBTITLE") ?? null;
 
-  const clipTakes = assets.filter((a) => a.kind === "CLIP");
+  const clipTakes = assets.filter((a) => a.kind === "CLIP" && a.subClipId === scene.subClips?.[0]?.id);
   const selectedClip =
-    clipTakes.find((a) => a.id === scene.selectedClipId) ?? clipTakes[clipTakes.length - 1] ?? null;
+    clipTakes.find((a) => a.id === scene.subClips?.[0]?.selectedClipId) ?? clipTakes[clipTakes.length - 1] ?? null;
 
   useEffect(() => {
     if (!subtitleAsset) {

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sceneSchema } from "@storyreel/core";
-import { prisma } from "@storyreel/db";
+import { Prisma, prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
@@ -14,12 +14,10 @@ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess"
  * is then looked up scoped to that same project id, so an `sid` from
  * another project 404s the same as an unowned project would.
  *
- * Per ARCHITECTURE.md §5's staleness rule (schema.prisma's `model
- * Character` doc comment): editing `voiceover`/`imagePrompt`/
- * `motionPrompt` should mark this scene's downstream image/clip/audio
- * assets `STALE`. Not implemented here -- no `Asset` rows exist until M3,
- * so there is nothing yet to mark stale; a later task adds the cascade
- * once asset generation exists.
+ * Per ARCHITECTURE.md §5's staleness rule, narration edits stale and
+ * deselect audio; image prompt edits stale image + clip; motion/camera edits
+ * stale clips. Existing asset rows remain as reusable takes, while the EDL
+ * is cleared so export cannot silently use media that no longer matches.
  */
 const patchBodySchema = sceneSchema
   .pick({ voiceover: true, imagePrompt: true, motionPrompt: true, camera: true, onScreenText: true })
@@ -45,10 +43,38 @@ export async function PATCH(
     return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
   }
 
+  const current = await prisma.scene.findFirst({
+    where: { id: sceneId, projectId },
+    select: { voiceover: true, imagePrompt: true, motionPrompt: true, camera: true },
+  });
+  if (!current) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+
+  const voiceChanged = parsed.data.voiceover !== undefined && parsed.data.voiceover !== current.voiceover;
+  const imageChanged = parsed.data.imagePrompt !== undefined && parsed.data.imagePrompt !== current.imagePrompt;
+  const motionChanged = (parsed.data.motionPrompt !== undefined && parsed.data.motionPrompt !== current.motionPrompt) ||
+    (parsed.data.camera !== undefined && parsed.data.camera !== current.camera);
+
   try {
-    const scene = await prisma.scene.update({
-      where: { id: sceneId, projectId },
-      data: parsed.data,
+    const scene = await prisma.$transaction(async (tx) => {
+      const updated = await tx.scene.update({
+        where: { id: sceneId, projectId },
+        data: {
+          ...parsed.data,
+          ...(voiceChanged ? { audioStatus: "STALE", selectedAudioId: null } : {}),
+          ...(imageChanged ? { imageStatus: "STALE", selectedImageId: null, clipStatus: "STALE", selectedClipId: null } : {}),
+          ...(motionChanged && !imageChanged ? { clipStatus: "STALE", selectedClipId: null } : {}),
+        },
+      });
+      if (imageChanged) {
+        await tx.sceneSubClip.updateMany({
+          where: { sceneId, imageSource: "SCENE_IMAGE" },
+          data: { clipStatus: "STALE", selectedClipId: null },
+        });
+      }
+      if (voiceChanged || imageChanged || motionChanged) {
+        await tx.project.update({ where: { id: projectId }, data: { edl: Prisma.DbNull } });
+      }
+      return updated;
     });
     return NextResponse.json({ scene });
   } catch {
