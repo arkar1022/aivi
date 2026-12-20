@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildSceneBatchSchema, sceneBatchSceneSchema } from "./sceneBatch";
+import type { SceneBatchScene } from "./sceneBatch";
 
-function validScene(overrides: Partial<ReturnType<typeof baseScene>> = {}) {
+function validScene(overrides: Partial<SceneBatchScene> = {}) {
   return { ...baseScene(), ...overrides };
 }
 
@@ -10,6 +11,7 @@ function baseScene(index = 1) {
     index,
     act: 1,
     duration_sec: 5,
+    sub_clips: [{ order: 1, duration_sec: 5, image_source: "scene_image" as const, image_prompt: null, motion_prompt: "move", camera: "static" as const }],
     characters: ["c1"],
     speaker_slug: null as string | null,
     objects: [] as string[],
@@ -45,10 +47,25 @@ describe("sceneBatchSchema", () => {
     ).toThrow();
   });
 
-  it("rejects duration_sec outside (0, 5]", () => {
+  it("rejects duration_sec outside [1, 30]", () => {
     const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"] });
-    expect(() => schema.parse({ scenes: [validScene({ duration_sec: 5.5 })] })).toThrow();
+    expect(() => schema.parse({ scenes: [validScene({ duration_sec: 31 })] })).toThrow();
     expect(() => schema.parse({ scenes: [validScene({ duration_sec: 0 })] })).toThrow();
+  });
+
+  it("accepts a 12 second scene split into valid sub-clips", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"] });
+    const sub_clips = [4, 4, 4].map((duration_sec, i) => ({ order: i + 1, duration_sec, image_source: i === 2 ? "fresh" as const : "scene_image" as const, image_prompt: i === 2 ? "A fresh view" : null, motion_prompt: "move", camera: "static" as const }));
+    expect(schema.parse({ scenes: [validScene({ duration_sec: 12, sub_clips })] }).scenes[0]?.sub_clips).toHaveLength(3);
+  });
+
+  it("rejects invalid sub-clip bounds, sums, first image source and fresh prompt", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"] });
+    const clips = [{ order: 1, duration_sec: 4, image_source: "scene_image", image_prompt: null, motion_prompt: "m", camera: "static" }, { order: 2, duration_sec: 4, image_source: "fresh", image_prompt: "fresh", motion_prompt: "m", camera: "static" }, { order: 3, duration_sec: 4, image_source: "fresh", image_prompt: "fresh", motion_prompt: "m", camera: "static" }];
+    expect(() => schema.parse({ scenes: [validScene({ duration_sec: 12, sub_clips: [{ ...clips[0]!, duration_sec: 6 }, ...clips.slice(1)] as never })] })).toThrow();
+    expect(() => schema.parse({ scenes: [validScene({ duration_sec: 12, sub_clips: [{ ...clips[0]!, duration_sec: 3 }, ...clips.slice(1)] as never })] })).toThrow();
+    expect(() => schema.parse({ scenes: [validScene({ duration_sec: 12, sub_clips: [{ ...clips[0]!, image_source: "fresh", image_prompt: null }, ...clips.slice(1)] as never })] })).toThrow();
+    expect(() => schema.parse({ scenes: [validScene({ duration_sec: 12, sub_clips: [{ ...clips[0]!, duration_sec: 4 }, { ...clips[1]!, image_prompt: null }, clips[2]!] as never })] })).toThrow();
   });
 
   it("rejects a character slug not in the supplied set", () => {

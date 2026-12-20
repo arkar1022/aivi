@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { shotTypeSchema } from "./scene";
+import { MAX_SUB_CLIPS_PER_SCENE, PROVIDER_CLIP_MAX_SEC, SCENE_MAX_SEC, SUB_CLIP_MIN_SEC } from "../pipeline/sceneTiming";
 
 // Transcribed verbatim from AGENT_PROMPTS.md §3's `scene_batch` JSON schema,
 // plus the server checks that section names: indices exactly the requested
@@ -19,10 +20,21 @@ export const cameraMoveSchema = z.enum([
 ]);
 export type CameraMove = z.infer<typeof cameraMoveSchema>;
 
+export const sceneBatchSubClipSchema = z.object({
+  order: z.number().int(),
+  duration_sec: z.number(),
+  image_source: z.enum(["scene_image", "fresh"]),
+  image_prompt: z.string().nullable(),
+  motion_prompt: z.string(),
+  camera: cameraMoveSchema,
+});
+export type SceneBatchSubClip = z.infer<typeof sceneBatchSubClipSchema>;
+
 export const sceneBatchSceneSchema = z.object({
   index: z.number().int(),
   act: z.number().int(),
   duration_sec: z.number(),
+  sub_clips: z.array(sceneBatchSubClipSchema),
   characters: z.array(z.string()),
   speaker_slug: z.string().nullable(),
   objects: z.array(z.string()),
@@ -82,13 +94,27 @@ export function buildSceneBatchSchema(opts: {
     }
 
     batch.scenes.forEach((scene, index) => {
-      if (!(scene.duration_sec > 0 && scene.duration_sec <= 5)) {
+      if (!(scene.duration_sec >= SUB_CLIP_MIN_SEC && scene.duration_sec <= SCENE_MAX_SEC)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["scenes", index, "duration_sec"],
-          message: `duration_sec must be in (0, 5], got ${scene.duration_sec}`,
+          message: `duration_sec must be in [${SUB_CLIP_MIN_SEC}, ${SCENE_MAX_SEC}], got ${scene.duration_sec}`,
         });
       }
+
+      if (scene.sub_clips.length < 1 || scene.sub_clips.length > MAX_SUB_CLIPS_PER_SCENE) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["scenes", index, "sub_clips"], message: `sub_clips must contain 1..${MAX_SUB_CLIPS_PER_SCENE} entries` });
+      }
+      let subClipTotal = 0;
+      scene.sub_clips.forEach((subClip, subIndex) => {
+        if (subClip.order !== subIndex + 1) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["scenes", index, "sub_clips", subIndex, "order"], message: "sub-clip orders must be contiguous starting at 1" });
+        if (subClip.duration_sec < SUB_CLIP_MIN_SEC || subClip.duration_sec > PROVIDER_CLIP_MAX_SEC) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["scenes", index, "sub_clips", subIndex, "duration_sec"], message: `sub-clip duration_sec must be in [${SUB_CLIP_MIN_SEC}, ${PROVIDER_CLIP_MAX_SEC}]` });
+        subClipTotal += subClip.duration_sec;
+        if (subClip.image_source === "fresh" && !subClip.image_prompt?.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["scenes", index, "sub_clips", subIndex, "image_prompt"], message: "fresh sub-clip requires a non-empty image_prompt" });
+        if (subClip.image_source === "scene_image" && subClip.image_prompt !== null) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["scenes", index, "sub_clips", subIndex, "image_prompt"], message: "scene_image sub-clip image_prompt must be null" });
+      });
+      if (scene.sub_clips[0]?.image_source !== "scene_image") ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["scenes", index, "sub_clips", 0, "image_source"], message: "first sub-clip must use scene_image" });
+      if (Math.abs(subClipTotal - scene.duration_sec) > 0.25) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["scenes", index, "sub_clips"], message: "sub-clip durations must sum to scene duration within 0.25 seconds" });
 
       if (opts.languageCode === "my-MM") {
         const line = scene.voiceover.trim();
