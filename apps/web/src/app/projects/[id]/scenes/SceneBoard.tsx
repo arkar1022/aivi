@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { scriptStyleSchema } from "@storyreel/core/src/schemas/scriptStyle";
+import type { ScriptStyleId } from "@storyreel/core/src/schemas/scriptStyle";
+import { describeApiError, describeProviderFailure, type ApiErrorDetails } from "../../../../lib/userFacingErrors";
+import { ScriptStylePicker } from "../../../ScriptStylePicker";
 
 /**
  * `/projects/:id/scenes` review/edit screen (ARCHITECTURE.md §4.1, §4.3,
@@ -89,6 +93,34 @@ interface SceneTake {
   version: number;
   source: string;
   storageKey: string;
+  /** Which model/engine actually generated this specific take (e.g.
+   * "gemini", "openai", "cloudflare", "myanmar_tts", "edge", "hf_space"),
+   * read from the worker's own `Asset.params.provider`. Null for an older
+   * take persisted before this labelling existed, or an uploaded/manual one. */
+  provider: string | null;
+}
+
+/** Short, human-facing label for a take's `provider` id (which may carry a
+ * `name:credentialId` suffix for DB-credential-backed providers -- see
+ * imageProviders.ts/videoProviders.ts's own `wrapCredential` id scheme).
+ * Falls back to the raw id for anything not explicitly named here, so a
+ * new provider is never silently unlabelled. */
+function providerDisplayName(provider: string | null): string | null {
+  if (!provider) return null;
+  const name = provider.split(":")[0] ?? provider;
+  const labels: Record<string, string> = {
+    gemini: "Gemini",
+    openai: "OpenAI",
+    "openai-image": "OpenAI",
+    cloudflare: "Cloudflare",
+    myanmar_tts: "MyanmarTTS",
+    edge: "edge-tts",
+    hf_space: "Hugging Face",
+    fal: "fal.ai",
+    replicate: "Replicate",
+    mock: "Mock (dev)",
+  };
+  return labels[name] ?? name;
 }
 
 interface SceneCard {
@@ -100,12 +132,22 @@ interface SceneCard {
   durationSec: number;
   camera: string | null;
   onScreenText: string | null;
+  speakerName?: string | null;
   imageStatus?: string;
   selectedImageId?: string | null;
   audioStatus?: string;
   selectedAudioId?: string | null;
   clipStatus?: string;
   selectedClipId?: string | null;
+  imageErrorCode?: string | null;
+  imageErrorMessage?: string | null;
+  imageRetryAfterSec?: number | null;
+  audioErrorCode?: string | null;
+  audioErrorMessage?: string | null;
+  audioRetryAfterSec?: number | null;
+  clipErrorCode?: string | null;
+  clipErrorMessage?: string | null;
+  clipRetryAfterSec?: number | null;
   assets?: SceneTake[];
 }
 
@@ -114,20 +156,170 @@ interface EstimateResponse {
   timeSeconds: number;
 }
 
+interface SceneScriptProgress {
+  completedScenes: number;
+  totalScenes: number;
+  fromScene: number;
+  toScene: number;
+  phase: string;
+}
+
+interface SceneScriptJobSnapshot {
+  id: string;
+  status: string;
+  attempt: number;
+  maxAttempts: number;
+  errorCode: string | null;
+  errorMessage: string | null;
+  progress: SceneScriptProgress | null;
+  sceneCount: number;
+}
+
+interface VideoQuotaAccountSnapshot {
+  label: string;
+  status: string;
+  dailyGpuAllowance: number | null;
+  remainingGpuSeconds: number | null;
+  remainingRuns: number | null;
+  gpuResetAt: string | null;
+  runResetAt: string | null;
+  resetAt: string | null;
+  quotaCheckError: string | null;
+}
+
+type RegeneratableStage = "audio" | "image" | "clip";
+
+async function fetchWithConcurrencyRetry(
+  url: string,
+  init: RequestInit,
+  onCountdown: (seconds: number | null) => void,
+): Promise<Response> {
+  for (let retry = 0; ; retry += 1) {
+    const response = await fetch(url, init);
+    if (response.status !== 429) return response;
+    const data = await response.clone().json().catch(() => null) as ApiErrorDetails | null;
+    if (data?.error !== "RATE_LIMITED" || data.reason !== "concurrent_pipelines" || retry >= 10) return response;
+
+    const waitSeconds = Math.min(60, Math.max(5, data.retryAfterSeconds ?? 30));
+    for (let remaining = waitSeconds; remaining > 0; remaining -= 1) {
+      onCountdown(remaining);
+      await new Promise((resolve) => window.setTimeout(resolve, 1000));
+    }
+    onCountdown(null);
+  }
+}
+
 interface SceneBoardProps {
   projectId: string;
   initialStatus: string;
   initialScenes: SceneCard[];
+  /** False hides nothing but adds a banner: every "Generate images" click
+   * silently no-ops (apps/worker/src/processors/sceneImage.ts's
+   * CHARACTER_NOT_LOCKED skip) until every character is locked, and that
+   * failure mode is otherwise invisible from this page. */
+  allCharactersLocked: boolean;
+  initialScriptJob: SceneScriptJobSnapshot | null;
+  initialScriptStyle: string | null;
+  languageCode: string;
+  videoQuotaAccounts: VideoQuotaAccountSnapshot[];
+  initialImageProvider: string;
+  projectVersion: number;
 }
 
-export function SceneBoard({ projectId, initialStatus, initialScenes }: SceneBoardProps) {
+export function SceneBoard({ projectId, initialStatus, initialScenes, allCharactersLocked, initialScriptJob, initialScriptStyle, languageCode, videoQuotaAccounts, initialImageProvider, projectVersion }: SceneBoardProps) {
   const router = useRouter();
   const [status, setStatus] = useState(initialStatus);
   const [scenes, setScenes] = useState<SceneCard[]>(initialScenes);
+  const [imageProvider, setImageProvider] = useState(initialImageProvider);
+  const [imageProviderVersion, setImageProviderVersion] = useState(projectVersion);
+  const [imageProviderSaving, setImageProviderSaving] = useState(false);
   const [estimate, setEstimate] = useState<EstimateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [rateLimitCountdown, setRateLimitCountdown] = useState<number | null>(null);
   const [approving, setApproving] = useState(false);
+  const [regeneratingScript, setRegeneratingScript] = useState(false);
+  const [scriptJob, setScriptJob] = useState<SceneScriptJobSnapshot | null>(initialScriptJob);
+  const [scriptStyle, setScriptStyle] = useState<ScriptStyleId>(() => scriptStyleSchema.safeParse(initialScriptStyle).data ?? "conversation");
+  const [scriptProgress, setScriptProgress] = useState<SceneScriptProgress | null>(initialScriptJob?.progress ?? null);
   const [generating, setGenerating] = useState(false);
+  const [generatingAll, setGeneratingAll] = useState(false);
+  const [regeneratingStage, setRegeneratingStage] = useState<RegeneratableStage | null>(null);
+  // True while a "Generate everything" run is in flight: the SSE handler
+  // below uses it to auto-fire the "clip" stage for a scene the moment that
+  // scene's own image succeeds (clips can't start before their image is
+  // ready -- apps/worker/src/processors/videoClip.ts's own
+  // SCENE_IMAGE_NOT_READY skip -- so "simultaneous" here means "images and
+  // audio start together, clips follow each scene's image automatically"
+  // rather than one combined call that would silently skip every clip).
+  // A plain boolean ref, not state: the SSE handler reads it from a closure
+  // that's set up once per mount, so a `let` captured by `useState`'s value
+  // would go stale after the first render.
+  const autoChainClipsRef = useRef(false);
+  // Tracks which scenes have had their dependent clip request queued during
+  // this run. It prevents duplicate image events from enqueueing duplicate
+  // clips and lets the chain end after every image/clip reaches a terminal state.
+  const clipChainRequestedRef = useRef(new Set<string>());
+  // Keeps the long-lived SSE subscription below out of its dependency
+  // array (so it doesn't tear down and reconnect on every router.refresh()
+  // -- those happen often during a generate run) while still reading
+  // current scene data for the FAILED error message.
+  const scenesRef = useRef(scenes);
+  useEffect(() => {
+    scenesRef.current = scenes;
+  }, [scenes]);
+
+  // Bug fix: this board seeds `status`/`scenes` from props at mount and
+  // never re-syncs them. Every mutation here calls `router.refresh()`,
+  // which re-runs the server component and passes fresh `initialStatus`/
+  // `initialScenes` props -- but a plain `useState(initialScenes)` only
+  // reads its argument on the very first render, so none of those refreshes
+  // were ever reaching the screen: image/audio/clip status, new takes, and
+  // (the empty-board case below) newly-created scenes all looked frozen no
+  // matter how long the real job behind them ran. This is almost certainly
+  // the actual root cause of "I click a button and nothing happens" for
+  // every generate/retry/select action on this page.
+  useEffect(() => {
+    setScenes(initialScenes);
+  }, [initialScenes]);
+  useEffect(() => {
+    setStatus(initialStatus);
+  }, [initialStatus]);
+  useEffect(() => {
+    setScriptJob(initialScriptJob);
+    setScriptProgress(initialScriptJob?.progress ?? null);
+    if (initialScriptJob?.status === "FAILED") {
+      setError(initialScriptJob.errorMessage || "Scene script generation failed. You can retry it.");
+    }
+  }, [initialScriptJob]);
+  useEffect(() => {
+    setScriptStyle(scriptStyleSchema.safeParse(initialScriptStyle).data ?? "conversation");
+  }, [initialScriptStyle]);
+
+  // Bug fix: landing here (e.g. via the new "Continue to scene review"
+  // link on /characters) while the SCENE_SCRIPT job that creates these
+  // rows is still running rendered a permanently empty board -- no scene
+  // list, no "Generate images" button (both gated on `scenes.length > 0`),
+  // no error, nothing. The SSE effect below already listens for
+  // SCENE_IMAGE/TTS/VIDEO_CLIP; it now also refreshes on SCENE_SCRIPT, and
+  // this polls as a fallback for the same race StoryReview.tsx's approve
+  // flow had (a fast job finishing before the EventSource subscription
+  // even attaches).
+  useEffect(() => {
+    if (scenes.length > 0) return;
+    const interval = setInterval(() => router.refresh(), 2000);
+    return () => clearInterval(interval);
+  }, [scenes.length, router]);
+
+  const hasQueuedWork = scenes.some((scene) =>
+    [scene.imageStatus, scene.audioStatus, scene.clipStatus].some((value) =>
+      value === "QUEUED" || value === "RUNNING",
+    ),
+  );
+  useEffect(() => {
+    if (!hasQueuedWork) return;
+    const interval = setInterval(() => router.refresh(), 1800);
+    return () => clearInterval(interval);
+  }, [hasQueuedWork, router]);
 
   const fetchEstimate = useCallback(async () => {
     const res = await fetch(`/api/projects/${projectId}/estimate`);
@@ -140,21 +332,92 @@ export function SceneBoard({ projectId, initialStatus, initialScenes }: SceneBoa
     void fetchEstimate();
   }, [fetchEstimate, status]);
 
-  // Same "project-wide, not per-scene" SSE refresh as `CharacterBoard.tsx`:
-  // the payload carries no per-scene id, only `type: "SCENE_IMAGE"` /
-  // `type: "TTS"` / `type: "VIDEO_CLIP"` (apps/worker/src/processors/
-  // videoClip.ts / ttsFitCheck.ts), so any finished SCENE_IMAGE, TTS or
-  // VIDEO_CLIP job refreshes the whole board.
+  // Project-wide SSE refresh, same convention as `CharacterBoard.tsx`.
+  // SCENE_IMAGE/TTS/VIDEO_CLIP messages DO carry the job's own `sceneId`
+  // (apps/worker/src/processors/sceneImage.ts, ttsFitCheck.ts, videoClip.ts
+  // each call `publisher.publishJobProgress({ ..., sceneId })`, and
+  // `JobProgressMessage`'s `[key: string]: unknown` index signature passes
+  // it straight through the Redis/SSE pipe) -- used below to auto-fire the
+  // clip stage for exactly the scene whose image just became ready, and to
+  // name which scene failed in the error banner.
   useEffect(() => {
     const source = new EventSource(`/api/projects/${projectId}/events`);
     source.onmessage = (event) => {
-      let message: { type?: string; status?: string };
+      let message: {
+        type?: string;
+        status?: string;
+        sceneId?: string;
+        progress?: SceneScriptProgress;
+        errorCode?: string;
+        errorMessage?: string;
+        retryAfterSec?: number;
+      };
       try {
         message = JSON.parse(event.data);
       } catch {
         return;
       }
-      if (message.type !== "SCENE_IMAGE" && message.type !== "TTS" && message.type !== "VIDEO_CLIP") return;
+      if (
+        message.type !== "SCENE_IMAGE" &&
+        message.type !== "TTS" &&
+        message.type !== "VIDEO_CLIP" &&
+        // The empty-board case above: scenes don't exist until this job
+        // succeeds, so its own SUCCEEDED/FAILED message has to refresh the
+        // board too, not just the per-asset job types.
+        message.type !== "SCENE_SCRIPT"
+      )
+        return;
+
+      if (message.type === "SCENE_SCRIPT" && message.progress) {
+        setScriptProgress(message.progress);
+        setScriptJob((current) => current ? { ...current, status: "RUNNING", progress: message.progress! } : current);
+      }
+
+      if (message.status === "SUCCEEDED" && message.type === "SCENE_IMAGE" && autoChainClipsRef.current && message.sceneId) {
+        const sceneId = message.sceneId;
+        if (!clipChainRequestedRef.current.has(sceneId)) {
+          clipChainRequestedRef.current.add(sceneId);
+          void (async () => {
+            const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/run`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              // A script/image regeneration leaves an old successful clip job
+              // under the base idempotency key. Force a new clip for this new
+              // image instead of reusing that completed job and leaving the
+              // scene visibly STALE.
+              body: JSON.stringify({ stages: ["clip"], ids: [sceneId], force: true }),
+            }, setRateLimitCountdown);
+            if (!res.ok) {
+              const data = await res.json().catch(() => null) as ApiErrorDetails | null;
+              setError(describeApiError(data, res.status));
+              return;
+            }
+            router.refresh();
+          })().catch(() => setError("Network error while queuing a scene clip."));
+        }
+      }
+
+      if (message.status === "FAILED") {
+        if (message.type === "SCENE_SCRIPT") {
+          setRegeneratingScript(false);
+          setScriptJob((current) => current ? { ...current, status: "FAILED" } : current);
+          setStatus("SCENES_READY");
+          setError("The script could not be regenerated. Your previous scenes and media are unchanged; please try again.");
+        } else {
+          const stage = message.type === "SCENE_IMAGE" ? "image" : message.type === "TTS" ? "voiceover" : "motion clip";
+          const sceneNumber = scenesRef.current.find((s) => s.id === message.sceneId)?.index;
+          const detail = describeProviderFailure(stage, message.errorCode, message.errorMessage, message.retryAfterSec);
+          setError(`${sceneNumber ? `Scene ${sceneNumber}: ` : ""}${detail}`);
+        }
+      }
+
+      if (message.type === "SCENE_SCRIPT" && message.status === "SUCCEEDED") {
+        setRegeneratingScript(false);
+        setScriptJob((current) => current ? { ...current, status: "SUCCEEDED" } : current);
+        setStatus("SCENES_READY");
+        setError(null);
+      }
+
       if (message.status === "SUCCEEDED" || message.status === "FAILED") {
         router.refresh();
       }
@@ -172,7 +435,7 @@ export function SceneBoard({ projectId, initialStatus, initialScenes }: SceneBoa
       const res = await fetch(`/projects/${projectId}/scenes/approve`, { method: "POST" });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
-        setError(data?.error ?? `Request failed: ${res.status}`);
+        setError(describeApiError(data, res.status));
         return;
       }
       setStatus("SCENES_READY");
@@ -185,60 +448,523 @@ export function SceneBoard({ projectId, initialStatus, initialScenes }: SceneBoa
 
   async function handleGenerateImages() {
     setError(null);
+    // Scope this to scenes that still need an image, not every scene in the
+    // project -- `force: true` bypasses the server's own idempotency-key
+    // dedupe (needed to retry a FAILED scene), so sending every scene's id
+    // would also blow away already-SUCCEEDED images (and, via the auto-chain
+    // below, their already-successful motion clips too) on every click.
+    const idsNeeded = scenes.filter((s) => s.imageStatus !== "SUCCEEDED").map((s) => s.id);
+    if (idsNeeded.length === 0) return;
     setGenerating(true);
+    autoChainClipsRef.current = true;
+    clipChainRequestedRef.current = new Set<string>();
     try {
-      const res = await fetch(`/api/projects/${projectId}/scenes/run`, {
+      const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stages: ["image"] }),
-      });
+        body: JSON.stringify({ stages: ["image"], ids: idsNeeded, force: true }),
+      }, setRateLimitCountdown);
       if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        setError(data?.error ?? `Request failed: ${res.status}`);
+        const data = await res.json().catch(() => null) as ApiErrorDetails | null;
+        setError(describeApiError(data, res.status));
+        autoChainClipsRef.current = false;
         return;
       }
+      const queued = await res.clone().json().catch(() => null) as {
+        jobs?: { sceneId?: string | null; type?: string }[];
+      } | null;
+      const queuedImageIds = new Set((queued?.jobs ?? [])
+        .filter((job) => job.type === "SCENE_IMAGE" && job.sceneId)
+        .map((job) => job.sceneId as string));
+      setScenes((current) => current.map((scene) => queuedImageIds.has(scene.id)
+        ? { ...scene, imageStatus: "QUEUED", clipStatus: "STALE" }
+        : scene));
       router.refresh();
-    } catch {
-      setError("Network error — please try again.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error — please try again.");
+      autoChainClipsRef.current = false;
     } finally {
       setGenerating(false);
     }
   }
 
-  return (
-    <section>
-      {error && <p role="alert">{error}</p>}
+  async function handleImageProviderChange(next: string) {
+    const previous = imageProvider;
+    setImageProvider(next);
+    setImageProviderSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${projectId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageProvider: next, version: imageProviderVersion }),
+      });
+      if (!res.ok) {
+        setImageProvider(previous);
+        const data = await res.json().catch(() => null) as ApiErrorDetails | null;
+        setError(describeApiError(data, res.status));
+        return;
+      }
+      const data = (await res.json()) as { project: { version: number } };
+      setImageProviderVersion(data.project.version);
+    } catch {
+      setImageProvider(previous);
+      setError("Network error while saving the image model choice — please try again.");
+    } finally {
+      setImageProviderSaving(false);
+    }
+  }
 
-      {estimate && (
-        <p>
-          Estimated cost: ${estimate.costUsd.toFixed(2)} · Estimated time: {estimate.timeSeconds}s
+  async function handleRegenerateAll(stage: RegeneratableStage) {
+    const labels: Record<RegeneratableStage, string> = {
+      audio: "voiceovers",
+      image: "images (motion clips will follow each finished image)",
+      clip: "motion clips",
+    };
+    if (!window.confirm(`Regenerate all ${labels[stage]} for this project? This creates new media and may use provider quota.`)) return;
+
+    setError(null);
+    setRegeneratingStage(stage);
+    if (stage === "image") {
+      autoChainClipsRef.current = true;
+      clipChainRequestedRef.current = new Set<string>();
+    }
+    try {
+      const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stages: [stage], force: true }),
+      }, setRateLimitCountdown);
+      if (!res.ok) {
+        const data = await res.json().catch(() => null) as ApiErrorDetails | null;
+        setError(describeApiError(data, res.status));
+        if (stage === "image") autoChainClipsRef.current = false;
+        return;
+      }
+      router.refresh();
+    } catch {
+      setError("Network error — please try again.");
+      if (stage === "image") autoChainClipsRef.current = false;
+    } finally {
+      setRegeneratingStage(null);
+    }
+  }
+
+  async function handleRegenerateScript() {
+    const confirmed = window.confirm(
+      "Rewrite the script and scene prompts? Existing selected images, voiceovers, clips, and the editor timeline will be marked out of date; you can regenerate them afterward.",
+    );
+    if (!confirmed) return;
+    setError(null);
+    setRegeneratingScript(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/scenes/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: true, tone: scriptStyle }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setError(describeApiError(data, res.status));
+        setRegeneratingScript(false);
+        return;
+      }
+      setStatus("GENERATING");
+    } catch {
+      setRegeneratingScript(false);
+      setError("Network error — please try again.");
+    }
+  }
+
+  async function handleRetrySceneScript() {
+    setError(null);
+    setRegeneratingScript(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/scenes/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: false, tone: scriptStyle }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setError(describeApiError(data, res.status));
+        setRegeneratingScript(false);
+        return;
+      }
+      if (data?.job) {
+        setScriptJob({
+          ...data.job,
+          progress: null,
+          sceneCount: initialScriptJob?.sceneCount ?? 0,
+        });
+      }
+      setScriptProgress(null);
+      router.refresh();
+    } catch {
+      setError("Network error while retrying scene generation.");
+      setRegeneratingScript(false);
+    }
+  }
+
+  // "Generate everything": images and voiceovers start together (they're
+  // independent of each other), and each scene's clip auto-starts the
+  // moment that scene's own image finishes (clips can't run before their
+  // image is ready -- see autoChainClipsRef's own comment above). Turning
+  // autoChainClipsRef off once every scene reaches a terminal clip state
+  // (SUCCEEDED/FAILED/no clip needed) avoids auto-firing clips forever on
+  // a board you've come back to after everything already finished.
+  async function handleGenerateEverything() {
+    setError(null);
+    // Scope image/audio each to scenes that still need THAT stage, not every
+    // scene in the project. `force: true` bypasses the server's own
+    // idempotency-key dedupe (needed to retry a FAILED scene after a script
+    // regeneration), so a shared `ids` list across both stages would either
+    // miss a scene that only needs one of them, or -- if left unscoped
+    // entirely -- blow away already-SUCCEEDED images/audio (and, via the
+    // auto-chain below, their already-successful motion clips too) on every
+    // click, which is what "Generate everything" clicked a second time after
+    // a partial failure used to do.
+    const imageIds = scenes.filter((s) => s.imageStatus !== "SUCCEEDED").map((s) => s.id);
+    const audioIds = scenes.filter((s) => s.audioStatus !== "SUCCEEDED").map((s) => s.id);
+    if (imageIds.length === 0 && audioIds.length === 0) return;
+    setGeneratingAll(true);
+    autoChainClipsRef.current = true;
+    clipChainRequestedRef.current = new Set<string>();
+    try {
+      const requests = [
+        imageIds.length > 0
+          ? fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/run`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ stages: ["image"], ids: imageIds, force: true }),
+            }, setRateLimitCountdown)
+          : null,
+        audioIds.length > 0
+          ? fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/run`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ stages: ["audio"], ids: audioIds, force: true }),
+            }, setRateLimitCountdown)
+          : null,
+      ];
+      const [imageRes, audioRes] = await Promise.all(requests);
+      const failedRes = [imageRes, audioRes].find((r) => r && !r.ok);
+      if (failedRes) {
+        const data = await failedRes.json().catch(() => null) as ApiErrorDetails | null;
+        setError(describeApiError(data, failedRes.status));
+        autoChainClipsRef.current = false;
+        return;
+      }
+
+      const queuedJobs: { sceneId?: string | null; type?: string }[] = [];
+      for (const r of [imageRes, audioRes]) {
+        if (!r) continue;
+        const data = await r.clone().json().catch(() => null) as { jobs?: typeof queuedJobs } | null;
+        queuedJobs.push(...(data?.jobs ?? []));
+      }
+      setScenes((current) => current.map((scene) => {
+        const imageQueued = queuedJobs.some((job) => job.sceneId === scene.id && job.type === "SCENE_IMAGE");
+        const audioQueued = queuedJobs.some((job) => job.sceneId === scene.id && job.type === "TTS");
+        return {
+          ...scene,
+          ...(imageQueued ? { imageStatus: "QUEUED", clipStatus: "STALE" } : {}),
+          ...(audioQueued ? { audioStatus: "QUEUED" } : {}),
+        };
+      }));
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error — please try again.");
+      autoChainClipsRef.current = false;
+    } finally {
+      setGeneratingAll(false);
+    }
+  }
+
+  const imagesDone = scenes.filter((s) => s.imageStatus === "SUCCEEDED").length;
+  const audioDone = scenes.filter((s) => s.audioStatus === "SUCCEEDED").length;
+  const clipsDone = scenes.filter((s) => s.clipStatus === "SUCCEEDED").length;
+  const fallbackMotionSceneCount = scenes.filter((scene) => {
+    const selected = scene.assets?.find((asset) => asset.id === scene.selectedClipId);
+    return selected?.kind === "CLIP" && selected.source === "FALLBACK";
+  }).length;
+  const knownQuotaResets = videoQuotaAccounts
+    .filter((account) => account.status === "QUOTA_EXHAUSTED")
+    .map((account) => account.resetAt)
+    .filter((reset): reset is string => reset !== null)
+    .map((reset) => new Date(reset).getTime())
+    .filter(Number.isFinite);
+  const automaticMotionRetryAt = knownQuotaResets.length > 0
+    ? new Date(Math.max(...knownQuotaResets) + 60_000)
+    : null;
+  const anyFailed = scenes.some((s) => s.imageStatus === "FAILED" || s.audioStatus === "FAILED" || s.clipStatus === "FAILED");
+  const everythingDone = scenes.length > 0 && imagesDone === scenes.length && audioDone === scenes.length && clipsDone === scenes.length;
+  const totalStageCount = scenes.length * 3;
+  const completedStageCount = imagesDone + audioDone + clipsDone;
+  const savedImageScenes = scenes.filter((s) => s.assets?.some((a) => a.kind === "SCENE_IMAGE")).length;
+  const savedAudioScenes = scenes.filter((s) => s.assets?.some((a) => a.kind === "AUDIO")).length;
+  const savedClipScenes = scenes.filter((s) => s.assets?.some((a) => a.kind === "CLIP")).length;
+  const hasReusableStaleTakes = scenes.some((s) =>
+    (s.imageStatus === "STALE" && (s.assets?.some((a) => a.kind === "SCENE_IMAGE") ?? false)) ||
+    (s.audioStatus === "STALE" && (s.assets?.some((a) => a.kind === "AUDIO") ?? false)) ||
+    (s.clipStatus === "STALE" && (s.assets?.some((a) => a.kind === "CLIP") ?? false)),
+  );
+
+  useEffect(() => {
+    if (scenes.length === 0) return;
+    const terminalImages = scenes.filter((s) => s.imageStatus === "SUCCEEDED" || s.imageStatus === "FAILED");
+    if (terminalImages.length !== scenes.length) return;
+    const readyImageCount = scenes.filter((s) => s.imageStatus === "SUCCEEDED").length;
+    if (clipChainRequestedRef.current.size !== readyImageCount) return;
+    const requestedClipsTerminal = [...clipChainRequestedRef.current].every((sceneId) => {
+      const scene = scenes.find((item) => item.id === sceneId);
+      return scene?.clipStatus === "SUCCEEDED" || scene?.clipStatus === "FAILED";
+    });
+    if (requestedClipsTerminal) autoChainClipsRef.current = false;
+  }, [scenes]);
+
+  return (
+    <section className="scene-board">
+      <ScriptStylePicker
+        value={scriptStyle}
+        onChange={setScriptStyle}
+        languageCode={languageCode}
+        disabled={regeneratingScript || scriptJob?.status === "QUEUED" || scriptJob?.status === "RUNNING"}
+      />
+      {error && !(scenes.length === 0 && scriptJob?.status === "FAILED") && <p className="notice notice-error" role="alert">{error}</p>}
+      {rateLimitCountdown !== null && (
+        <p className="notice notice-info" role="status" aria-live="polite">
+          StoryReel’s simultaneous-project limit is full. This is not an API token or image-credit error. Retrying automatically in {rateLimitCountdown}s…
         </p>
       )}
 
-      {scenes.length > 0 && (
-        <button type="button" onClick={handleGenerateImages} disabled={generating}>
-          {generating ? "Generating…" : "Generate images"}
-        </button>
+      {estimate && (
+        <p className="scene-estimate">
+          Estimated project cost: ${estimate.costUsd.toFixed(2)} · Media estimate: {estimate.timeSeconds}s for images and clips
+        </p>
+      )}
+
+      {scenes.length === 0 && (
+        <div className={`scene-script-card ${scriptJob?.status === "FAILED" ? "is-failed" : ""}`} role="status" aria-live="polite">
+          <div className="scene-script-icon" aria-hidden="true">{scriptJob?.status === "FAILED" ? "!" : scriptJob?.status === "QUEUED" || scriptJob?.status === "RUNNING" ? <span className="spinner" /> : "✦"}</div>
+          <div className="scene-script-content">
+            <div className="scene-script-title-row">
+              <div>
+                <p className="eyebrow">Scene script</p>
+                <h2>{scriptJob?.status === "FAILED" ? "Scene generation stopped" : scriptJob?.status === "QUEUED" || scriptJob?.status === "RUNNING" ? "Writing your scenes" : "Prepare scenes from your story"}</h2>
+              </div>
+              <span className={`story-job-pill ${scriptJob?.status === "FAILED" ? "is-failed" : scriptJob?.status === "RUNNING" ? "is-running" : ""}`}>{scriptJob?.status ?? "Not started"}</span>
+            </div>
+            <p className="scene-script-description">
+              {scriptJob?.status === "QUEUED" ? "Your scene plan is waiting for a worker." : scriptJob?.status === "RUNNING" ? "The AI is writing the scene-by-scene narration and visual prompts. A long script may take a couple of minutes." : scriptJob?.status === "FAILED" ? "The scene script could not be completed. The saved error is shown below so you can retry." : "This creates your narration, scene descriptions, image prompts, and motion directions."}
+            </p>
+            {(scriptJob?.status === "QUEUED" || scriptJob?.status === "RUNNING") && (
+              <>
+                <div className="scene-script-progress-track"><span className={scriptJob.status === "QUEUED" || !scriptProgress || scriptProgress.phase === "writing" ? "is-indeterminate" : ""} style={scriptProgress?.phase === "complete" ? { width: `${Math.max(6, (scriptProgress.completedScenes / Math.max(1, scriptProgress.totalScenes)) * 100)}%` } : undefined} /></div>
+                <div className="scene-script-progress-meta">
+                  <span>{scriptProgress ? scriptProgress.phase === "complete" ? `Prepared ${scriptProgress.completedScenes} of ${scriptProgress.totalScenes} scenes` : `Writing scenes ${scriptProgress.fromScene}–${scriptProgress.toScene} of ${scriptProgress.totalScenes}` : `Preparing ${scriptJob.sceneCount} scenes`}</span>
+                  <span>Updates automatically</span>
+                </div>
+              </>
+            )}
+            {scriptJob?.status === "FAILED" && (
+              <div className="story-job-error" role="alert">
+                <strong>What happened</strong>
+                <p>{scriptJob.errorMessage || error || "The worker stopped before the scene script was saved."}</p>
+                {scriptJob.errorCode && <small>Error code: {scriptJob.errorCode}</small>}
+              </div>
+            )}
+            {scriptJob?.status === "FAILED" || !scriptJob ? (
+              <button className="button button-primary" type="button" onClick={handleRetrySceneScript} disabled={regeneratingScript}>
+                {regeneratingScript ? <><span className="spinner" /> Starting…</> : scriptJob?.status === "FAILED" ? "Retry scene generation" : "Generate scene script"}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      )}
+
+      {scenes.length > 0 && !allCharactersLocked && (
+        <p className="notice notice-error" role="alert">
+          One or more characters aren't locked yet, so image generation will silently do nothing for scenes that use
+          them. <a href={`/projects/${projectId}/characters`}>Go lock them first →</a>
+        </p>
+      )}
+
+      {fallbackMotionSceneCount > 0 && (
+        <div className="notice notice-warning" role="status">
+          <strong>{fallbackMotionSceneCount} motion clips are pan/zoom fallbacks.</strong>
+          <p>The video provider could not make AI motion for those scenes, so StoryReel used a still-image movement fallback. Hugging Face reports GPU quota per account, even when all accounts use the same Space; cloning the Space would not add quota.</p>
+          <p>StoryReel has queued one automatic retry for each fallback clip{automaticMotionRetryAt ? ` after ${automaticMotionRetryAt.toLocaleString()} (${Intl.DateTimeFormat().resolvedOptions().timeZone})` : " once the listed account quotas reset"}. The fallback remains selected until a generated motion clip succeeds.</p>
+          {videoQuotaAccounts.length > 0 ? (
+            <ul className="quota-account-list">
+              {videoQuotaAccounts.map((account) => {
+                const exhausted = account.status === "QUOTA_EXHAUSTED";
+                const reset = account.resetAt ?? account.gpuResetAt ?? account.runResetAt;
+                return (
+                  <li key={account.label}>
+                    <strong>{account.label}:</strong>{" "}
+                    {account.quotaCheckError === "HF_QUOTA_PERMISSION_REQUIRED"
+                      ? "quota details unavailable; this token needs Hugging Face billing usage read permission."
+                      : account.remainingGpuSeconds !== null
+                        ? `${Math.floor(account.remainingGpuSeconds)} of ${account.dailyGpuAllowance ?? "unknown"} daily GPU seconds and ${account.remainingRuns ?? "unknown"} runs remaining.`
+                        : `status ${account.status.toLowerCase().replaceAll("_", " ")}.`}{" "}
+                    {exhausted
+                      ? reset
+                        ? `Retry after ${new Date(reset).toLocaleString()} (${Intl.DateTimeFormat().resolvedOptions().timeZone}).`
+                        : "Hugging Face has not supplied a reset time yet."
+                      : account.remainingGpuSeconds !== null && account.remainingGpuSeconds < 60
+                        ? `Current allowance is low; next reset ${reset ? new Date(reset).toLocaleString() : "time not reported"}.`
+                        : "Available to try now."}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p>Hugging Face did not report an exact reset time. Retry the motion clips when account quota becomes available.</p>
+          )}
+        </div>
       )}
 
       {scenes.length > 0 && (
-        <ol>
-          {scenes.map((scene) => (
-            <SceneCardItem
-              key={scene.id}
-              projectId={projectId}
-              scene={scene}
-              onSaved={(updated) =>
-                setScenes((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)))
-              }
-              onError={setError}
-            />
-          ))}
-        </ol>
+        <div className="scene-progress-card" aria-live="polite">
+          <div className="scene-progress-copy">
+            <strong>{hasQueuedWork ? "Your scenes are being made" : everythingDone ? "Your scenes are ready" : "Scene generation progress"}</strong>
+            <span>{completedStageCount} of {totalStageCount} steps complete</span>
+          </div>
+          <progress className="scene-progress-bar" value={completedStageCount} max={totalStageCount} aria-label="Scene generation progress" />
+          <div className="scene-progress-counts">
+            <span>Images {imagesDone}/{scenes.length}</span>
+            <span>Voiceovers {audioDone}/{scenes.length}</span>
+            <span>Motion clips {clipsDone}/{scenes.length}</span>
+          </div>
+          {hasReusableStaleTakes && (
+            <p className="scene-saved-takes-note">
+              Saved takes are available to reuse: images {savedImageScenes}/{scenes.length}, voiceovers {savedAudioScenes}/{scenes.length}, motion clips {savedClipScenes}/{scenes.length}. A script change marked them stale; choose a saved take below to approve it for this version.
+            </p>
+          )}
+          {autoChainClipsRef.current && clipsDone < scenes.length && <p>Motion clips start automatically after each image is ready.</p>}
+        </div>
+      )}
+
+      {anyFailed && (
+        <p className="notice notice-error" role="alert">
+          One or more scenes failed to generate — find the ones showing "FAILED" below and click their Retry button.
+          Still failing after a retry usually means a provider credential issue; check{" "}
+          <a href="/admin/credentials">Credentials</a>.
+        </p>
+      )}
+
+      {everythingDone && (
+        <div className="notice notice-success scene-next-step">
+          <span>Every scene has an image, voiceover, and motion clip. Your video is ready to edit.</span>
+          <a className="button button-primary" href={`/projects/${projectId}/editor`}>Continue to editor <span aria-hidden="true">→</span></a>
+        </div>
+      )}
+
+      {scenes.length > 0 && (
+        <label className="field image-provider-field">
+          Image model
+          <select
+            value={imageProvider}
+            disabled={imageProviderSaving || hasQueuedWork}
+            onChange={(e) => void handleImageProviderChange(e.target.value)}
+          >
+            <option value="auto">Auto (free Cloudflare model first, OpenAI when character consistency needs it)</option>
+            <option value="openai">Always OpenAI (consistent look across every image, no free tier)</option>
+          </select>
+          <span className="field-hint">
+            Applies to every image generated after this change — images already generated keep their original model.
+          </span>
+        </label>
+      )}
+
+      {scenes.length > 0 && (
+        <div className="scene-toolbar">
+        <button className="button button-primary" type="button" onClick={handleGenerateEverything} disabled={generatingAll || generating || hasQueuedWork || everythingDone || !allCharactersLocked}>
+          {generatingAll ? "Queueing images and voiceovers…" : everythingDone ? "Everything generated" : "Generate everything (images + voiceovers, then clips)"}
+        </button>
+        <button className="button button-secondary" type="button" onClick={handleGenerateImages} disabled={generating || generatingAll || hasQueuedWork || !allCharactersLocked}>
+          {generating ? "Generating…" : "Generate images + motion clips (no voiceover)"}
+        </button>
+        <button className="button button-secondary" type="button" onClick={() => void handleRegenerateScript()} disabled={regeneratingScript || generating || generatingAll || hasQueuedWork}>
+          {regeneratingScript ? "Rewriting script…" : "Regenerate script"}
+        </button>
+        {regeneratingScript && <span className="scene-working-label"><span className="spinner" aria-hidden="true" /> Rewriting narration and scene prompts…</span>}
+        {hasQueuedWork && <span className="scene-working-label"><span className="spinner" aria-hidden="true" /> Working on your scenes…</span>}
+        </div>
+      )}
+
+      {scenes.length > 0 && (
+        <details className="scene-bulk-tools">
+          <summary>Regenerate all media by type</summary>
+          <p>Each action replaces only that type. New images automatically start their own motion clip when ready.</p>
+          <div className="scene-bulk-actions">
+            <button className="button button-secondary" type="button" onClick={() => void handleRegenerateAll("audio")} disabled={Boolean(regeneratingStage) || hasQueuedWork}>
+              {regeneratingStage === "audio" ? "Starting voiceovers…" : "Regenerate all voiceovers"}
+            </button>
+            <button className="button button-secondary" type="button" onClick={() => void handleRegenerateAll("image")} disabled={Boolean(regeneratingStage) || hasQueuedWork || !allCharactersLocked}>
+              {regeneratingStage === "image" ? "Starting images…" : "Regenerate all images"}
+            </button>
+            <button className="button button-secondary" type="button" onClick={() => void handleRegenerateAll("clip")} disabled={Boolean(regeneratingStage) || hasQueuedWork}>
+              {regeneratingStage === "clip" ? "Starting motion clips…" : "Regenerate all motion clips"}
+            </button>
+          </div>
+        </details>
+      )}
+
+      {scenes.length > 0 && (
+        <div className="scene-layout">
+          <nav className="scene-sidenav" aria-label="Jump to scene">
+            <p className="scene-sidenav-heading">Scenes</p>
+            <ol className="scene-sidenav-list">
+              {scenes.map((scene) => {
+                const snippet = scene.voiceover?.trim() ?? "";
+                const statusDotClass = (value: string | undefined) =>
+                  value === "QUEUED" || value === "RUNNING" ? "status-running" : `status-${(value ?? "pending").toLowerCase()}`;
+                return (
+                  <li key={scene.id}>
+                    <a className="scene-sidenav-item" href={`#scene-${scene.index}`}>
+                      <span className="scene-sidenav-title">Scene {String(scene.index).padStart(2, "0")}</span>
+                      {snippet && (
+                        <span className="scene-sidenav-snippet">
+                          {snippet.slice(0, 44)}
+                          {snippet.length > 44 ? "…" : ""}
+                        </span>
+                      )}
+                      <span className="scene-sidenav-dots">
+                        <span className={`status-dot ${statusDotClass(scene.imageStatus)}`} title={`Image: ${scene.imageStatus ?? "PENDING"}`} />
+                        <span className={`status-dot ${statusDotClass(scene.audioStatus)}`} title={`Voiceover: ${scene.audioStatus ?? "PENDING"}`} />
+                        <span className={`status-dot ${statusDotClass(scene.clipStatus)}`} title={`Motion clip: ${scene.clipStatus ?? "PENDING"}`} />
+                      </span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ol>
+          </nav>
+
+          <ol className="scene-list">
+            {scenes.map((scene) => (
+              <SceneCardItem
+                key={scene.id}
+                projectId={projectId}
+                scene={scene}
+                onSaved={(updated) =>
+                  setScenes((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)))
+                }
+                onError={setError}
+                onRateLimitCountdown={setRateLimitCountdown}
+                onImageGenerationStarted={(sceneId) => {
+                  autoChainClipsRef.current = true;
+                  clipChainRequestedRef.current.delete(sceneId);
+                }}
+              />
+            ))}
+          </ol>
+        </div>
       )}
 
       {status === "CHARACTERS_READY" && scenes.length > 0 && (
-        <button type="button" onClick={handleApproveScenes} disabled={approving}>
+        <button className="button button-primary" type="button" onClick={handleApproveScenes} disabled={approving}>
           {approving ? "Approving…" : "Approve scenes"}
         </button>
       )}
@@ -251,11 +977,15 @@ function SceneCardItem({
   scene,
   onSaved,
   onError,
+  onRateLimitCountdown,
+  onImageGenerationStarted,
 }: {
   projectId: string;
   scene: SceneCard;
   onSaved: (updated: Pick<SceneCard, "id" | "voiceover" | "imagePrompt" | "motionPrompt">) => void;
   onError: (message: string | null) => void;
+  onRateLimitCountdown: (seconds: number | null) => void;
+  onImageGenerationStarted: (sceneId: string) => void;
 }) {
   const router = useRouter();
   const [voiceover, setVoiceover] = useState(scene.voiceover);
@@ -284,6 +1014,21 @@ function SceneCardItem({
     motionPrompt: scene.motionPrompt,
   });
 
+  // Scene script regeneration preserves scene IDs, so React keeps each card
+  // mounted across router.refresh(). Refresh the editable drafts when the
+  // server supplies a newly generated script; otherwise the textarea keeps
+  // showing the pre-regeneration useState value indefinitely.
+  useEffect(() => {
+    setVoiceover(scene.voiceover);
+    setImagePrompt(scene.imagePrompt);
+    setMotionPrompt(scene.motionPrompt);
+    saved.current = {
+      voiceover: scene.voiceover,
+      imagePrompt: scene.imagePrompt,
+      motionPrompt: scene.motionPrompt,
+    };
+  }, [scene.id, scene.voiceover, scene.imagePrompt, scene.motionPrompt]);
+
   async function save() {
     const current = { voiceover, imagePrompt, motionPrompt };
     if (
@@ -309,20 +1054,21 @@ function SceneCardItem({
   async function handleRetry() {
     onError(null);
     setRetrying(true);
+    if (!scene.selectedImageId) onImageGenerationStarted(scene.id);
     try {
       // `imagePrompt` may already carry an unsaved edit the field holds;
       // this doubles as the "optionally edited prompt" the brief's Change
       // line describes for `retry`.
       const body =
         imagePrompt !== saved.current.imagePrompt ? { editPrompt: imagePrompt } : {};
-      const res = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/image/retry`, {
+      const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/${scene.id}/image/retry`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      });
+      }, onRateLimitCountdown);
       if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        onError(data?.error ?? `Request failed: ${res.status}`);
+        const data = await res.json().catch(() => null) as ApiErrorDetails | null;
+        onError(describeApiError(data, res.status));
         return;
       }
       saved.current = { ...saved.current, imagePrompt };
@@ -421,14 +1167,14 @@ function SceneCardItem({
       // caught again here for audio by the M4 track-end review's spec
       // lens -- `scenes/run/route.ts` already supports `force` for exactly
       // this reason; this button just wasn't sending it).
-      const res = await fetch(`/api/projects/${projectId}/scenes/run`, {
+      const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ stages: ["audio"], ids: [scene.id], force: audioTakes.length > 0 }),
-      });
+      }, onRateLimitCountdown);
       if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        onError(data?.error ?? `Request failed: ${res.status}`);
+        const data = await res.json().catch(() => null) as ApiErrorDetails | null;
+        onError(describeApiError(data, res.status));
         return;
       }
       router.refresh();
@@ -447,14 +1193,14 @@ function SceneCardItem({
       // doubles as the "optionally editing the voiceover text first" the
       // brief's Goal describes for audio retry.
       const body = voiceover !== saved.current.voiceover ? { editVoiceover: voiceover } : {};
-      const res = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/audio/retry`, {
+      const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/${scene.id}/audio/retry`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      });
+      }, onRateLimitCountdown);
       if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        onError(data?.error ?? `Request failed: ${res.status}`);
+        const data = await res.json().catch(() => null) as ApiErrorDetails | null;
+        onError(describeApiError(data, res.status));
         return;
       }
       saved.current = { ...saved.current, voiceover };
@@ -531,14 +1277,14 @@ function SceneCardItem({
       // above only grew this after the M4 track-end review caught
       // "Regenerate audio" silently no-op'ing against `scenes/run`'s own
       // idempotency key without it; same reasoning applies to clips.
-      const res = await fetch(`/api/projects/${projectId}/scenes/run`, {
+      const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ stages: ["clip"], ids: [scene.id], force: clipTakes.length > 0 }),
-      });
+      }, onRateLimitCountdown);
       if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        onError(data?.error ?? `Request failed: ${res.status}`);
+        const data = await res.json().catch(() => null) as ApiErrorDetails | null;
+        onError(describeApiError(data, res.status));
         return;
       }
       router.refresh();
@@ -553,12 +1299,12 @@ function SceneCardItem({
     onError(null);
     setClipRetrying(true);
     try {
-      const res = await fetch(`/api/projects/${projectId}/scenes/${scene.id}/clip/retry`, {
+      const res = await fetchWithConcurrencyRetry(`/api/projects/${projectId}/scenes/${scene.id}/clip/retry`, {
         method: "POST",
-      });
+      }, onRateLimitCountdown);
       if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        onError(data?.error ?? `Request failed: ${res.status}`);
+        const data = await res.json().catch(() => null) as ApiErrorDetails | null;
+        onError(describeApiError(data, res.status));
         return;
       }
       router.refresh();
@@ -670,56 +1416,70 @@ function SceneCardItem({
     };
   }, [projectId, subtitleAsset]);
 
+  const clipQueued = (scene.imageStatus === "QUEUED" || scene.imageStatus === "RUNNING") && !scene.clipStatus;
+
   return (
-    <li>
-      <h2>Scene {scene.index}</h2>
-      <label>
+    <li className="scene-card" id={`scene-${scene.index}`}>
+      <header className="scene-card-header">
+        <div><p className="eyebrow">Scene {String(scene.index).padStart(2, "0")}</p><h2>{scene.durationSec} second scene</h2></div>
+        <span className="scene-shot-meta">{scene.camera?.replaceAll("_", " ") ?? "Camera not set"}</span>
+        {scene.speakerName && <span className="scene-speaker-badge">Dialogue · {scene.speakerName}</span>}
+      </header>
+      <div className="scene-stage-grid">
+        <StageStatus label="Illustration" status={scene.imageStatus} waiting={retrying || uploading} />
+        <StageStatus label="Burmese voiceover" status={scene.audioStatus} waiting={audioGenerating || audioRetrying || audioUploading} />
+        <StageStatus label="Motion clip" status={scene.clipStatus} waiting={clipGenerating || clipRetrying || clipUploading} pendingLabel={clipQueued ? "Waiting for image" : undefined} displayOverride={selectedClip?.source === "FALLBACK" ? "Fallback zoom" : undefined} />
+      </div>
+      {scene.imageStatus === "FAILED" && scene.imageErrorMessage && (
+        <StageError stage="image" code={scene.imageErrorCode} message={scene.imageErrorMessage} retryAfterSec={scene.imageRetryAfterSec ?? undefined} />
+      )}
+      {scene.audioStatus === "FAILED" && scene.audioErrorMessage && (
+        <StageError stage="voiceover" code={scene.audioErrorCode} message={scene.audioErrorMessage} retryAfterSec={scene.audioRetryAfterSec ?? undefined} />
+      )}
+      {scene.clipStatus === "FAILED" && scene.clipErrorMessage && (
+        <StageError stage="motion clip" code={scene.clipErrorCode} message={scene.clipErrorMessage} retryAfterSec={scene.clipRetryAfterSec ?? undefined} />
+      )}
+      <div className="scene-edit-fields">
+      <label className="review-field">
         Voiceover
         <textarea value={voiceover} onChange={(e) => setVoiceover(e.target.value)} onBlur={save} />
       </label>
-      <label>
+      <label className="review-field">
         Image prompt
         <textarea value={imagePrompt} onChange={(e) => setImagePrompt(e.target.value)} onBlur={save} />
       </label>
-      <label>
+      <label className="review-field">
         Motion prompt
         <textarea value={motionPrompt} onChange={(e) => setMotionPrompt(e.target.value)} onBlur={save} />
       </label>
-      <p>Duration: {scene.durationSec}s</p>
+      </div>
 
-      {scene.imageStatus && <p>Image status: {scene.imageStatus}</p>}
-
-      <button type="button" onClick={handleRetry} disabled={retrying}>
-        {retrying ? "Retrying…" : rawTakes.length > 0 ? "Retry" : "Generate this scene"}
-      </button>
-
-      <ul>
+      <section className="scene-stage-panel">
+      <h3>Illustration</h3>
+      <ul className="scene-media">
         {takes.map(({ raw, preview }) => {
           const isSelected = scene.selectedImageId === raw.id;
           return (
-            <li key={raw.id}>
+            <li className="scene-take" key={raw.id}>
               {/* eslint-disable-next-line @next/next/no-img-element -- a plain <img> is fine for a presigned-redirect URL that changes per request */}
-              <img
-                src={`/api/projects/${projectId}/assets/${preview.id}`}
-                alt={`take v${raw.version} (${raw.source})`}
-                title={preview.storageKey}
-                width={160}
-                height={160}
-              />
-              {isSelected ? (
-                <span>Selected</span>
-              ) : (
-                <button type="button" onClick={() => handleSelect(raw.id)} disabled={selecting === raw.id}>
-                  {selecting === raw.id ? "Selecting…" : "Select this take"}
+              <img className="scene-thumb" src={`/api/projects/${projectId}/assets/${preview.id}`} alt={`Scene ${scene.index} image take ${raw.version}`} title={preview.storageKey} />
+              {providerDisplayName(raw.provider) && <span className="provider-label">via {providerDisplayName(raw.provider)}</span>}
+              {isSelected ? <span className="status-pill status-succeeded">Selected image</span> : (
+                <button className="button button-secondary button-small" type="button" onClick={() => handleSelect(raw.id)} disabled={selecting === raw.id}>
+                  {selecting === raw.id ? "Selecting…" : "Use this image"}
                 </button>
               )}
             </li>
           );
         })}
+        {takes.length === 0 && <li className="scene-empty-media">Your scene illustration will appear here.</li>}
       </ul>
-
-      <label>
-        Upload a replacement take
+      <div className="scene-action-row">
+      <button className="button button-secondary" type="button" onClick={handleRetry} disabled={retrying || scene.imageStatus === "QUEUED" || scene.imageStatus === "RUNNING"}>
+        {retrying ? "Retrying…" : rawTakes.length > 0 ? "Retry" : "Generate this scene"}
+      </button>
+      <label className="upload-label">
+        Upload replacement image
         <input
           ref={fileInputRef}
           type="file"
@@ -731,41 +1491,52 @@ function SceneCardItem({
           }}
         />
       </label>
+      </div>
+      </section>
 
-      {scene.audioStatus && <p>Audio status: {scene.audioStatus}</p>}
-
-      <button type="button" onClick={handleGenerateAudio} disabled={audioGenerating}>
+      <section className="scene-stage-panel">
+      <h3>Burmese voiceover</h3>
+      <button className="button button-secondary" type="button" onClick={handleGenerateAudio} disabled={audioGenerating || scene.audioStatus === "QUEUED" || scene.audioStatus === "RUNNING"}>
         {audioGenerating ? "Generating…" : audioTakes.length > 0 ? "Regenerate audio" : "Generate audio"}
       </button>
 
       {selectedAudio && (
-        // eslint-disable-next-line jsx-a11y/media-has-caption -- the SRT text is rendered alongside as plain text below, not as a <track>
-        <audio controls src={`/api/projects/${projectId}/assets/${selectedAudio.id}`} />
+        <>
+          {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the SRT text is rendered alongside as plain text below, not as a <track> */}
+          <audio controls src={`/api/projects/${projectId}/assets/${selectedAudio.id}`} />
+          {providerDisplayName(selectedAudio.provider) && <span className="provider-label">via {providerDisplayName(selectedAudio.provider)}</span>}
+        </>
+      )}
+      {scene.audioStatus === "STALE" && audioTakes.length === 1 && (
+        <button className="button button-secondary button-small" type="button" onClick={() => void handleAudioSelect(audioTakes[0]!.id)} disabled={audioSelecting !== null}>
+          {audioSelecting ? "Selecting…" : "Reuse saved voiceover"}
+        </button>
       )}
 
       {subtitleAsset && (
-        <p>
+        <p className="subtitle-preview">
           <em>{subtitleText ?? "Loading captions…"}</em>
         </p>
       )}
 
-      <button type="button" onClick={handleAudioRetry} disabled={audioRetrying}>
+      <div className="scene-action-row">
+      <button className="button button-secondary button-small" type="button" onClick={handleAudioRetry} disabled={audioRetrying || scene.audioStatus === "QUEUED" || scene.audioStatus === "RUNNING"}>
         {audioRetrying ? "Retrying…" : "Retry audio"}
       </button>
 
       {audioTakes.length > 1 && (
-        <ul>
+        <ul className="scene-take-list">
           {audioTakes.map((take) => {
             const isSelected = scene.selectedAudioId === take.id;
             return (
               <li key={take.id}>
                 <span>
-                  v{take.version} ({take.source})
+                  v{take.version} ({take.source}){providerDisplayName(take.provider) ? ` via ${providerDisplayName(take.provider)}` : ""}
                 </span>
                 {isSelected ? (
                   <span>Selected</span>
                 ) : (
-                  <button
+                  <button className="button button-secondary button-small"
                     type="button"
                     onClick={() => handleAudioSelect(take.id)}
                     disabled={audioSelecting === take.id}
@@ -779,8 +1550,8 @@ function SceneCardItem({
         </ul>
       )}
 
-      <label>
-        Upload a replacement audio take
+      <label className="upload-label">
+        Upload replacement audio
         <input
           ref={audioFileInputRef}
           type="file"
@@ -792,35 +1563,49 @@ function SceneCardItem({
           }}
         />
       </label>
+      </div>
+      </section>
 
-      {scene.clipStatus && <p>Clip status: {scene.clipStatus}</p>}
-
-      <button type="button" onClick={handleGenerateClip} disabled={clipGenerating}>
+      <section className="scene-stage-panel">
+      <h3>Motion clip</h3>
+      <button className="button button-secondary" type="button" onClick={handleGenerateClip} disabled={clipGenerating || scene.clipStatus === "QUEUED" || scene.clipStatus === "RUNNING" || scene.imageStatus !== "SUCCEEDED"}>
         {clipGenerating ? "Generating…" : clipTakes.length > 0 ? "Regenerate" : "Generate clip"}
       </button>
+      {scene.imageStatus !== "SUCCEEDED" && <p className="field-hint">The motion clip starts after this scene’s image is ready.</p>}
 
       {selectedClip && (
-        // eslint-disable-next-line jsx-a11y/media-has-caption -- the SRT text is rendered alongside separately, not as a <track>
-        <video controls src={`/api/projects/${projectId}/assets/${selectedClip.id}`} width={320} />
+        <>
+          {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the SRT text is rendered alongside separately, not as a <track> */}
+          <video className="scene-video" controls src={`/api/projects/${projectId}/assets/${selectedClip.id}`} />
+          <span className="provider-label">
+            via {selectedClip.source === "FALLBACK" ? "Ken Burns (local fallback)" : providerDisplayName(selectedClip.provider) ?? "unknown"}
+          </span>
+        </>
+      )}
+      {scene.clipStatus === "STALE" && clipTakes.length === 1 && (
+        <button className="button button-secondary button-small" type="button" onClick={() => void handleClipSelect(clipTakes[0]!.id)} disabled={clipSelecting !== null}>
+          {clipSelecting ? "Selecting…" : "Reuse saved motion clip"}
+        </button>
       )}
 
-      <button type="button" onClick={handleClipRetry} disabled={clipRetrying}>
+      <div className="scene-action-row">
+      <button className="button button-secondary button-small" type="button" onClick={handleClipRetry} disabled={clipRetrying || scene.clipStatus === "QUEUED" || scene.clipStatus === "RUNNING" || scene.imageStatus !== "SUCCEEDED"}>
         {clipRetrying ? "Retrying…" : "Retry clip"}
       </button>
 
       {clipTakes.length > 1 && (
-        <ul>
+        <ul className="scene-take-list">
           {clipTakes.map((take) => {
             const isSelected = scene.selectedClipId === take.id;
             return (
               <li key={take.id}>
                 <span>
-                  v{take.version} ({take.source})
+                  v{take.version} ({take.source}){providerDisplayName(take.provider) ? ` via ${providerDisplayName(take.provider)}` : ""}
                 </span>
                 {isSelected ? (
                   <span>Selected</span>
                 ) : (
-                  <button
+                  <button className="button button-secondary button-small"
                     type="button"
                     onClick={() => handleClipSelect(take.id)}
                     disabled={clipSelecting === take.id}
@@ -834,8 +1619,8 @@ function SceneCardItem({
         </ul>
       )}
 
-      <label>
-        Upload a replacement clip
+      <label className="upload-label">
+        Upload replacement clip
         <input
           ref={clipFileInputRef}
           type="file"
@@ -847,6 +1632,55 @@ function SceneCardItem({
           }}
         />
       </label>
+      </div>
+      </section>
     </li>
+  );
+}
+
+function StageStatus({
+  label,
+  status,
+  waiting = false,
+  pendingLabel,
+  displayOverride,
+}: {
+  label: string;
+  status?: string;
+  waiting?: boolean;
+  pendingLabel?: string;
+  displayOverride?: string;
+}) {
+  const current = status ?? "NOT_STARTED";
+  const isRunning = waiting || current === "QUEUED" || current === "RUNNING";
+  const display = pendingLabel ?? (waiting ? "Starting" : displayOverride ?? (current === "NOT_STARTED" || current === "PENDING" ? "Not started" : current.toLowerCase()));
+  const statusClass = isRunning ? "status-running" : displayOverride ? "status-quota_exhausted" : `status-${current.toLowerCase()}`;
+  return (
+    <div className="scene-stage-status">
+      <span>{label}</span>
+      <span className={`status-pill ${statusClass}`}>
+        {isRunning && <span className="spinner" aria-hidden="true" />}
+        {display}
+      </span>
+    </div>
+  );
+}
+
+function StageError({
+  stage,
+  code,
+  message,
+  retryAfterSec,
+}: {
+  stage: "image" | "voiceover" | "motion clip";
+  code: string | null | undefined;
+  message: string;
+  retryAfterSec?: number;
+}) {
+  return (
+    <div className="scene-stage-error" role="alert">
+      <strong>{code ?? "GENERATION_FAILED"}</strong>
+      <p>{describeProviderFailure(stage, code ?? undefined, message, retryAfterSec)}</p>
+    </div>
   );
 }
