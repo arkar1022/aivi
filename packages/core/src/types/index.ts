@@ -3,6 +3,7 @@
 // which mirrors the Prisma models in packages/db/prisma/schema.prisma
 // (transcribed from ARCHITECTURE.md §5).
 export * from "../schemas";
+export * from "../pipeline/sceneTiming";
 
 // Provider interfaces + mock implementations (Task 3), re-exported here so
 // apps/worker (Task 4) and apps/web can import them from the package root
@@ -13,11 +14,39 @@ export { MockImageProvider } from "../providers/mock/mockImageProvider";
 export { MockVideoProvider } from "../providers/mock/mockVideoProvider";
 export { MockTTSProvider } from "../providers/mock/mockTTSProvider";
 
-// Task 3 (M3 Images): the first real (non-mock) provider adapter, plus the
-// credential-scheduler primitives apps/worker's dispatcher (imageProviders.ts)
-// needs to acquire/release leases and decrypt a `ProviderCredential.secretEnc`.
+// M3 Images: OpenAI Images API adapter and default model settings, plus the
+// credential-scheduler primitives apps/worker's dispatcher uses.
+export {
+  DEFAULT_OPENAI_IMAGE_MODEL,
+  DEFAULT_OPENAI_IMAGE_QUALITY,
+  OpenAIImageProvider,
+} from "../providers/openai/OpenAIImageProvider";
+export type { OpenAIImageClient, OpenAIImageResponse } from "../providers/openai/OpenAIImageProvider";
+export { DEFAULT_OPENAI_TEXT_MODEL, OpenAILLMProvider } from "../providers/openai/OpenAILLMProvider";
+export type { OpenAILLMClient } from "../providers/openai/OpenAILLMProvider";
+export { FallbackLLMProvider, resolveUsedLLMProviderId } from "../providers/FallbackLLMProvider";
+
+// Retained as a standalone adapter for projects that explicitly opt back in;
+// StoryReel's image pipeline now selects OpenAI Images API by default.
 export { GeminiImageProvider } from "../providers/gemini/GeminiImageProvider";
 export type { GeminiContentClient } from "../providers/gemini/GeminiImageProvider";
+export { DEFAULT_GEMINI_TEXT_MODEL, GeminiLLMProvider } from "../providers/gemini/GeminiLLMProvider";
+export type { GeminiLLMClient } from "../providers/gemini/GeminiLLMProvider";
+
+// Free-tier image alternative to OpenAI Images: Cloudflare Workers AI's
+// FLUX.1-schnell, ~10,000 free Neurons/day. No reference-image support
+// (text-to-image only) and fixed 1024x1024 output -- `imageProviders.ts`
+// still falls back to OpenAI for scenes with reference images, and the
+// existing `cropResizeToSize` crop-to-fill step handles the square output.
+export { DEFAULT_CLOUDFLARE_IMAGE_MODEL, CloudflareImageProvider } from "../providers/cloudflare/CloudflareImageProvider";
+export type { CloudflareImageClient, CloudflareWorkersAIResponse } from "../providers/cloudflare/CloudflareImageProvider";
+
+// Project-selectable Burmese voice alternative to edge-tts: a purpose-built
+// Burmese TTS model (CC0) served from its public HF Space. See
+// `ttsProviders.ts` for how `Project.ttsEngine` picks between this and
+// edge-tts.
+export { DEFAULT_MYANMAR_TTS_SPACE_ID, MyanmarTTSProvider } from "../providers/myanmarTts/MyanmarTTSProvider";
+export type { MyanmarTTSClient } from "../providers/myanmarTts/MyanmarTTSProvider";
 
 // Task 3 (M4 Voice): real TTSProvider adapters -- Azure Cognitive Services
 // Speech (first rung of §8.3's audio fallback ladder) and edge-tts (second/
@@ -39,12 +68,15 @@ export { ReplicateVideoProvider } from "../providers/replicate/ReplicateVideoPro
 export type { ReplicateClient, ReplicateVideoResult } from "../providers/replicate/ReplicateVideoProvider";
 export {
   HF_SPACE_EXPECTED_PARAMETERS,
+  HF_VIDEO_QUOTA_MINIMUM_SECONDS,
   HfSpaceVideoProvider,
+  DEFAULT_HF_SPACE_ID,
 } from "../providers/hfSpace/HfSpaceVideoProvider";
 export type {
   HfSpaceApiInfo,
   HfSpaceClient,
   HfSpaceVideoResult,
+  HfZeroGpuQuota,
 } from "../providers/hfSpace/HfSpaceVideoProvider";
 export { CredentialScheduler, CredentialSchedulerRedisError } from "../pipeline/credentialScheduler";
 export type {
@@ -70,7 +102,7 @@ export type { EstimateProjectInput, EstimateProjectResult } from "../pricing/pri
 // post-processing helpers, re-exported so Tasks 4 and 6 can import them
 // from the package root.
 export {
-  GEMINI_ASPECT_RATIO_BY_LAYOUT,
+  IMAGE_ASPECT_RATIO_BY_LAYOUT,
   VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER,
 } from "../media/sizes";
 export type { PixelSize } from "../media/sizes";
