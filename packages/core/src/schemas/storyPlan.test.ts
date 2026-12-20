@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildStoryPlanSchema, storyPlanCharacterSchema } from "./storyPlan";
+import type { StoryPlanObject } from "./storyPlan";
 
 function baseObject() {
   return {
@@ -45,7 +46,7 @@ function validPlan() {
     synopsis: "A longer synopsis of the story.",
     style_block: "2D storybook watercolor, soft pastel colors, warm lighting.",
     characters: [validCharacter()],
-    objects: [],
+    objects: [] as StoryPlanObject[],
     settings: [{ slug: "s1", name: "Village square", description_en: "a quiet village square at dawn" }],
     acts: [
       { act: 1, title: "Setup", summary: "Intro", scene_start: 1, scene_end: 6 },

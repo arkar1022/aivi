@@ -11,6 +11,7 @@ function makeScene(overrides: Partial<Scene> & { index: number; id: string }): S
     act: 1,
     durationSec: 5,
     characterSlugs: [],
+    objectSlugs: [],
     setting: "a room",
     settingSlug: null,
     voiceover: "hello world",

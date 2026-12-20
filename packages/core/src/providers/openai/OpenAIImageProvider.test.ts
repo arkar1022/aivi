@@ -39,27 +39,27 @@ function ref(label: string, kind?: "character" | "object") {
 
 describe("OpenAIImageProvider ref wording", () => {
   it("words a ref with no kind as the pre-existing character-appearance sentence, byte for byte", async () => {
-    const edit = vi.fn(async () => okResponse);
+    const edit = vi.fn<OpenAIImageClient["images"]["edit"]>(async () => okResponse);
     const provider = new OpenAIImageProvider({ apiKey: "k", client: fakeClient(edit) });
 
     await provider.generate({ prompt: "scene", refs: [ref("Alice")], aspectRatio: "1:1" }, ctx);
 
-    const params = edit.mock.calls[0][0] as { prompt: string };
+    const params = edit.mock.calls[0]![0] as { prompt: string };
     expect(params.prompt).toBe("Reference image for Alice: preserve this character's appearance.\n\nscene");
   });
 
   it("words a ref with kind 'object' as the object-appearance sentence", async () => {
-    const edit = vi.fn(async () => okResponse);
+    const edit = vi.fn<OpenAIImageClient["images"]["edit"]>(async () => okResponse);
     const provider = new OpenAIImageProvider({ apiKey: "k", client: fakeClient(edit) });
 
     await provider.generate({ prompt: "scene", refs: [ref("Lantern", "object")], aspectRatio: "1:1" }, ctx);
 
-    const params = edit.mock.calls[0][0] as { prompt: string };
+    const params = edit.mock.calls[0]![0] as { prompt: string };
     expect(params.prompt).toBe("Reference image for Lantern: preserve this object's exact appearance.\n\nscene");
   });
 
   it("keeps mixed character/object refs in input order in the final prompt", async () => {
-    const edit = vi.fn(async () => okResponse);
+    const edit = vi.fn<OpenAIImageClient["images"]["edit"]>(async () => okResponse);
     const provider = new OpenAIImageProvider({ apiKey: "k", client: fakeClient(edit) });
 
     await provider.generate(
@@ -71,7 +71,7 @@ describe("OpenAIImageProvider ref wording", () => {
       ctx,
     );
 
-    const params = edit.mock.calls[0][0] as { prompt: string };
+    const params = edit.mock.calls[0]![0] as { prompt: string };
     expect(params.prompt).toBe(
       [
         "Reference image for Alice: preserve this character's appearance.",
@@ -83,7 +83,7 @@ describe("OpenAIImageProvider ref wording", () => {
   });
 
   it("throws BAD_INPUT when more than 16 refs are given", async () => {
-    const edit = vi.fn(async () => okResponse);
+    const edit = vi.fn<OpenAIImageClient["images"]["edit"]>(async () => okResponse);
     const provider = new OpenAIImageProvider({ apiKey: "k", client: fakeClient(edit) });
     const refs = Array.from({ length: 17 }, (_, i) => ref(`ref-${i}`));
 
