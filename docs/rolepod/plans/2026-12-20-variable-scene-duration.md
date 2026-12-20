@@ -5,7 +5,7 @@
 **Stack:** Prisma/Postgres, Next.js, BullMQ, zod, vitest, ffmpeg. No new dependencies.
 
 ## Status
-11/14 done · 0 running
+13/14 done · 0 running
 - Task 1 — Additive sub-clip schema and idempotent backfill: done (`93137e8`)
 - Task 2 — Shared scene timing module: done (`0c59e94`)
 - Task 3 — Validate scene sub-clips in sceneBatch: done (`9a7985d`)
@@ -17,8 +17,8 @@
 - Task 9 — Editor history and scene-group controls: done (`400ae9e`)
 - Task 10 — Migrate clip routes and scene state APIs to sub-clips: done (`c5fcfc5`)
 - Task 11 — Sub-clip scene board and fallback regeneration: done (`ee5ef14`)
-- Task 12 — Export, ZIP and legacy subtitle rebuild: waits on 1, 8
-- Task 13 — Camera-aware Ken Burns: waits on 6
+- Task 12 — Export, ZIP and legacy subtitle rebuild: done (`22d9c34`)
+- Task 13 — Camera-aware Ken Burns: done (`7078809`)
 - Task 14 — Full-path integration and phase review: waits on 1
 
 ## Source spec
@@ -204,4 +204,8 @@ Provider cost can rise with more clip requests and fresh images. Provider reques
 - Task 5 (`ec7607b`): COMPLETED gate: soft · tests 46 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-20-variable-scene-duration/task-05.md
 
 - Task 11 (`ee5ef14`): COMPLETED (fixed a typecheck error left from the prior pass) gate: no record -> docs/rolepod/tasks/2026-12-20-variable-scene-duration/task-11.md
+
+- Task 12 (`22d9c34`): COMPLETED; also fixed the pre-existing render.test.ts failure gate: soft · tests 77 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-20-variable-scene-duration/task-12.md
+
+- Task 13 (`7078809`): COMPLETED gate: soft · tests 51 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-20-variable-scene-duration/task-13.md
 
