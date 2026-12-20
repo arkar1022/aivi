@@ -11,6 +11,7 @@ function baseScene(index = 1) {
     act: 1,
     duration_sec: 5,
     characters: ["c1"],
+    speaker_slug: null,
     setting_slug: "s1",
     voiceover: "တစ်ခါက ရွာလေးတစ်ရွာမှာ...",
     image_prompt: "a quiet village at dawn, wide shot",
@@ -59,5 +60,20 @@ describe("sceneBatchSchema", () => {
     expect(() =>
       schema.parse({ scenes: [{ ...validScene(), shot_type: "ultra_wide" }] }),
     ).toThrow();
+  });
+
+  it("accepts a scene with speaker_slug: null", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"] });
+    expect(() => schema.parse({ scenes: [validScene({ speaker_slug: null })] })).not.toThrow();
+  });
+
+  it("accepts a scene with a known speaker_slug", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"] });
+    expect(() => schema.parse({ scenes: [validScene({ speaker_slug: "c1" })] })).not.toThrow();
+  });
+
+  it("rejects a speaker_slug not in the supplied set", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"] });
+    expect(() => schema.parse({ scenes: [validScene({ speaker_slug: "c99" })] })).toThrow();
   });
 });

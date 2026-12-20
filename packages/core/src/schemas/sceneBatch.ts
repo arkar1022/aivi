@@ -24,6 +24,7 @@ export const sceneBatchSceneSchema = z.object({
   act: z.number().int(),
   duration_sec: z.number(),
   characters: z.array(z.string()),
+  speaker_slug: z.string().nullable(),
   setting_slug: z.string().nullable(),
   voiceover: z.string(),
   image_prompt: z.string(),
@@ -55,8 +56,10 @@ export function buildSceneBatchSchema(opts: {
   fromIndex: number;
   toIndex: number;
   knownCharacterSlugs: string[];
+  languageCode?: string;
 }) {
   const knownSlugs = new Set(opts.knownCharacterSlugs);
+  const danglingBurmeseEnding = /(?:နဲ့|သလို|တဲ့|သော|သည့်|ပြီး|ပေမယ့်|ပေမဲ့|ကြောင့်|လို့|ဖို့|ရန်|အတွက်|ကို|က|မှ|မှာ|တော့|ထက်|အထိ|အဖြစ်|ထဲမှာ|အောက်မှာ|ပေါ်မှာ)$/u;
 
   return baseSceneBatchSchema.superRefine((batch, ctx) => {
     const expectedIndices: number[] = [];
@@ -83,6 +86,25 @@ export function buildSceneBatchSchema(opts: {
         });
       }
 
+      if (opts.languageCode === "my-MM") {
+        const line = scene.voiceover.trim();
+        const withoutStop = line.replace(/[။!?]+$/u, "").trim();
+        if (!/[။]$/u.test(line)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["scenes", index, "voiceover"],
+            message: `scene ${scene.index} Burmese voiceover must end with a complete sentence and "။"`,
+          });
+        }
+        if (danglingBurmeseEnding.test(withoutStop)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["scenes", index, "voiceover"],
+            message: `scene ${scene.index} Burmese voiceover ends with an unfinished connector or clause; rewrite it as a complete spoken sentence`,
+          });
+        }
+      }
+
       scene.characters.forEach((slug, charIndex) => {
         if (!knownSlugs.has(slug)) {
           ctx.addIssue({
@@ -92,6 +114,14 @@ export function buildSceneBatchSchema(opts: {
           });
         }
       });
+
+      if (scene.speaker_slug !== null && !knownSlugs.has(scene.speaker_slug)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["scenes", index, "speaker_slug"],
+          message: `speaker_slug "${scene.speaker_slug}" is not in the supplied set`,
+        });
+      }
     });
   });
 }

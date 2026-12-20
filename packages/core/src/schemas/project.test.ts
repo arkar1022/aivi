@@ -28,4 +28,17 @@ describe("projectSchema", () => {
     const { brief: _brief, ...missingBrief } = validProject;
     expect(() => projectSchema.parse(missingBrief)).toThrow();
   });
+
+  it("rejects a language code outside the catalog", () => {
+    expect(() => projectSchema.parse({ ...validProject, language: "fr-FR" })).toThrow();
+  });
+
+  it("accepts a speechRate within -20..20", () => {
+    const parsed = projectSchema.parse({ ...validProject, speechRate: 20 });
+    expect(parsed.speechRate).toBe(20);
+  });
+
+  it("rejects a speechRate outside -20..20", () => {
+    expect(() => projectSchema.parse({ ...validProject, speechRate: 21 })).toThrow();
+  });
 });
