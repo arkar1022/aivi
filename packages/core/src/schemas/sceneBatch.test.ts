@@ -68,12 +68,17 @@ describe("sceneBatchSchema", () => {
   });
 
   it("accepts a scene with a known speaker_slug", () => {
-    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"] });
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"], scriptStyle: "mixed" });
     expect(() => schema.parse({ scenes: [validScene({ speaker_slug: "c1" })] })).not.toThrow();
   });
 
-  it("rejects a speaker_slug not in the supplied set", () => {
-    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"] });
+  it("rejects a speaker_slug not in the supplied set when scriptStyle is mixed", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"], scriptStyle: "mixed" });
     expect(() => schema.parse({ scenes: [validScene({ speaker_slug: "c99" })] })).toThrow();
+  });
+
+  it("does not validate speaker_slug when scriptStyle is not mixed", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"], scriptStyle: "conversation" });
+    expect(() => schema.parse({ scenes: [validScene({ speaker_slug: "c99" })] })).not.toThrow();
   });
 });

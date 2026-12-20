@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { layoutSchema, projectStatusSchema } from "./enums";
 import { jsonValueSchema } from "./json";
-import { languageCodeSchema, speechRateSchema } from "./languageVoice";
 
 export const projectSchema = z.object({
   id: z.string(),
@@ -17,9 +16,9 @@ export const projectSchema = z.object({
   tone: z.string().nullable().optional(),
   brief: z.string(),
   characterNotes: z.string().nullable().optional(),
-  language: languageCodeSchema.default("my-MM"),
+  language: z.string().default("my-MM"),
   voiceId: z.string().default("my-MM-NilarNeural"),
-  speechRate: speechRateSchema.default(0), // percent, -20..20
+  speechRate: z.number().int().default(0), // percent, -20..20
   ttsEngine: z.enum(["edge", "myanmar_tts"]).default("edge"),
   /// Which image provider to use for this project's scene/character images:
   /// "auto" (default) prefers the free Cloudflare FLUX.1-schnell model and

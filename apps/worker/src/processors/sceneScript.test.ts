@@ -283,7 +283,7 @@ describe("story queue worker (sceneScript) speaker_slug persistence", () => {
 
       const publisherConnection = connection.duplicate();
       const publisher = new RedisPublisher(publisherConnection);
-      const llm = new MockLLMProvider();
+      const llm = new RecordingMockLLMProvider();
       // Queued ahead of processSceneScript's own fixture queueResult call for
       // this (only) chunk, so the mock's FIFO resultQueue serves this one
       // first -- scene 2 carries a non-null speaker_slug naming the known
@@ -345,6 +345,121 @@ describe("story queue worker (sceneScript) speaker_slug persistence", () => {
 
         const scene2 = await prisma.scene.findUnique({ where: { projectId_index: { projectId, index: 2 } } });
         expect(scene2?.speakerSlug).toBe(characterSlug);
+
+        // The system prompt sent for a `tone: "mixed"` project contains the
+        // MIXED VOICE-OVER block (Spec Chosen approach: prompt reconciliation).
+        expect(llm.requests[0]?.system).toContain("MIXED VOICE-OVER");
+      } finally {
+        await worker.close();
+        publisherConnection.disconnect();
+        await prisma.scene.deleteMany({ where: { projectId } });
+        await prisma.character.deleteMany({ where: { projectId } });
+        await prisma.jobEvent.deleteMany({ where: { jobId } });
+        await prisma.job.deleteMany({ where: { id: jobId } });
+        await prisma.project.deleteMany({ where: { id: projectId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+      }
+    },
+    15_000,
+  );
+
+  it(
+    "normalizes a non-null speaker_slug to null when the project's tone is not mixed, and sends no MIXED block",
+    async () => {
+      const userId = randomUUID();
+      const projectId = randomUUID();
+      const jobId = randomUUID();
+      const characterSlug = "c1";
+
+      await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
+      await prisma.project.create({
+        data: {
+          id: projectId,
+          userId,
+          title: "Non-mixed speaker_slug normalization test project",
+          status: "STORY_READY",
+          layout: "LANDSCAPE",
+          style: "2D cartoon",
+          targetSeconds: 5,
+          genre: "folk tale",
+          audience: "kids",
+          brief: "A grandmother teaches her grandchild an old folk tale.",
+          language: "en-US",
+          tone: "conversation",
+        },
+      });
+      await prisma.character.create({
+        data: {
+          id: randomUUID(),
+          projectId,
+          slug: characterSlug,
+          name: "Lead",
+          nameEn: "Lead Character",
+          role: "protagonist",
+          description: "The story's main character.",
+          personality: "brave and curious",
+          imagePrompt: "Full body character reference sheet.",
+          visualAnchor: "A friendly character, simple silhouette.",
+          referenceImageIds: [],
+          order: 0,
+        },
+      });
+      await prisma.job.create({
+        data: {
+          id: jobId,
+          projectId,
+          type: "SCENE_SCRIPT",
+          status: "QUEUED",
+          maxAttempts: 3,
+          idempotencyKey: `test-${jobId}`,
+        },
+      });
+
+      const publisherConnection = connection.duplicate();
+      const publisher = new RedisPublisher(publisherConnection);
+      const llm = new RecordingMockLLMProvider();
+      // The mocked LLM response carries a non-null speaker_slug even though
+      // the project's tone is not "mixed" -- the Spec's Chosen approach
+      // requires persistence to normalize this to null rather than reject it.
+      llm.queueResult({
+        scenes: [
+          {
+            index: 1,
+            act: 1,
+            duration_sec: 5,
+            characters: [characterSlug],
+            speaker_slug: characterSlug,
+            setting_slug: null,
+            voiceover: "A narrator sets the scene.",
+            image_prompt: "Scene 1: a clean establishing shot in the project style.",
+            motion_prompt: "Scene 1: gentle camera motion.",
+            camera: "static",
+            shot_type: "wide",
+            mood: "calm",
+            sfx_hint: null,
+            on_screen_text: null,
+            continuity_note: null,
+          },
+        ],
+      });
+
+      worker = new Worker(
+        SPEAKER_QUEUE_NAME,
+        async (job) => {
+          const payload = sceneScriptPayloadSchema.parse(job.data);
+          return processSceneScript(payload, { prisma, llm, publisher });
+        },
+        { connection },
+      );
+
+      try {
+        const job = await queue.add("story-job", { jobId, projectId });
+        await job.waitUntilFinished(queueEvents, 10_000);
+
+        const scene1 = await prisma.scene.findUnique({ where: { projectId_index: { projectId, index: 1 } } });
+        expect(scene1?.speakerSlug).toBeNull();
+
+        expect(llm.requests[0]?.system).not.toContain("MIXED VOICE-OVER");
       } finally {
         await worker.close();
         publisherConnection.disconnect();

@@ -20,7 +20,7 @@ export interface LanguageCatalogEntry {
  */
 export const LANGUAGE_CATALOG: Record<string, LanguageCatalogEntry> = {
   "my-MM": {
-    label: "Burmese",
+    label: "Burmese (မြန်မာ)",
     voices: [
       { id: "my-MM-NilarNeural", label: "Nilar (female)", default: true },
       { id: "my-MM-ThihaNeural", label: "Thiha (male)" },

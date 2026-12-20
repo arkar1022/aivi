@@ -57,6 +57,7 @@ export function buildSceneBatchSchema(opts: {
   toIndex: number;
   knownCharacterSlugs: string[];
   languageCode?: string;
+  scriptStyle?: string | null;
 }) {
   const knownSlugs = new Set(opts.knownCharacterSlugs);
   const danglingBurmeseEnding = /(?:နဲ့|သလို|တဲ့|သော|သည့်|ပြီး|ပေမယ့်|ပေမဲ့|ကြောင့်|လို့|ဖို့|ရန်|အတွက်|ကို|က|မှ|မှာ|တော့|ထက်|အထိ|အဖြစ်|ထဲမှာ|အောက်မှာ|ပေါ်မှာ)$/u;
@@ -115,7 +116,7 @@ export function buildSceneBatchSchema(opts: {
         }
       });
 
-      if (scene.speaker_slug !== null && !knownSlugs.has(scene.speaker_slug)) {
+      if (opts.scriptStyle === "mixed" && scene.speaker_slug !== null && !knownSlugs.has(scene.speaker_slug)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["scenes", index, "speaker_slug"],

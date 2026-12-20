@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { projectSchema } from "@storyreel/core";
+import { languageCodeSchema, projectSchema, speechRateSchema } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../auth";
 import { checkProjectsPerDay, getRateLimitRedis } from "../../../lib/rateLimit";
@@ -31,6 +31,12 @@ export const createProjectInputSchema = projectSchema
     voiceId: true,
     speechRate: true,
     budgetCapUsd: true,
+    ttsEngine: true,
+    imageProvider: true,
+  })
+  .extend({
+    language: languageCodeSchema.optional(),
+    speechRate: speechRateSchema.optional(),
   });
 
 export async function POST(req: NextRequest) {
