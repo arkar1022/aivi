@@ -1090,6 +1090,23 @@ describe("apps/web projects API routes", () => {
           selectedImageId: imageAssetId,
         },
       });
+      // Phase 3: scenes/run's "clip" stage fans out per SceneSubClip, not
+      // once per scene -- this scene needs its own sub-clip row (the
+      // backfill script's shape for a pre-Phase-3 scene) or zero clip jobs
+      // get queued.
+      const subClipId = randomUUID();
+      await prisma.sceneSubClip.create({
+        data: {
+          id: subClipId,
+          sceneId,
+          order: 1,
+          durationSec: 5,
+          motionPrompt: "The character waves gently.",
+          camera: "slow_push_in",
+          imageSource: "SCENE_IMAGE",
+          clipStatus: "PENDING",
+        },
+      });
 
       try {
         const req = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
@@ -1105,8 +1122,8 @@ describe("apps/web projects API routes", () => {
         expect(body.jobs[0].type).toBe("VIDEO_CLIP");
         expect(body.jobs[0].status).toBe("QUEUED");
 
-        const queuedScene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
-        expect(queuedScene.clipStatus).toBe("QUEUED");
+        const queuedSubClip = await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: subClipId } });
+        expect(queuedSubClip.clipStatus).toBe("QUEUED");
 
         const bullJob = await videoQueue.getJob(body.jobs[0].id);
         if (bullJob) {
@@ -1121,12 +1138,13 @@ describe("apps/web projects API routes", () => {
 
         const asset = await prisma.asset.findFirstOrThrow({ where: { sceneId, kind: "CLIP" } });
         expect(asset.projectId).toBe(projectId);
+        expect(asset.subClipId).toBe(subClipId);
         const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
         expect(object.ContentLength).toBeGreaterThan(0);
 
-        const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
-        expect(scene.clipStatus).toBe("SUCCEEDED");
-        expect(scene.selectedClipId).toBe(asset.id);
+        const subClip = await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: subClipId } });
+        expect(subClip.clipStatus).toBe("SUCCEEDED");
+        expect(subClip.selectedClipId).toBe(asset.id);
 
         // Repeat call returns the same Job (per-scene idempotency key).
         const req2 = new NextRequest(`http://localhost/api/projects/${projectId}/scenes/run`, {
@@ -1142,6 +1160,7 @@ describe("apps/web projects API routes", () => {
         await prisma.asset.deleteMany({ where: { sceneId } });
         await prisma.jobEvent.deleteMany({ where: { job: { sceneId } } });
         await prisma.job.deleteMany({ where: { sceneId } });
+        await prisma.sceneSubClip.deleteMany({ where: { sceneId } });
         await prisma.scene.deleteMany({ where: { id: sceneId } });
       }
     },
