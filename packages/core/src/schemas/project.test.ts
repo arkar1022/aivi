@@ -29,16 +29,17 @@ describe("projectSchema", () => {
     expect(() => projectSchema.parse(missingBrief)).toThrow();
   });
 
-  it("rejects a language code outside the catalog", () => {
-    expect(() => projectSchema.parse({ ...validProject, language: "fr-FR" })).toThrow();
-  });
-
-  it("accepts a speechRate within -20..20", () => {
-    const parsed = projectSchema.parse({ ...validProject, speechRate: 20 });
-    expect(parsed.speechRate).toBe(20);
-  });
-
-  it("rejects a speechRate outside -20..20", () => {
-    expect(() => projectSchema.parse({ ...validProject, speechRate: 21 })).toThrow();
+  // `projectSchema` (the persisted-row shape) stays permissive by design --
+  // see docs/rolepod/specs/form-simplification-2026-12-20.md's Rejected
+  // approaches: "Speech rate: bounds on projectSchema itself. Rejected
+  // because projectSchema is also the persisted-row shape, and tightening
+  // it could fail parsing of existing rows." The language/speechRate
+  // bounds live on createProjectInputSchema only -- see
+  // languageVoice.test.ts (catalog/bounds shape) and
+  // apps/web/src/app/api/projects/route.test.ts (API-level rejection).
+  it("accepts a language outside the catalog and a speechRate outside -20..20 (persisted-row shape stays permissive)", () => {
+    const parsed = projectSchema.parse({ ...validProject, language: "fr-FR", speechRate: 21 });
+    expect(parsed.language).toBe("fr-FR");
+    expect(parsed.speechRate).toBe(21);
   });
 });
