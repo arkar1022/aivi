@@ -53,6 +53,7 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
       version: true,
       imageProvider: true,
       characters: { select: { lockedAssetId: true, slug: true, name: true } },
+      objects: { select: { lockedAssetId: true } },
       scenes: {
         select: {
           id: true,
@@ -230,7 +231,7 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
   // scene has a locked reference take. SceneBoard has no other way to know
   // this, so it's surfaced here instead of leaving "Generate images" look
   // broken.
-  const allCharactersLocked = project.characters.every((c) => c.lockedAssetId);
+  const allCharactersLocked = project.characters.every((c) => c.lockedAssetId) && project.objects.every((o) => o.lockedAssetId);
 
   return (
     <main className="page-container">
@@ -245,6 +246,7 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
         initialScenes={initialScenes}
         videoQuotaAccounts={videoQuotaAccounts}
         allCharactersLocked={allCharactersLocked}
+        hasObjects={project.objects.length > 0}
         initialScriptJob={initialScriptJob}
         initialScriptStyle={project.tone}
         languageCode={project.language}

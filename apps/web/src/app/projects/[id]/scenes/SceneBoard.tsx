@@ -218,6 +218,7 @@ interface SceneBoardProps {
    * CHARACTER_NOT_LOCKED skip) until every character is locked, and that
    * failure mode is otherwise invisible from this page. */
   allCharactersLocked: boolean;
+  hasObjects: boolean;
   initialScriptJob: SceneScriptJobSnapshot | null;
   initialScriptStyle: string | null;
   languageCode: string;
@@ -226,7 +227,7 @@ interface SceneBoardProps {
   projectVersion: number;
 }
 
-export function SceneBoard({ projectId, initialStatus, initialScenes, allCharactersLocked, initialScriptJob, initialScriptStyle, languageCode, videoQuotaAccounts, initialImageProvider, projectVersion }: SceneBoardProps) {
+export function SceneBoard({ projectId, initialStatus, initialScenes, allCharactersLocked, hasObjects, initialScriptJob, initialScriptStyle, languageCode, videoQuotaAccounts, initialImageProvider, projectVersion }: SceneBoardProps) {
   const router = useRouter();
   const [status, setStatus] = useState(initialStatus);
   const [scenes, setScenes] = useState<SceneCard[]>(initialScenes);
@@ -784,8 +785,7 @@ export function SceneBoard({ projectId, initialStatus, initialScenes, allCharact
 
       {scenes.length > 0 && !allCharactersLocked && (
         <p className="notice notice-error" role="alert">
-          One or more characters aren't locked yet, so image generation will silently do nothing for scenes that use
-          them. <a href={`/projects/${projectId}/characters`}>Go lock them first →</a>
+          {hasObjects ? "One or more characters or objects aren't locked yet, so image generation will silently do nothing for scenes that use them." : "One or more characters aren't locked yet, so image generation will silently do nothing for scenes that use them."} <a href={`/projects/${projectId}/characters`}>Go lock them first →</a>
         </p>
       )}
 
