@@ -113,7 +113,11 @@ export function NewProjectForm() {
       };
       if (advanced.stylePreset) body.stylePreset = advanced.stylePreset;
       if (advanced.characterNotes) body.characterNotes = advanced.characterNotes;
-      if (advanced.speechRate) body.speechRate = Number(advanced.speechRate);
+      // Always sent, including the untouched default (0) -- the slider
+      // (unlike the old free-text input) always has a concrete value, and
+      // the spec's own Success criteria name an explicit speechRate: 0 on
+      // an untouched submit.
+      body.speechRate = Number(advanced.speechRate || "0");
       if (advanced.budgetCapUsd) body.budgetCapUsd = Number(advanced.budgetCapUsd);
       if (advanced.ttsEngine) body.ttsEngine = advanced.ttsEngine;
 
