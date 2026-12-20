@@ -5,12 +5,12 @@
 **Stack:** Prisma/Postgres, Next.js, BullMQ, zod, vitest, ffmpeg. No new dependencies.
 
 ## Status
-4/14 done · 0 running
+5/14 done · 0 running
 - Task 1 — Additive sub-clip schema and idempotent backfill: done (`93137e8`)
 - Task 2 — Shared scene timing module: done (`0c59e94`)
 - Task 3 — Validate scene sub-clips in sceneBatch: done (`9a7985d`)
 - Task 4 — Variable scene counts and director script contract: done (`1bdd0ef`)
-- Task 5 — Fresh sub-clip scene image generation: waits on 1, 4
+- Task 5 — Fresh sub-clip scene image generation: done (`ec7607b`)
 - Task 6 — Generate clips per sub-clip: waits on 1, 4, 5
 - Task 7 — TTS fit and shared padding: waits on 2
 - Task 8 — Grouped EDL and sentence captions: waits on 1, 2, 6
@@ -200,4 +200,6 @@ Provider cost can rise with more clip requests and fresh images. Provider reques
 - Task 3 (`9a7985d`): COMPLETED gate: no record -> docs/rolepod/tasks/2026-12-20-variable-scene-duration/task-03.md
 
 - Task 4 (`1bdd0ef`): COMPLETED — picked up and finished the prior incomplete pass gate: no record -> docs/rolepod/tasks/2026-12-20-variable-scene-duration/task-04.md
+
+- Task 5 (`ec7607b`): COMPLETED gate: soft · tests 46 · risk 0 · reviewers 0 (security 0) -> docs/rolepod/tasks/2026-12-20-variable-scene-duration/task-05.md
 
