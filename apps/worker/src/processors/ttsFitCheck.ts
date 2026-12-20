@@ -2,7 +2,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
 import type { S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
-import type { ProviderContext } from "@storyreel/core";
+import type { LLMProvider, ProviderContext } from "@storyreel/core";
 import {
   MockLLMProvider,
   ProviderError,
@@ -10,8 +10,10 @@ import {
   normalizeBurmeseText,
   voFitSchema,
   buildVoFitterSystemPrompt,
+  VO_PADDING_SEC,
+  voMaxUnitsFor,
 } from "@storyreel/core";
-import { VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
+import { vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
 // Deep subpath import, not the package root -- same precedent as
 // sceneImage.ts's own `runWithProviders` import (not yet re-exported from
 // `@storyreel/core`'s package root; adding that export is outside this
@@ -22,6 +24,7 @@ import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject } from "../lib/s3";
 import { getTTSProviders } from "../providers/ttsProviders";
+import { parseProviderId } from "../lib/usageLedger";
 
 /** Real TTS payload (ARCHITECTURE.md §4.6 / §11 "enqueue TTS"). */
 export const ttsFitCheckPayloadSchema = z.object({
@@ -45,7 +48,7 @@ export interface TtsFitCheckDeps {
    * instance is in play, same precedent as `storyPlan.ts`'s
    * `buildFixtureStoryPlan`.
    */
-  llm?: MockLLMProvider;
+  llm?: LLMProvider;
 }
 
 export interface ProcessTtsFitCheckResult {
@@ -55,7 +58,6 @@ export interface ProcessTtsFitCheckResult {
 }
 
 /** ARCHITECTURE.md §6.1 "VO must end by `duration_sec − 0.3s`". */
-const VO_PADDING_SEC = 0.3;
 
 /**
  * edge-tts never honors a wav request (Task 3's own finding) and Azure's
@@ -140,11 +142,9 @@ const VO_FIT_JSON_SCHEMA = {
 };
 
 /**
- * MOCK_PROVIDERS=true has no real VO-Fitter LLM this milestone (M2's
- * decision) -- this processor queues its own schema-valid fixture built by
- * trimming the current voiceover to the nearest word boundary under the
- * measured overrun ratio (a deterministic stand-in for a real shortening
- * call, same precedent as `storyPlan.ts`'s `buildFixtureStoryPlan`).
+ * The fixture is used only when this processor is running with MockLLMProvider.
+ * Burmese cannot safely be shortened at whitespace boundaries, so production
+ * shortening uses the same strong OpenAI model as scene-script generation.
  */
 function buildFixtureVoFit(voiceover: string, measuredSec: number, targetMaxSec: number): string {
   const ratio = Math.max(0.3, Math.min(0.95, (targetMaxSec / measuredSec) * 0.9));
@@ -230,19 +230,25 @@ export async function processTtsFitCheck(
       return { assetId: existingAsset.id, subtitleAssetId: existingSubtitle?.id, deduped: true };
     }
 
-    const providers = await getTTSProviders(prisma);
+    const providers = await getTTSProviders(prisma, {}, project.ttsEngine);
 
     let currentVoiceover = scene.voiceover;
     let currentNormalized = initialNormalized;
     let loopRatePercent = 0;
     let shortenAttempts = 0;
+    // Records which TTS engine actually produced the latest successful
+    // synthesis (e.g. "myanmar_tts" or "edge"), so the persisted Asset/Job
+    // can be labelled with the real engine instead of assuming whichever
+    // one is first in the `providers` ladder -- matters once a project
+    // selects `myanmar_tts` and it falls back to edge-tts mid-run.
+    let usedTtsProviderId: string | null = null;
 
     const synthesizeOnce = () =>
       runWithProviders({
         jobKind: "tts",
         providers,
-        call: (provider) =>
-          provider.synthesize(
+        call: async (provider) => {
+          const result = await provider.synthesize(
             {
               text: currentNormalized,
               voice,
@@ -250,7 +256,10 @@ export async function processTtsFitCheck(
               format: TTS_FORMAT,
             },
             providerContext(),
-          ),
+          );
+          usedTtsProviderId = provider.id;
+          return result;
+        },
       });
 
     let synthesis = await synthesizeOnce();
@@ -293,27 +302,44 @@ export async function processTtsFitCheck(
       }
 
       if (action.kind === "shorten") {
-        const fixtureVoiceover = buildFixtureVoFit(currentVoiceover, synthesis.durationSec, targetMaxSec);
-        llm.queueResult({ voiceover: fixtureVoiceover });
+        if (llm instanceof MockLLMProvider) {
+          const fixtureVoiceover = buildFixtureVoFit(currentVoiceover, synthesis.durationSec, targetMaxSec);
+          llm.queueResult({ voiceover: fixtureVoiceover });
+        }
 
         const fitted = await llm.json(
           {
-            system: buildVoFitterSystemPrompt(),
+            system: buildVoFitterSystemPrompt().replace("{language_name}", project.language === "my-MM" ? "Burmese (Myanmar)" : project.language),
+            // Bug fix: OpenAI's Responses API requires every `content` array
+            // entry to carry a `type` discriminator (e.g. "input_text"); a
+            // plain object with arbitrary keys (language_name, voiceover,
+            // ...) is rejected outright with HTTP 400 "Missing required
+            // parameter: input[0].content[0].type" -- confirmed by replaying
+            // this exact shape directly against the API. storyPlan.ts and
+            // sceneScript.ts already wrap their input this way; this call
+            // never did, so every scene whose voiceover actually needed
+            // shortening (over VO_MAX_UNITS_PER_SCENE) failed deterministically,
+            // not intermittently -- retrying hit the identical malformed
+            // request every time.
             input: [
               {
-                voiceover: currentVoiceover,
-                measured_seconds: synthesis.durationSec,
-                max_seconds: targetMaxSec,
-                max_units: VO_MAX_UNITS_PER_SCENE,
-                unit_name: `Burmese ${vo_unit_name}`,
-                // Assuming: scene_context is the scene's own image_prompt
-                // only, not "+ previous/next voiceover for flow" (AGENT_
-                // PROMPTS.md §4's fuller description) -- gathering sibling
-                // scenes is an extra DB query this task's Goal line doesn't
-                // name. Risk: a shortened line may read slightly less
-                // continuous with neighbors. Verify by: a later continuity
-                // pass over generated subtitles.
-                scene_context: scene.imagePrompt,
+                type: "input_text",
+                text: JSON.stringify({
+                  language_name: project.language === "my-MM" ? "Burmese (Myanmar)" : project.language,
+                  voiceover: currentVoiceover,
+                  measured_seconds: synthesis.durationSec,
+                  max_seconds: targetMaxSec,
+                  max_units: voMaxUnitsFor(scene.durationSec),
+                  unit_name: `Burmese ${vo_unit_name}`,
+                  // Assuming: scene_context is the scene's own image_prompt
+                  // only, not "+ previous/next voiceover for flow" (AGENT_
+                  // PROMPTS.md §4's fuller description) -- gathering sibling
+                  // scenes is an extra DB query this task's Goal line doesn't
+                  // name. Risk: a shortened line may read slightly less
+                  // continuous with neighbors. Verify by: a later continuity
+                  // pass over generated subtitles.
+                  scene_context: scene.imagePrompt,
+                }),
               },
             ],
             schemaName: "vo_fit",
@@ -324,7 +350,28 @@ export async function processTtsFitCheck(
         );
 
         const oldVoiceover = currentVoiceover;
-        currentVoiceover = fitted.voiceover;
+        // Never persist a model's clipped Burmese fragment. Assembly can
+        // extend the scene to fit the original line, preserving narration.
+        const fittedVoiceover = fitted.voiceover.trim();
+        const completeBurmeseLine = project.language !== "my-MM" ||
+          (/။$/u.test(fittedVoiceover) && !/(?:နဲ့|သလို|တဲ့|သော|သည့်|ပြီး|ပေမယ့်|ပေမဲ့|ကြောင့်|လို့|ဖို့|ရန်|အတွက်|ကို|က|မှ|မှာ|တော့|ထက်|အထိ|အဖြစ်|ထဲမှာ|အောက်မှာ|ပေါ်မှာ)$/u.test(fittedVoiceover.replace(/။$/u, "")));
+        if (completeBurmeseLine && fittedVoiceover.length > 0) {
+          currentVoiceover = fittedVoiceover;
+        } else {
+          await safeAppendJobEvent(prisma, {
+            jobId,
+            level: "warn",
+            message: "VO_FIT_REJECTED_INCOMPLETE_BURMESE",
+            data: { attempt: action.attempt },
+          });
+          await safeAppendJobEvent(prisma, {
+            jobId,
+            level: "warn",
+            message: "SCENE_EXTEND_NEEDED",
+            data: { measuredSec: synthesis.durationSec, targetMaxSec, reason: "The shortened Burmese line was incomplete; keeping the original narration." },
+          });
+          break;
+        }
         currentNormalized = normalizeBurmeseText(currentVoiceover).normalized;
         shortenAttempts = action.attempt;
 
@@ -378,6 +425,8 @@ export async function processTtsFitCheck(
     });
     const version = (lastAudioAsset?.version ?? 0) + 1;
 
+    const { provider: usedProvider, credentialId: usedCredentialId } = parseProviderId(usedTtsProviderId ?? "unknown");
+
     const audioAsset = await prisma.asset.create({
       data: {
         id: randomUUID(),
@@ -385,6 +434,8 @@ export async function processTtsFitCheck(
         sceneId,
         kind: "AUDIO",
         source: "GENERATED",
+        provider: usedProvider,
+        credentialId: usedCredentialId,
         storageKey: audioStorageKey,
         mime: TTS_MIME,
         durationSec: synthesis.durationSec,
@@ -419,7 +470,7 @@ export async function processTtsFitCheck(
       where: { id: sceneId },
       data: {
         audioStatus: "SUCCEEDED",
-        selectedAudioId: scene.selectedAudioId ?? audioAsset.id,
+        selectedAudioId: forceRegenerate ? audioAsset.id : scene.selectedAudioId ?? audioAsset.id,
       },
     });
 
@@ -427,21 +478,22 @@ export async function processTtsFitCheck(
       jobId,
       level: "info",
       message: "SUCCEEDED",
-      data: { assetId: audioAsset.id, subtitleAssetId: subtitleAsset.id },
+      data: { assetId: audioAsset.id, subtitleAssetId: subtitleAsset.id, provider: usedProvider },
     });
-    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED", provider: usedProvider, credentialId: usedCredentialId });
     await publisher.publishJobProgress({ projectId, type: "TTS", status: "SUCCEEDED", sceneId });
 
     return { assetId: audioAsset.id, subtitleAssetId: subtitleAsset.id, deduped: false };
   } catch (err) {
     const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
     const errorMessage = err instanceof Error ? err.message : String(err);
+    const retryAfterSec = err instanceof ProviderError ? err.retryAfterSec : undefined;
 
     await safeAppendJobEvent(prisma, {
       jobId,
       level: "error",
       message: "FAILED",
-      data: { errorCode },
+      data: { errorCode, errorMessage, retryAfterSec },
     });
     await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
@@ -452,7 +504,7 @@ export async function processTtsFitCheck(
     }
 
     try {
-      await publisher.publishJobProgress({ projectId, type: "TTS", status: "FAILED", sceneId });
+      await publisher.publishJobProgress({ projectId, type: "TTS", status: "FAILED", sceneId, errorCode, errorMessage, retryAfterSec });
     } catch (publishErr) {
       logger.error({ jobId, projectId, sceneId, err: publishErr }, "FAILED progress publish failed");
     }

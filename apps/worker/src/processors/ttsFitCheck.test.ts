@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
-import { MockTTSProvider } from "@storyreel/core";
+import { MockLLMProvider, MockTTSProvider } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { createConnection } from "../queues";
 import { RedisPublisher } from "../lib/redisPubSub";
@@ -41,6 +41,7 @@ describe("processTtsFitCheck", () => {
   let forceSceneId: string;
   let failSceneId: string;
   let severeOverrunSceneId: string;
+  let twentySecSceneId: string;
   let synthesizeSpy: MockInstance;
 
   beforeAll(async () => {
@@ -68,6 +69,7 @@ describe("processTtsFitCheck", () => {
     forceSceneId = randomUUID();
     failSceneId = randomUUID();
     severeOverrunSceneId = randomUUID();
+    twentySecSceneId = randomUUID();
 
     await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
     await prisma.project.create({
@@ -82,6 +84,15 @@ describe("processTtsFitCheck", () => {
         genre: "folk tale",
         audience: "kids",
         brief: "A test brief",
+        // Bug fix: every voiceover fixture in this file is plain English
+        // placeholder text (word-count/ratio stress tests, never real
+        // Burmese), but `Project.language` defaults to "my-MM" when unset.
+        // `buildSceneBatchSchema`'s sibling check in ttsFitCheck.ts (the
+        // "completeBurmeseLine" gate: a shortened line must end in "။" with
+        // no dangling connector) only runs for `language === "my-MM"` --
+        // explicit here so these generic fit-strategy tests correctly opt
+        // out of a language-specific check none of them are testing.
+        language: "en-US",
       },
     });
 
@@ -183,6 +194,12 @@ describe("processTtsFitCheck", () => {
         audioStatus: "PENDING",
       },
     });
+
+    await prisma.scene.create({ data: {
+      id: twentySecSceneId, projectId, index: 5, durationSec: 20,
+      characterSlugs: [], setting: "a long scene", voiceover: Array.from({ length: 100 }, (_, i) => `word${String.fromCharCode(97 + i % 26)}`).join(" "),
+      imagePrompt: "A long scene", motionPrompt: "slow pan", imageStatus: "PENDING", clipStatus: "PENDING", audioStatus: "PENDING",
+    } });
   });
 
   afterAll(async () => {
@@ -365,6 +382,23 @@ describe("processTtsFitCheck", () => {
 
     const events = await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
     expect(events.map((e) => e.message)).toEqual(["RUNNING", "VO_SHORTENED", "VO_SHORTENED", "SCENE_EXTEND_NEEDED", "SUCCEEDED"]);
+  });
+
+  it("uses 19.7 seconds and 56 VO units for a 20-second scene", async () => {
+    const jobId = randomUUID();
+    await prisma.job.create({ data: { id: jobId, projectId, sceneId: twentySecSceneId, type: "TTS", status: "QUEUED", maxAttempts: 4, idempotencyKey: `TTS:${twentySecSceneId}` } });
+    const jsonSpy = vi.spyOn(MockLLMProvider.prototype, "json");
+    try {
+      await processTtsFitCheck(ttsFitCheckPayloadSchema.parse({ jobId, projectId, sceneId: twentySecSceneId }), { prisma, publisher, s3 });
+      expect(jsonSpy).toHaveBeenCalled();
+      const first = jsonSpy.mock.calls[0]?.[0];
+      const input = first?.input[0] as { text: string };
+      const body = JSON.parse(input.text) as { max_seconds: number; max_units: number };
+      expect(body.max_seconds).toBeCloseTo(19.7);
+      expect(body.max_units).toBe(56);
+    } finally {
+      jsonSpy.mockRestore();
+    }
   });
 
   it("marks Scene.audioStatus FAILED when the provider call throws", async () => {
