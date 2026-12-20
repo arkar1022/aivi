@@ -1,8 +1,9 @@
 import type { PrismaClient, ProviderCredential as DbProviderCredential } from "@storyreel/db";
 import {
+  CloudflareImageProvider,
   CredentialScheduler,
-  GeminiImageProvider,
   MockImageProvider,
+  OpenAIImageProvider,
   ProviderError,
   decrypt,
   type AcquireOutcome,
@@ -16,7 +17,7 @@ import {
  * (lease TTL sizing, future fallback ladder) -- `ImageProvider#generate`'s
  * own signature carries no job-type field, so a caller names it once per
  * `getImageProviders` call instead. Defaults to `SCENE_IMAGE`. */
-export type ImageJobType = "SCENE_IMAGE" | "CHARACTER_IMAGE";
+export type ImageJobType = "SCENE_IMAGE" | "CHARACTER_IMAGE" | "OBJECT_IMAGE";
 
 export interface ImageProviderDeps {
   /** Reused across calls in production; imageProviders.test.ts passes one scoped to the test. */
@@ -25,8 +26,11 @@ export interface ImageProviderDeps {
   masterKey?: string;
   jobType?: ImageJobType;
   /** Test seam: swap in a fake `ImageProvider` instead of constructing the real
-   * `GeminiImageProvider` (and never touching `@google/genai` or the network). */
-  createProvider?: (opts: { apiKey: string; model?: string }) => ImageProvider;
+   * OpenAI adapter (and never touching the SDK or network). */
+  createProvider?: (opts: { apiKey: string; model?: string; quality?: string }) => ImageProvider;
+  /** Test seam: swap in a fake `ImageProvider` instead of constructing the real
+   * Cloudflare Workers AI adapter (and never touching the network). */
+  createCloudflareProvider?: (opts: { apiToken: string; accountId: string }) => ImageProvider;
 }
 
 function candidateFromRow(row: DbProviderCredential): CandidateCredential {
@@ -44,8 +48,33 @@ function candidateFromRow(row: DbProviderCredential): CandidateCredential {
   };
 }
 
+const IMAGE_CREDENTIAL_WAIT_MS = 10 * 60_000;
+
+async function acquireImageLease(
+  scheduler: CredentialScheduler,
+  providerName: string,
+  jobType: ImageJobType,
+  candidate: CandidateCredential,
+): ReturnType<CredentialScheduler["acquire"]> {
+  const attempt = () => scheduler.acquire(providerName, jobType, [candidate]);
+  const lease = await attempt();
+  if (lease || candidate.status !== "HEALTHY" ||
+      (candidate.dailyLimit != null && candidate.usedToday >= candidate.dailyLimit)) return lease;
+
+  // OpenAI image credentials commonly allow a single in-flight generation.
+  // Keep additional scene jobs waiting for the lease instead of failing them
+  // immediately when a batch starts several images at once.
+  const deadline = Date.now() + IMAGE_CREDENTIAL_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const nextLease = await attempt();
+    if (nextLease) return nextLease;
+  }
+  return null;
+}
+
 /**
- * Wraps one `gemini` `ProviderCredential` row into an `ImageProvider`.
+ * Wraps one `openai` `ProviderCredential` row into an `ImageProvider`.
  * `generate()`: acquire a lease for this credential only (so the scheduler's
  * capacity/cooldown/quota filtering and circuit breaker apply, even though
  * there is exactly one candidate here -- ordering across credentials is
@@ -54,36 +83,37 @@ function candidateFromRow(row: DbProviderCredential): CandidateCredential {
  * release with the outcome the breaker expects.
  *
  * The decrypted secret lives only in this function's local `apiKey`
- * variable: it is passed to `GeminiImageProvider`'s constructor (which
- * itself never logs or re-exposes it, see GeminiImageProvider.ts) and nowhere
+ * variable: it is passed to `OpenAIImageProvider`'s constructor (which
+ * itself never logs or re-exposes it) and nowhere
  * else -- never logged, never put on `DecryptedCredential.secret` in a form
  * a caller could serialize (that field is required by `ProviderContext`'s
  * shape but this wrapper never logs or returns the context it builds).
  */
 function wrapCredential(
   row: DbProviderCredential,
-  deps: { scheduler: CredentialScheduler; masterKey: string; jobType: ImageJobType; createProvider: NonNullable<ImageProviderDeps["createProvider"]> },
+  providerName: string,
+  deps: { scheduler: CredentialScheduler; masterKey: string; jobType: ImageJobType; buildProvider: (secret: string, row: DbProviderCredential) => ImageProvider },
 ): ImageProvider {
   const candidate = candidateFromRow(row);
 
   return {
-    id: `gemini:${row.id}`,
+    id: `${providerName}:${row.id}`,
     async generate(
       req: Parameters<ImageProvider["generate"]>[0],
       ctx: ProviderContext,
     ): ReturnType<ImageProvider["generate"]> {
-      const lease = await deps.scheduler.acquire("gemini", deps.jobType, [candidate]);
+      const lease = await acquireImageLease(deps.scheduler, providerName, deps.jobType, candidate);
       if (!lease) {
         // WAITING_CREDENTIAL: no candidate currently has capacity. Surfaced as
         // PROVIDER_UNAVAILABLE so a future `runWithProviders` (Task 4/6) can
         // fall back to the next provider in the array / retry per its ladder.
-        throw new ProviderError("PROVIDER_UNAVAILABLE", "No gemini credential currently has capacity");
+        throw new ProviderError("PROVIDER_UNAVAILABLE", `No ${providerName} image credential currently has capacity`);
       }
 
       let outcome: AcquireOutcome = "FAILURE";
       try {
-        const apiKey = decrypt(row.secretEnc, deps.masterKey);
-        const provider = deps.createProvider({ apiKey });
+        const secret = decrypt(row.secretEnc, deps.masterKey);
+        const provider = deps.buildProvider(secret, row);
         const decryptedCredential: DecryptedCredential = {
           id: row.id,
           provider: row.provider,
@@ -94,7 +124,7 @@ function wrapCredential(
           inFlight: row.inFlight,
           usedToday: row.usedToday,
           priority: row.priority,
-          secret: apiKey,
+          secret,
         };
         const result = await provider.generate(req, { ...ctx, credential: decryptedCredential });
         outcome = "SUCCESS";
@@ -114,31 +144,75 @@ function wrapCredential(
 /**
  * `MOCK_PROVIDERS=true` -- the gate M1/M2 already use -- returns exactly one
  * fixture `MockImageProvider` and never queries the database or touches a
- * real credential. Otherwise, queries enabled `gemini` credentials (ordered
- * by `priority asc`) and returns one real, credential-scheduler-wrapped
- * `GeminiImageProvider` per row.
+ * real credential. Otherwise, queries enabled `cloudflare_images` and
+ * `openai` credentials (each ordered by `priority asc`) and returns one
+ * credential-scheduler-wrapped provider per row, Cloudflare rows first:
+ * Cloudflare's FLUX.1-schnell is free (small daily Neuron allowance) but
+ * text-to-image only (no reference-image support -- see
+ * `CloudflareImageProvider`'s own `CREDENTIAL_UNAVAILABLE` guard for
+ * ref-bearing requests), so it only ever serves requests OpenAI would
+ * otherwise have been paid for; OpenAI remains the real fallback for
+ * everything else (ref-bearing scenes, Cloudflare's quota exhausted, etc).
  */
 export async function getImageProviders(
   prisma: PrismaClient,
   deps: ImageProviderDeps = {},
+  imageProvider?: string | null,
 ): Promise<ImageProvider[]> {
-  if (process.env.MOCK_PROVIDERS === "true") {
-    return [new MockImageProvider()];
-  }
-
   const masterKey = deps.masterKey ?? process.env.MASTER_KEY;
-  if (!masterKey) {
-    throw new Error("MASTER_KEY is required to decrypt gemini provider credentials when MOCK_PROVIDERS is not true");
+
+  // Decoupled from MOCK_PROVIDERS on purpose (same reasoning as
+  // apps/worker/src/index.ts's `llm` construction): that flag also gates
+  // TTS/video/moderation, and a real, enabled `openai`/`cloudflare_images`
+  // ProviderCredential row -- added through the admin API, which is how
+  // credentials have always been provisioned here -- is a clearer, more
+  // specific signal that this one stage should go real than one global
+  // switch. No real rows (or no MASTER_KEY to decrypt one) -- still the
+  // mock fixture, regardless of MOCK_PROVIDERS, so a misconfigured env
+  // never crashes image generation outright.
+  //
+  // Project-level choice (Project.imageProvider): "openai" skips Cloudflare
+  // entirely so every image in the project shares one model's look, rather
+  // than silently mixing Cloudflare's free model (text-to-image only) with
+  // OpenAI (used whenever reference images are needed) within one project.
+  const forceOpenaiOnly = imageProvider === "openai";
+  const [cloudflareRows, openaiRows] = masterKey
+    ? await Promise.all([
+        forceOpenaiOnly
+          ? Promise.resolve([])
+          : prisma.providerCredential.findMany({ where: { provider: "cloudflare_images", enabled: true }, orderBy: { priority: "asc" } }),
+        prisma.providerCredential.findMany({ where: { provider: "openai", enabled: true }, orderBy: { priority: "asc" } }),
+      ])
+    : [[], []];
+
+  if (cloudflareRows.length === 0 && openaiRows.length === 0) {
+    return [new MockImageProvider()];
   }
 
   const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
   const jobType = deps.jobType ?? "SCENE_IMAGE";
-  const createProvider = deps.createProvider ?? ((opts) => new GeminiImageProvider(opts));
+  const createProvider = deps.createProvider ?? ((opts) => new OpenAIImageProvider(opts));
+  const createCloudflareProvider = deps.createCloudflareProvider ?? ((opts) => new CloudflareImageProvider(opts));
 
-  const rows = await prisma.providerCredential.findMany({
-    where: { provider: "gemini", enabled: true },
-    orderBy: { priority: "asc" },
-  });
+  const cloudflareProviders = cloudflareRows.map((row) =>
+    wrapCredential(row, "cloudflare", {
+      scheduler,
+      masterKey: masterKey as string,
+      jobType,
+      buildProvider: (secret, r) => {
+        const accountId = (r.meta as { accountId?: string } | null)?.accountId ?? "";
+        return createCloudflareProvider({ apiToken: secret, accountId });
+      },
+    }),
+  );
+  const openaiProviders = openaiRows.map((row) =>
+    wrapCredential(row, "openai", {
+      scheduler,
+      masterKey: masterKey as string,
+      jobType,
+      buildProvider: (secret) => createProvider({ apiKey: secret }),
+    }),
+  );
 
-  return rows.map((row) => wrapCredential(row, { scheduler, masterKey, jobType, createProvider }));
+  return [...cloudflareProviders, ...openaiProviders];
 }

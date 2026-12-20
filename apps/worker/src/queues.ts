@@ -10,6 +10,7 @@ import IORedis from "ioredis";
 export const QUEUE_NAMES = [
   "story",
   "character-image",
+  "object-image",
   "scene-image",
   "video",
   "tts",

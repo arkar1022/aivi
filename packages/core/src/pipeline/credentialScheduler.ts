@@ -63,6 +63,7 @@ const BREAKER_KEY_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
 const JOB_TIMEOUT_MS_BY_TYPE: Record<string, number> = {
   STORY_PLAN: 60_000,
   CHARACTER_IMAGE: 120_000,
+  OBJECT_IMAGE: 120_000,
   SCENE_SCRIPT: 60_000,
   SCENE_IMAGE: 120_000,
   VIDEO_CLIP: 600_000,
@@ -189,7 +190,21 @@ export class CredentialScheduler {
 
       const eligible = candidates.filter((c) => {
         if (!c.enabled) return false;
-        const statusOk = c.status === "HEALTHY" || (c.status === "COOLDOWN" && !!c.cooldownUntil && c.cooldownUntil.getTime() < nowMs);
+        // Bug fix: this previously checked `quotaResetAt` for BOTH statuses,
+        // which is the wrong field for COOLDOWN -- `release()`'s own
+        // circuit-breaker path (3 consecutive failures) only ever sets
+        // `cooldownUntil` on its ReleaseResult, never `quotaResetAt` (that
+        // field is QUOTA_EXHAUSTED's own recovery timestamp, set
+        // separately). With the old check, a credential the breaker put
+        // into COOLDOWN had `quotaResetAt === null` forever, so `!!c.
+        // quotaResetAt` was always false and the credential could never be
+        // re-admitted once its cooldown passed -- a permanent, silent loss
+        // of that credential from the rotation until someone manually
+        // reset it in the admin UI. Each status now checks its own real
+        // recovery field.
+        const statusOk = c.status === "HEALTHY" ||
+          (c.status === "COOLDOWN" && !!c.cooldownUntil && c.cooldownUntil.getTime() <= nowMs) ||
+          (c.status === "QUOTA_EXHAUSTED" && !!c.quotaResetAt && c.quotaResetAt.getTime() <= nowMs);
         if (!statusOk) return false;
         if (c.dailyLimit != null && c.usedToday >= c.dailyLimit) return false;
         return true;
