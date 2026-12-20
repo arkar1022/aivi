@@ -44,11 +44,31 @@ export default async function StoryPage({ params }: { params: Promise<{ id: stri
         },
         orderBy: { order: "asc" },
       },
+      objects: {
+        select: { id: true, slug: true, name: true, kind: true, description: true, imagePrompt: true, visualAnchor: true, order: true },
+        orderBy: { order: "asc" },
+      },
     },
   });
   if (!project) {
     notFound();
   }
+
+  const storyPlanJobs = await prisma.job.findMany({
+    where: { projectId, type: "STORY_PLAN" },
+    select: {
+      id: true,
+      status: true,
+      attempt: true,
+      maxAttempts: true,
+      errorCode: true,
+      errorMessage: true,
+      startedAt: true,
+      finishedAt: true,
+    },
+    orderBy: { finishedAt: "desc" },
+  });
+  const storyPlanJob = storyPlanJobs.find((job) => job.status === "QUEUED" || job.status === "RUNNING") ?? storyPlanJobs[0] ?? null;
 
   return (
     <main>
@@ -58,6 +78,8 @@ export default async function StoryPage({ params }: { params: Promise<{ id: stri
         initialStatus={project.status}
         initialStory={project.story as Record<string, unknown> | null}
         initialCharacters={project.characters}
+        initialObjects={project.objects}
+        initialStoryJob={storyPlanJob}
       />
     </main>
   );

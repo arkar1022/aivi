@@ -24,10 +24,26 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    include: { characters: true, scenes: true, references: true },
+    include: { characters: true, objects: { orderBy: { order: "asc" } }, scenes: true, references: true },
   });
 
-  return NextResponse.json({ project });
+  const storyPlanJobs = await prisma.job.findMany({
+    where: { projectId, type: "STORY_PLAN" },
+    select: {
+      id: true,
+      status: true,
+      attempt: true,
+      maxAttempts: true,
+      errorCode: true,
+      errorMessage: true,
+      startedAt: true,
+      finishedAt: true,
+    },
+    orderBy: { finishedAt: "desc" },
+  });
+  const storyPlanJob = storyPlanJobs.find((job) => job.status === "QUEUED" || job.status === "RUNNING") ?? storyPlanJobs[0] ?? null;
+
+  return NextResponse.json({ project, storyPlanJob });
 }
 
 /**
