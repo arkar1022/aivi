@@ -1354,7 +1354,12 @@ function SceneCardItem({
     <li className="scene-card" id={`scene-${scene.index}`}>
       <header className="scene-card-header">
         <div><p className="eyebrow">Scene {String(scene.index).padStart(2, "0")}</p><h2>{scene.durationSec} second scene</h2></div>
-        <span className="scene-shot-meta">{scene.camera?.replaceAll("_", " ") ?? "Camera not set"}</span>
+        {/* Bug fix: this used to show the scene's own (now-deprecated,
+            sub-clip-1-only) camera field as if it applied to the whole
+            scene -- misleading once a scene can have several sub-clips
+            with different camera moves, each already labelled in its own
+            SubClipPanel below. */}
+        <span className="scene-shot-meta">{(scene.subClips?.length ?? 0)} clip{scene.subClips?.length === 1 ? "" : "s"}</span>
         {scene.speakerName && <span className="scene-speaker-badge">Dialogue · {scene.speakerName}</span>}
       </header>
       <div className="scene-stage-grid">
