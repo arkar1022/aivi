@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { buildStoryPlanSchema, storyPlanCharacterSchema } from "./storyPlan";
 
+function baseObject() {
+  return {
+    slug: "o1",
+    name: "ရွှေနောက်ခံ",
+    name_en: "Golden shrine",
+    kind: "building" as const,
+    description: "A small gilded shrine at the village edge.",
+    visual_anchor: "Golden pagoda-style shrine with red pillars and bells, slightly weathered, consistent lighting.",
+    image_prompt: "Object reference sheet of a small gilded village shrine, plain background, even lighting.",
+    reference_image_ids: ["ref_1"],
+  };
+}
+
+function validObject(overrides: Partial<ReturnType<typeof baseObject>> = {}) {
+  return { ...baseObject(), ...overrides };
+}
+
 function validCharacter(overrides: Partial<ReturnType<typeof baseCharacter>> = {}) {
   return { ...baseCharacter(), ...overrides };
 }
@@ -28,6 +45,7 @@ function validPlan() {
     synopsis: "A longer synopsis of the story.",
     style_block: "2D storybook watercolor, soft pastel colors, warm lighting.",
     characters: [validCharacter()],
+    objects: [],
     settings: [{ slug: "s1", name: "Village square", description_en: "a quiet village square at dawn" }],
     acts: [
       { act: 1, title: "Setup", summary: "Intro", scene_start: 1, scene_end: 6 },
@@ -91,6 +109,65 @@ describe("storyPlanSchema", () => {
     const schema = buildStoryPlanSchema({ sceneCount: 12, referenceImageIds: ["ref_1"] });
     const plan = validPlan();
     plan.characters = [validCharacter({ image_prompt: "" })];
+    expect(() => schema.parse(plan)).toThrow();
+  });
+
+  it("round-trips a valid plan with 2 objects", () => {
+    const schema = buildStoryPlanSchema({ sceneCount: 12, referenceImageIds: ["ref_1"] });
+    const plan = validPlan();
+    plan.objects = [validObject({ slug: "o1" }), validObject({ slug: "o2", name_en: "Family boat" })];
+    const parsed = schema.parse(plan);
+    expect(parsed.objects).toHaveLength(2);
+    expect(parsed.objects[0]?.slug).toBe("o1");
+    expect(parsed.objects[1]?.slug).toBe("o2");
+  });
+
+  it("rejects more than 8 objects", () => {
+    const schema = buildStoryPlanSchema({ sceneCount: 12, referenceImageIds: ["ref_1"] });
+    const plan = validPlan();
+    plan.objects = ["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8", "o9"].map((slug) => validObject({ slug }));
+    expect(() => schema.parse(plan)).toThrow();
+  });
+
+  it("rejects an object slug not matching ^o[1-8]$", () => {
+    const schema = buildStoryPlanSchema({ sceneCount: 12, referenceImageIds: ["ref_1"] });
+    const plan = validPlan();
+    plan.objects = [validObject({ slug: "o9" })];
+    expect(() => schema.parse(plan)).toThrow();
+  });
+
+  it("rejects a non-unique object slug", () => {
+    const schema = buildStoryPlanSchema({ sceneCount: 12, referenceImageIds: ["ref_1"] });
+    const plan = validPlan();
+    plan.objects = [validObject({ slug: "o1" }), validObject({ slug: "o1" })];
+    expect(() => schema.parse(plan)).toThrow();
+  });
+
+  it("rejects an object reference_image_ids entry not in the supplied set", () => {
+    const schema = buildStoryPlanSchema({ sceneCount: 12, referenceImageIds: ["ref_1"] });
+    const plan = validPlan();
+    plan.objects = [validObject({ reference_image_ids: ["ref_unknown"] })];
+    expect(() => schema.parse(plan)).toThrow();
+  });
+
+  it("rejects an empty object image_prompt", () => {
+    const schema = buildStoryPlanSchema({ sceneCount: 12, referenceImageIds: ["ref_1"] });
+    const plan = validPlan();
+    plan.objects = [validObject({ image_prompt: "" })];
+    expect(() => schema.parse(plan)).toThrow();
+  });
+
+  it("rejects an empty object visual_anchor", () => {
+    const schema = buildStoryPlanSchema({ sceneCount: 12, referenceImageIds: ["ref_1"] });
+    const plan = validPlan();
+    plan.objects = [validObject({ visual_anchor: "" })];
+    expect(() => schema.parse(plan)).toThrow();
+  });
+
+  it("rejects an object kind not in the enum", () => {
+    const schema = buildStoryPlanSchema({ sceneCount: 12, referenceImageIds: ["ref_1"] });
+    const plan = validPlan();
+    plan.objects = [validObject({ kind: "animal" as never })];
     expect(() => schema.parse(plan)).toThrow();
   });
 });

@@ -28,6 +28,18 @@ export const storyPlanCharacterSchema = z.object({
 });
 export type StoryPlanCharacter = z.infer<typeof storyPlanCharacterSchema>;
 
+export const storyPlanObjectSchema = z.object({
+  slug: z.string(), // o1..o8, stable id
+  name: z.string(),
+  name_en: z.string(),
+  kind: z.enum(["prop", "vehicle", "building", "location", "other"]),
+  description: z.string(),
+  visual_anchor: z.string(),
+  image_prompt: z.string(),
+  reference_image_ids: z.array(z.string()),
+});
+export type StoryPlanObject = z.infer<typeof storyPlanObjectSchema>;
+
 export const storyPlanSettingSchema = z.object({
   slug: z.string(), // s1..sN
   name: z.string(),
@@ -51,12 +63,14 @@ const baseStoryPlanSchema = z.object({
   synopsis: z.string(),
   style_block: z.string(),
   characters: z.array(storyPlanCharacterSchema),
+  objects: z.array(storyPlanObjectSchema),
   settings: z.array(storyPlanSettingSchema),
   acts: z.array(storyPlanActSchema),
 });
 export type StoryPlan = z.infer<typeof baseStoryPlanSchema>;
 
 const CHARACTER_SLUG_RE = /^c([1-9]|10)$/;
+const OBJECT_SLUG_RE = /^o[1-8]$/;
 
 /**
  * Builds the full story_plan Zod schema, including the server-side checks
@@ -118,6 +132,58 @@ export function buildStoryPlanSchema(opts: { sceneCount: number; referenceImageI
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: ["characters", index, "reference_image_ids", refIndex],
+            message: `reference_image_ids references unknown id "${refId}"`,
+          });
+        }
+      });
+    });
+
+    if (plan.objects.length > 8) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["objects"],
+        message: `objects.length must be <= 8, got ${plan.objects.length}`,
+      });
+    }
+
+    const seenObjectSlugs = new Set<string>();
+    plan.objects.forEach((object, index) => {
+      if (!OBJECT_SLUG_RE.test(object.slug)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["objects", index, "slug"],
+          message: `object slug "${object.slug}" must match ^o[1-8]$`,
+        });
+      }
+      if (seenObjectSlugs.has(object.slug)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["objects", index, "slug"],
+          message: `duplicate object slug "${object.slug}"`,
+        });
+      }
+      seenObjectSlugs.add(object.slug);
+
+      if (object.image_prompt.trim() === "") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["objects", index, "image_prompt"],
+          message: "image_prompt must not be empty",
+        });
+      }
+      if (object.visual_anchor.trim() === "") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["objects", index, "visual_anchor"],
+          message: "visual_anchor must not be empty",
+        });
+      }
+
+      object.reference_image_ids.forEach((refId, refIndex) => {
+        if (!knownReferenceImageIds.has(refId)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["objects", index, "reference_image_ids", refIndex],
             message: `reference_image_ids references unknown id "${refId}"`,
           });
         }

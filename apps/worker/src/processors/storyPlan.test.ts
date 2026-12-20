@@ -86,6 +86,7 @@ describe("story queue worker (storyPlan)", () => {
     await queue.obliterate({ force: true }).catch(() => {});
     await queue.close();
     await prisma.character.deleteMany({ where: { projectId } });
+    await prisma.storyObject.deleteMany({ where: { projectId } });
     await prisma.jobEvent.deleteMany({ where: { jobId } });
     await prisma.job.deleteMany({ where: { id: jobId } });
     await prisma.referenceImage.deleteMany({ where: { projectId } });
@@ -152,6 +153,11 @@ describe("story queue worker (storyPlan)", () => {
       expect(c1?.referenceImageIds).toEqual([refImageIds[0]]);
       expect(c2?.referenceImageIds).toEqual([]);
 
+      // The default fixture (`buildFixtureStoryPlan`) returns `objects: []`,
+      // so the default mock-mode path persists zero StoryObject rows.
+      const objects = await prisma.storyObject.findMany({ where: { projectId } });
+      expect(objects).toHaveLength(0);
+
       // Clean up so the FAILED-path test below can assert zero Character
       // rows created from its own (failed) job, in isolation from this run.
       await prisma.character.deleteMany({ where: { projectId } });
@@ -162,6 +168,114 @@ describe("story queue worker (storyPlan)", () => {
       // afterAll: a worker left open would otherwise race the next test's
       // own worker for jobs added to the same QUEUE_NAME queue.
       await worker.close();
+    }
+  }, 15_000);
+
+  it("persists 2 StoryObject rows in o1, o2 order with nameEn/kind/order mapped, from a queued LLM result carrying objects", async () => {
+    const publisher = new RedisPublisher(connection.duplicate());
+    const llm = new MockLLMProvider();
+    const moderation = new MockModerationProvider();
+
+    // Queued ahead of processStoryPlan's own fixture queueResult call, so the
+    // mock's FIFO resultQueue serves this one first (same pattern
+    // sceneScript.test.ts uses to override the processor's own fixture).
+    llm.queueResult({
+      title: "ရွာလေးရဲ့ ပုံပြင်",
+      title_en: "A folk tale",
+      logline: "A grandmother teaches her grandchild an old folk tale.",
+      synopsis: "A longer synopsis of the story.",
+      style_block: "2D cartoon, consistent palette and lighting, warm mood.",
+      characters: [
+        {
+          slug: "c1",
+          name: "ဇာတ်ဆောင်",
+          name_en: "Lead Character",
+          role: "protagonist",
+          description: "The story's main character.",
+          personality: "brave and curious",
+          visual_anchor: "A kids-friendly character, simple silhouette, bright clothing.",
+          image_prompt: "Full body character reference sheet, front-facing neutral pose.",
+          reference_image_ids: [],
+          voice_hint: null,
+        },
+      ],
+      objects: [
+        {
+          slug: "o1",
+          name: "ရွှေနောက်ခံ",
+          name_en: "Golden shrine",
+          kind: "building",
+          description: "A small gilded shrine at the village edge.",
+          visual_anchor: "Golden pagoda-style shrine with red pillars and bells, slightly weathered.",
+          image_prompt: "Object reference sheet of a small gilded village shrine, plain background.",
+          reference_image_ids: [],
+        },
+        {
+          slug: "o2",
+          name: "လှေငယ်",
+          name_en: "Family boat",
+          kind: "vehicle",
+          description: "A small wooden rowboat the family uses to cross the river.",
+          visual_anchor: "Weathered wooden rowboat, faded blue paint, single oar, consistent across scenes.",
+          image_prompt: "Object reference sheet of a small wooden rowboat, plain background.",
+          reference_image_ids: [],
+        },
+      ],
+      settings: [{ slug: "s1", name: "Main setting", description_en: "The story's primary setting." }],
+      acts: [{ act: 1, title: "Act 1", summary: "The whole story.", scene_start: 1, scene_end: 12 }],
+    });
+
+    const subscriber = connection.duplicate();
+    await subscriber.subscribe(projectEventsChannel(projectId));
+    const gotMessage = new Promise<void>((resolve) => {
+      subscriber.on("message", () => resolve());
+    });
+
+    const objWorker = new Worker(
+      QUEUE_NAME,
+      async (job) => {
+        const payload = storyPlanPayloadSchema.parse(job.data);
+        return processStoryPlan(payload, { prisma, llm, publisher, moderation });
+      },
+      { connection },
+    );
+
+    try {
+      const objJobId = randomUUID();
+      await prisma.job.create({
+        data: {
+          id: objJobId,
+          projectId,
+          type: "STORY_PLAN",
+          status: "QUEUED",
+          maxAttempts: 3,
+          idempotencyKey: `test-${objJobId}`,
+        },
+      });
+
+      const job = await queue.add("story-job-objects", { jobId: objJobId, projectId });
+      await job.waitUntilFinished(queueEvents, 10_000);
+      await gotMessage;
+
+      const objects = await prisma.storyObject.findMany({ where: { projectId }, orderBy: { order: "asc" } });
+      expect(objects).toHaveLength(2);
+      expect(objects.map((o) => o.slug)).toEqual(["o1", "o2"]);
+      const [o1, o2] = objects;
+      expect(o1?.nameEn).toBe("Golden shrine");
+      expect(o1?.kind).toBe("building");
+      expect(o1?.order).toBe(0);
+      expect(o2?.nameEn).toBe("Family boat");
+      expect(o2?.kind).toBe("vehicle");
+      expect(o2?.order).toBe(1);
+
+      await prisma.storyObject.deleteMany({ where: { projectId } });
+      await prisma.character.deleteMany({ where: { projectId } });
+      await prisma.jobEvent.deleteMany({ where: { jobId: objJobId } });
+      await prisma.job.deleteMany({ where: { id: objJobId } });
+    } finally {
+      await subscriber.unsubscribe();
+      await subscriber.quit();
+      await objWorker.close();
     }
   }, 15_000);
 
