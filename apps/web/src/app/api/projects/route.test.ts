@@ -324,6 +324,30 @@ describe("apps/web projects API routes", () => {
     expect(row?.status).toBe("DRAFT");
   });
 
+  it("rejects POST /api/projects with an out-of-catalog language as a 400 VALIDATION_ERROR (Task 2)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Bad language project",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+        language: "fr-FR",
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe("VALIDATION_ERROR");
+  });
+
   it("presigns a references PUT URL scoped under projects/{id}/refs/ and persists a ReferenceImage row", async () => {
     const req = new NextRequest(`http://localhost/api/projects/${projectId}/references`, {
       method: "POST",
@@ -569,6 +593,22 @@ describe("apps/web projects API routes", () => {
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body.error).toBe("VERSION_CONFLICT");
+  });
+
+  it("PATCH /api/projects/:id rejects an out-of-range speechRate as a 400 VALIDATION_ERROR (Task 2)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const before = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+
+    const req = new NextRequest(`http://localhost/api/projects/${projectId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ speechRate: 25, version: before.version }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await patchProject(req, { params: Promise.resolve({ id: projectId }) });
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe("VALIDATION_ERROR");
   });
 
   it("GET /api/projects/:id/estimate returns a positive cost/time estimate before any Scene rows exist", async () => {
