@@ -3,7 +3,7 @@ import { z } from "zod";
 import { S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
 import { ProviderError, edlSchema, renderEdl } from "@storyreel/core";
-import type { RenderOptions } from "@storyreel/core";
+import type { EdlSubtitleCue, EdlVideoClip, RenderOptions } from "@storyreel/core";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
@@ -35,6 +35,41 @@ export interface ProcessRenderResult {
 }
 
 /**
+ * Rebuilds one subtitle cue per scene for an older EDL saved with an empty
+ * subtitle track. Video entries are folded into per-scene windows by `group`:
+ * a v4 EDL emits one entry per sub-clip, contiguous and sharing
+ * `group: "scene-<index>"`; a v3 EDL has no `group`, so each entry is its own
+ * window (1:1 with scenes, by order). Windows line up with `scenes` (index asc).
+ */
+export function rebuildSubtitlesFromScenes(
+  video: EdlVideoClip[],
+  scenes: { index: number; voiceover: string | null }[],
+): EdlSubtitleCue[] {
+  const windows: { start: number; totalDurationSec: number }[] = [];
+  let previousGroup: string | undefined;
+  for (const [i, entry] of video.entries()) {
+    if (i === 0 || entry.group === undefined || entry.group !== previousGroup) {
+      windows.push({ start: entry.start, totalDurationSec: 0 });
+    }
+    previousGroup = entry.group;
+    windows[windows.length - 1]!.totalDurationSec += (entry.out - entry.in) / entry.speed + (entry.freezeTailSec ?? 0);
+  }
+  return scenes.flatMap((scene, i) => {
+    const window = windows[i];
+    if (!window || !scene.voiceover?.trim()) return [];
+    return [
+      {
+        id: `s-scene-${scene.index}`,
+        start: window.start,
+        end: window.start + window.totalDurationSec,
+        text: scene.voiceover,
+        style: "default",
+      },
+    ];
+  });
+}
+
+/**
  * Processes one `render` queue RENDER job (ARCHITECTURE.md §11 `POST
  * /export {type: "mp4"}`): loads `Project.edl` (parsed through `edlSchema`
  * -- it's untyped `Json` on the Prisma row), collects every `assetId` the
@@ -61,6 +96,13 @@ export async function processRender(payload: RenderPayload, deps: RenderDeps): P
   try {
     const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
     const edl = edlSchema.parse(project.edl);
+    // Older saved EDLs could have an empty subtitle track because caption
+    // creation depended on a separate SUBTITLE asset. Rebuild captions from
+    // the persisted scene narration so previously created projects export too.
+    if (edl.tracks.subtitle.length === 0) {
+      const scenes = await prisma.scene.findMany({ where: { projectId }, orderBy: { index: "asc" } });
+      edl.tracks.subtitle = rebuildSubtitlesFromScenes(edl.tracks.video, scenes);
+    }
 
     const assetIds = new Set<string>();
     for (const clip of edl.tracks.video) assetIds.add(clip.assetId);

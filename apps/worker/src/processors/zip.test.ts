@@ -103,6 +103,8 @@ describe("processZip", () => {
   let entriesA: Map<string, Buffer>;
   let entriesB: Map<string, Buffer>;
   let entriesNoRenderSibling: Map<string, Buffer>;
+  let projectCId: string; // 1 scene split into 2 sub-clips (sub-clip 2 has a FRESH image)
+  let entriesC: Map<string, Buffer>;
   let jobIdA: string;
 
   async function seedMinimalProject(opts: { withRender: boolean }): Promise<string> {
@@ -374,7 +376,115 @@ describe("processZip", () => {
         where: { id: sceneId },
         data: { selectedImageId: imageAssetId, selectedClipId: clipAssetId, selectedAudioId: audioAssetId },
       });
+      await prisma.sceneSubClip.create({
+        data: {
+          id: randomUUID(),
+          sceneId,
+          order: 1,
+          durationSec: 2,
+          motionPrompt: "m",
+          camera: "static",
+          imageSource: "SCENE_IMAGE",
+          clipStatus: "SUCCEEDED",
+          selectedClipId: clipAssetId,
+        },
+      });
     }
+
+    // --- Project C: one scene split into 2 sub-clips (shared image + FRESH image) ---
+    projectCId = randomUUID();
+    const sceneCId = randomUUID();
+    const subClipC1Id = randomUUID();
+    const subClipC2Id = randomUUID();
+    await prisma.project.create({
+      data: {
+        id: projectCId,
+        userId,
+        title: "Task 12 ZIP sub-clip test project",
+        status: "EDITING",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        targetSeconds: 10,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      },
+    });
+    await prisma.scene.create({
+      data: {
+        id: sceneCId,
+        projectId: projectCId,
+        index: 0,
+        durationSec: 4,
+        characterSlugs: [],
+        setting: "a village square",
+        voiceover: "Two shots, one line.",
+        imagePrompt: "p",
+        motionPrompt: "m",
+        shotType: "wide",
+        mood: "neutral",
+        imageStatus: "SUCCEEDED",
+        clipStatus: "SUCCEEDED",
+        audioStatus: "SUCCEEDED",
+      },
+    });
+    const seedAsset = async (kind: "SCENE_IMAGE" | "CLIP", subClipId: string | null, body: Buffer | string) => {
+      const id = randomUUID();
+      const mime = kind === "CLIP" ? "video/mp4" : "image/png";
+      const key = `projects/${projectCId}/scenes/${sceneCId}/${id}.${kind === "CLIP" ? "mp4" : "png"}`;
+      await putObject(key, Buffer.from(body), mime, { client: s3 });
+      await prisma.asset.create({
+        data: {
+          id,
+          projectId: projectCId,
+          sceneId: sceneCId,
+          subClipId,
+          kind,
+          source: "GENERATED",
+          storageKey: key,
+          mime,
+          durationSec: kind === "CLIP" ? 2 : null,
+          inputHash: `hash-${id}`,
+          params: {},
+          version: 1,
+        },
+      });
+      return id;
+    };
+    const sharedImageId = await seedAsset("SCENE_IMAGE", null, "shared-scene-image");
+    const clip1Id = await seedAsset("CLIP", subClipC1Id, "sub-clip-1-clip");
+    const clip2Id = await seedAsset("CLIP", subClipC2Id, "sub-clip-2-clip");
+    const freshImageId = await seedAsset("SCENE_IMAGE", subClipC2Id, "sub-clip-2-fresh-image");
+    await prisma.scene.update({ where: { id: sceneCId }, data: { selectedImageId: sharedImageId } });
+    await prisma.sceneSubClip.createMany({
+      data: [
+        {
+          id: subClipC1Id,
+          sceneId: sceneCId,
+          order: 1,
+          durationSec: 2,
+          motionPrompt: "m1",
+          camera: "pan_left",
+          imageSource: "SCENE_IMAGE",
+          clipStatus: "SUCCEEDED",
+          selectedClipId: clip1Id,
+        },
+        {
+          id: subClipC2Id,
+          sceneId: sceneCId,
+          order: 2,
+          durationSec: 2,
+          motionPrompt: "m2",
+          camera: "push_in",
+          imageSource: "FRESH",
+          imagePrompt: "fresh",
+          imageStatus: "SUCCEEDED",
+          selectedImageId: freshImageId,
+          clipStatus: "SUCCEEDED",
+          selectedClipId: clip2Id,
+        },
+      ],
+    });
 
     // --- Project B: same minimal shape plus a RENDER asset ---
     projectBId = await seedMinimalProject({ withRender: true });
@@ -400,10 +510,11 @@ describe("processZip", () => {
     jobIdA = runA.jobId;
     entriesB = (await runZip(projectBId)).entries;
     entriesNoRenderSibling = (await runZip(projectNoRenderSiblingId)).entries;
+    entriesC = (await runZip(projectCId)).entries;
   }, 60_000);
 
   afterAll(async () => {
-    const projectIds = [projectAId, projectBId, projectNoRenderSiblingId];
+    const projectIds = [projectAId, projectBId, projectNoRenderSiblingId, projectCId];
     await prisma.jobEvent.deleteMany({ where: { job: { projectId: { in: projectIds } } } });
     await prisma.job.deleteMany({ where: { projectId: { in: projectIds } } });
     await prisma.asset.deleteMany({ where: { projectId: { in: projectIds } } });
@@ -447,7 +558,7 @@ describe("processZip", () => {
 
     for (const dir of ["scenes/001", "scenes/002"]) {
       expect(entriesA.has(`${prefix}/${dir}/image.png`)).toBe(true);
-      expect(entriesA.has(`${prefix}/${dir}/clip.mp4`)).toBe(true);
+      expect(entriesA.has(`${prefix}/${dir}/clip-1.mp4`)).toBe(true);
       expect(entriesA.has(`${prefix}/${dir}/voice.wav`)).toBe(true);
       expect(entriesA.has(`${prefix}/${dir}/prompts.json`)).toBe(true);
     }
@@ -518,6 +629,31 @@ describe("processZip", () => {
     expect(srt).toContain("Scene 2 subtitle text");
   });
 
+  it("writes clip-<order> per sub-clip, image-<order> only for a FRESH sub-clip, and lists sub-clips in the manifest", () => {
+    const prefix = topLevelDir(entriesC);
+    const dir = `${prefix}/scenes/001`;
+    expect(entriesC.get(`${dir}/clip-1.mp4`)?.toString("utf-8")).toBe("sub-clip-1-clip");
+    expect(entriesC.get(`${dir}/clip-2.mp4`)?.toString("utf-8")).toBe("sub-clip-2-clip");
+    expect(entriesC.has(`${dir}/clip.mp4`)).toBe(false);
+    expect(entriesC.get(`${dir}/image-2.png`)?.toString("utf-8")).toBe("sub-clip-2-fresh-image");
+    expect(entriesC.has(`${dir}/image-1.png`)).toBe(false);
+    // The scene's shared image is the subClipId=null one, never the fresh sub-clip image.
+    expect(entriesC.get(`${dir}/image.png`)?.toString("utf-8")).toBe("shared-scene-image");
+
+    const manifest = JSON.parse(entriesC.get(`${prefix}/manifest.json`)!.toString("utf-8"));
+    expect(manifest.scenes[0].subClips).toEqual([
+      { order: 1, durationSec: 2, camera: "pan_left", imageSource: "SCENE_IMAGE", clipFile: "scenes/001/clip-1.mp4" },
+      {
+        order: 2,
+        durationSec: 2,
+        camera: "push_in",
+        imageSource: "FRESH",
+        clipFile: "scenes/001/clip-2.mp4",
+        imageFile: "scenes/001/image-2.png",
+      },
+    ]);
+  });
+
   // M8 Hardening fix-track-end finding 3: zip.ts must pass errorCode to
   // updateJobStatus on failure, same as the other 6 (non-render) processors
   // -- a scene whose `selectedClipId` Asset row points at a storageKey that
@@ -574,6 +710,19 @@ describe("processZip", () => {
         inputHash: "broken-clip-hash",
         params: {},
         version: 1,
+      },
+    });
+    await prisma.sceneSubClip.create({
+      data: {
+        id: randomUUID(),
+        sceneId: failSceneId,
+        order: 1,
+        durationSec: 2,
+        motionPrompt: "m",
+        camera: "static",
+        imageSource: "SCENE_IMAGE",
+        clipStatus: "PENDING",
+        selectedClipId: brokenClipAssetId,
       },
     });
 

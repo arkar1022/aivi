@@ -7,12 +7,12 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { assembleEdl, probeVideo, renderKenBurns } from "@storyreel/core";
-import type { Scene, Asset } from "@storyreel/core";
+import type { Scene, Asset, EdlVideoClip } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { createConnection } from "../queues";
 import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject, s3Bucket } from "../lib/s3";
-import { renderPayloadSchema, processRender } from "./render";
+import { rebuildSubtitlesFromScenes, renderPayloadSchema, processRender } from "./render";
 
 const execFileAsync = promisify(execFile);
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
@@ -156,16 +156,34 @@ describe("processRender", () => {
       where: { id: sceneId },
       data: { selectedClipId: clipAssetId, selectedAudioId: audioAssetId },
     });
+    // Task 8's assembleEdl emits one video entry per sub-clip, so a scene
+    // needs at least one SceneSubClip carrying its selected clip.
+    await prisma.sceneSubClip.create({
+      data: {
+        id: randomUUID(),
+        sceneId,
+        order: 1,
+        durationSec: CLIP_DURATION_SEC,
+        motionPrompt: "m",
+        camera: "static",
+        imageSource: "SCENE_IMAGE",
+        clipStatus: "SUCCEEDED",
+        selectedClipId: clipAssetId,
+      },
+    });
 
     // Real `assembleEdl` against the seeded rows (same mapping shape
     // `edl/assemble/route.test.ts` uses for its own expected-output
     // computation) -- persisted onto `Project.edl` so `processRender` reads
     // a real, previously-assembled EDL off the Prisma row, same as the
     // route would leave it.
-    const sceneRow = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+    const sceneRow = await prisma.scene.findUniqueOrThrow({
+      where: { id: sceneId },
+      include: { subClips: { orderBy: { order: "asc" } } },
+    });
     const assetRows = await prisma.asset.findMany({ where: { projectId } });
 
-    const scenes: Scene[] = [
+    const scenes: Parameters<typeof assembleEdl>[1] = [
       {
         ...sceneRow,
         act: sceneRow.act ?? 0,
@@ -237,6 +255,36 @@ describe("processRender", () => {
     expect(jobRow.finishedAt).toBeInstanceOf(Date);
   }, 60_000);
 
+  it("renders an older grouped (v4) EDL saved with an empty subtitle track, rebuilding captions from scene narration", async () => {
+    const original = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+    const legacyEdl = {
+      ...(original.edl as object),
+      tracks: {
+        ...(original.edl as { tracks: object }).tracks,
+        video: [
+          { id: "v-scene-0-1", group: "scene-0", assetId: clipAssetId, start: 0, in: 0, out: CLIP_DURATION_SEC, speed: 1 },
+          { id: "v-scene-0-2", group: "scene-0", assetId: clipAssetId, start: CLIP_DURATION_SEC, in: 0, out: CLIP_DURATION_SEC, speed: 1 },
+        ],
+        subtitle: [],
+      },
+    };
+    await prisma.project.update({ where: { id: projectId }, data: { edl: legacyEdl } });
+
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: { id: jobId, projectId, type: "RENDER", status: "QUEUED", maxAttempts: 4, idempotencyKey: `RENDER:${jobId}` },
+    });
+    try {
+      const result = await processRender(renderPayloadSchema.parse({ jobId, projectId }), { prisma, publisher, s3 });
+      const asset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId } });
+      const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
+      const probe = await probeVideo(Buffer.from(await object.Body!.transformToByteArray()));
+      expect(probe.durationSec).toBeGreaterThan(CLIP_DURATION_SEC);
+    } finally {
+      await prisma.project.update({ where: { id: projectId }, data: { edl: original.edl as object } });
+    }
+  }, 60_000);
+
   // M8 Hardening fix-track-end finding 3: render.ts must pass errorCode to
   // updateJobStatus on failure, same as the other 6 (non-zip) processors --
   // a project with no `Project.edl` set fails `edlSchema.parse` before any
@@ -284,4 +332,61 @@ describe("processRender", () => {
       await prisma.project.deleteMany({ where: { id: failProjectId } });
     }
   }, 30_000);
+});
+
+describe("rebuildSubtitlesFromScenes", () => {
+  const clip = (id: string, start: number, out: number, extra: Partial<EdlVideoClip> = {}): EdlVideoClip => ({
+    id,
+    assetId: `asset-${id}`,
+    start,
+    in: 0,
+    out,
+    speed: 1,
+    ...extra,
+  });
+
+  it("v4 EDL: one cue per scene group, spanning every sub-clip of the group", () => {
+    const video = [
+      clip("v-scene-0-1", 0, 2, { group: "scene-0" }),
+      clip("v-scene-0-2", 2, 3, { group: "scene-0", freezeTailSec: 0.5 }),
+      clip("v-scene-1-1", 5.5, 4, { group: "scene-1" }),
+    ];
+    const cues = rebuildSubtitlesFromScenes(video, [
+      { index: 0, voiceover: "First scene." },
+      { index: 1, voiceover: "Second scene." },
+    ]);
+    expect(cues).toEqual([
+      { id: "s-scene-0", start: 0, end: 5.5, text: "First scene.", style: "default" },
+      { id: "s-scene-1", start: 5.5, end: 9.5, text: "Second scene.", style: "default" },
+    ]);
+  });
+
+  it("v4 EDL: a grouped 2-sub-clip scene followed by an ungrouped entry keeps scene 2 unaffected", () => {
+    const video = [
+      clip("a", 0, 2, { group: "scene-0", speed: 0.8 }),
+      clip("b", 2.5, 2, { group: "scene-0", speed: 0.8 }),
+      clip("c", 5, 3),
+    ];
+    const cues = rebuildSubtitlesFromScenes(video, [
+      { index: 0, voiceover: "One." },
+      { index: 1, voiceover: "Two." },
+    ]);
+    expect(cues.map((c) => [c.start, c.end])).toEqual([
+      [0, 5],
+      [5, 8],
+    ]);
+  });
+
+  it("v3 EDL (no group): every video entry is its own scene, 1:1 by order", () => {
+    const video = [clip("v1", 0, 2), clip("v2", 2, 3, { speed: 0.5 }), clip("v3", 8, 1)];
+    const cues = rebuildSubtitlesFromScenes(video, [
+      { index: 0, voiceover: "A." },
+      { index: 1, voiceover: "  " },
+      { index: 2, voiceover: "C." },
+    ]);
+    expect(cues).toEqual([
+      { id: "s-scene-0", start: 0, end: 2, text: "A.", style: "default" },
+      { id: "s-scene-2", start: 8, end: 9, text: "C.", style: "default" },
+    ]);
+  });
 });

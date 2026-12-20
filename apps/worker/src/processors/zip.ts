@@ -95,6 +95,16 @@ function hexToAssColor(hex: string): string {
   return `&H00${bb}${gg}${rr}`.toUpperCase();
 }
 
+/** One `manifest.json` `scenes[].subClips[]` entry; file paths are archive paths (relative to the project-slug dir), `null` when no asset existed. `imageFile` only for a FRESH sub-clip. */
+interface ManifestSubClip {
+  order: number;
+  durationSec: number;
+  camera: string;
+  imageSource: string;
+  clipFile: string | null;
+  imageFile?: string | null;
+}
+
 interface SubtitleCueLike {
   start: number;
   end: number;
@@ -112,6 +122,7 @@ const DEFAULT_SUBTITLE_STYLE: EdlSubtitleStyle = {
   size: 42,
   color: "#FFFFFF",
   outline: 3,
+  outlineColor: "#000000",
   position: "bottom",
 };
 
@@ -126,7 +137,7 @@ function buildAss(cues: SubtitleCueLike[], subtitleStyles: Record<string, EdlSub
 
   const styleLines = Array.from(styleNames).map((name) => {
     const style = subtitleStyles[name] ?? DEFAULT_SUBTITLE_STYLE;
-    return `Style: ${name},${style.font},${style.size},${hexToAssColor(style.color)},&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,${style.outline},0,2,10,10,10,1`;
+    return `Style: ${name},${style.font},${style.size},${hexToAssColor(style.color)},&H000000FF,${hexToAssColor(style.outlineColor ?? "#000000")},&H64000000,0,0,0,0,100,100,0,0,1,${style.outline},0,2,10,10,10,1`;
   });
 
   const eventLines = cues.map(
@@ -206,7 +217,11 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
   try {
     const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
     const characters = await prisma.character.findMany({ where: { projectId }, orderBy: { order: "asc" } });
-    const scenes = await prisma.scene.findMany({ where: { projectId }, orderBy: { index: "asc" } });
+    const scenes = await prisma.scene.findMany({
+      where: { projectId },
+      orderBy: { index: "asc" },
+      include: { subClips: { orderBy: { order: "asc" } } },
+    });
     const assets = await prisma.asset.findMany({ where: { projectId } });
     const referenceImages = await prisma.referenceImage.findMany({ where: { projectId } });
     const usageLedger = await prisma.usageLedger.findMany({ where: { projectId } });
@@ -321,15 +336,20 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
     }
 
     const subtitleCues: SubtitleCueLike[] = [];
+    const manifestSubClipsBySceneId = new Map<string, ManifestSubClip[]>();
 
     for (const scene of scenes) {
       const dir = `scenes/${sceneDirName(scene.index)}`;
       const sceneAssets = assetsBySceneId.get(scene.id) ?? [];
 
+      // A scene's own shared image takes never include a FRESH sub-clip's image.
+      const selectedImage = scene.selectedImageId ? assetById.get(scene.selectedImageId) : undefined;
       const rawImage =
-        (scene.selectedImageId && assetById.get(scene.selectedImageId)?.kind === "SCENE_IMAGE"
-          ? assetById.get(scene.selectedImageId)
-          : undefined) ?? latestByKind(sceneAssets, "SCENE_IMAGE");
+        (selectedImage?.kind === "SCENE_IMAGE" && selectedImage.subClipId === null ? selectedImage : undefined) ??
+        latestByKind(
+          sceneAssets.filter((a) => a.subClipId === null),
+          "SCENE_IMAGE",
+        );
       if (rawImage) {
         const bytes = await fetchAssetBytes(s3, rawImage.storageKey);
         const name = `${dir}/image.${extensionForMime(rawImage.mime, "png")}`;
@@ -345,14 +365,44 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
         manifestAssetMap[processedImage.id] = name;
       }
 
-      const clip =
-        (scene.selectedClipId ? assetById.get(scene.selectedClipId) : undefined) ?? latestByKind(sceneAssets, "CLIP");
-      if (clip) {
-        const bytes = await fetchAssetBytes(s3, clip.storageKey);
-        const name = `${dir}/clip.${extensionForMime(clip.mime, "mp4")}`;
-        append(name, bytes);
-        manifestAssetMap[clip.id] = name;
+      const manifestSubClips: ManifestSubClip[] = [];
+      for (const subClip of scene.subClips) {
+        const subClipAssets = sceneAssets.filter((a) => a.subClipId === subClip.id);
+
+        let clipFile: string | null = null;
+        const clip =
+          (subClip.selectedClipId ? assetById.get(subClip.selectedClipId) : undefined) ??
+          latestByKind(subClipAssets, "CLIP");
+        if (clip) {
+          const bytes = await fetchAssetBytes(s3, clip.storageKey);
+          clipFile = `${dir}/clip-${subClip.order}.${extensionForMime(clip.mime, "mp4")}`;
+          append(clipFile, bytes);
+          manifestAssetMap[clip.id] = clipFile;
+        }
+
+        let imageFile: string | null = null;
+        if (subClip.imageSource === "FRESH") {
+          const image =
+            (subClip.selectedImageId ? assetById.get(subClip.selectedImageId) : undefined) ??
+            latestByKind(subClipAssets, "SCENE_IMAGE");
+          if (image) {
+            const bytes = await fetchAssetBytes(s3, image.storageKey);
+            imageFile = `${dir}/image-${subClip.order}.${extensionForMime(image.mime, "png")}`;
+            append(imageFile, bytes);
+            manifestAssetMap[image.id] = imageFile;
+          }
+        }
+
+        manifestSubClips.push({
+          order: subClip.order,
+          durationSec: subClip.durationSec,
+          camera: subClip.camera,
+          imageSource: subClip.imageSource,
+          clipFile,
+          ...(subClip.imageSource === "FRESH" ? { imageFile } : {}),
+        });
       }
+      manifestSubClipsBySceneId.set(scene.id, manifestSubClips);
 
       const audio =
         (scene.selectedAudioId ? assetById.get(scene.selectedAudioId) : undefined) ?? latestByKind(sceneAssets, "AUDIO");
@@ -457,7 +507,12 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
         speechRate: project.speechRate,
       },
       story: project.story ?? null,
-      scenes: scenes.map((s) => ({ index: s.index, durationSec: s.durationSec, setting: s.setting })),
+      scenes: scenes.map((s) => ({
+        index: s.index,
+        durationSec: s.durationSec,
+        setting: s.setting,
+        subClips: manifestSubClipsBySceneId.get(s.id) ?? [],
+      })),
       assets: manifestAssetMap,
       providers: Array.from(providerIds).map((provider) => ({
         provider,
