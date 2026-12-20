@@ -3,7 +3,7 @@ import { z } from "zod";
 import { S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
 import type { ProviderContext } from "@storyreel/core";
-import { ProviderError, VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER, renderKenBurns, probeVideo } from "@storyreel/core";
+import { PROVIDER_CLIP_MAX_SEC, ProviderError, VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER, renderKenBurns, probeVideo } from "@storyreel/core";
 // Deep subpath import, not the package root -- same precedent as
 // sceneImage.ts's own `runWithProviders` import (not yet re-exported from
 // `@storyreel/core`'s package root; adding that export is outside this
@@ -21,8 +21,11 @@ export const videoClipPayloadSchema = z.object({
   jobId: z.string(),
   projectId: z.string(),
   sceneId: z.string(),
+  subClipId: z.string(),
   /** Set by `scenes/run/route.ts` when `force: true` -- skips the inputHash dedupe check below so a retry always produces a new clip. */
   forceRegenerate: z.boolean().optional(),
+  /** Internal one-time retry scheduled after an account's ZeroGPU allowance resets. */
+  quotaRetryAttempt: z.number().int().nonnegative().optional(),
 });
 export type VideoClipPayload = z.infer<typeof videoClipPayloadSchema>;
 
@@ -44,9 +47,11 @@ export interface VideoClipDeps {
 export interface ProcessVideoClipResult {
   assetId?: string;
   deduped: boolean;
-  /** Undefined when the scene has no scene-image at all yet (skipped, not failed). */
+  /** True when this sub-clip's selected image is not ready. */
   skipped: boolean;
   source?: "GENERATED" | "FALLBACK";
+  /** Set only when every HF account is quota-blocked and an exact reset is available. */
+  retryAt?: Date;
 }
 
 /**
@@ -100,8 +105,10 @@ function buildMotionPrompt(motionPrompt: string, camera: string | null | undefin
 /** §8's documented default `steps` (4, "Lightning" build). */
 const DEFAULT_STEPS = 4;
 
-/** §14's "Clip has wrong duration ... → OUTPUT_INVALID" tolerance band around `scene.durationSec`. */
+/** §14's "Clip has wrong duration ... → OUTPUT_INVALID" tolerance band around sub-clip duration. */
 const DURATION_TOLERANCE_SEC = 1.0;
+const CREDENTIAL_POOL_WAIT_MS = 10 * 60_000;
+const CREDENTIAL_POOL_RETRY_MS = 2_000;
 
 /** Codes `runWithProviders` surfaces only once its own fallback ladder is fully exhausted across every provider (not a single provider's transient error) -- §8.3's documented trigger for the Ken Burns last resort. */
 const LADDER_EXHAUSTED_CODES = new Set([
@@ -109,6 +116,7 @@ const LADDER_EXHAUSTED_CODES = new Set([
   "QUOTA_EXHAUSTED",
   "AUTH_INVALID",
   "CONTRACT_CHANGED",
+  "CREDENTIAL_UNAVAILABLE",
 ]);
 
 function providerContext(): ProviderContext {
@@ -146,30 +154,16 @@ function isDurationValid(probedSec: number, expectedSec: number): boolean {
 }
 
 /**
- * Processes one `video` queue VIDEO_CLIP job: loads the `Scene`
- * (motionPrompt, camera, durationSec, selectedImageId) + `Project` (layout,
- * style), resolves the scene's processed image (falling back to the raw
- * SCENE_IMAGE if no SCENE_IMAGE_PROCESSED sibling exists yet) -- a scene
- * with no scene-image at all is skipped (not failed) with a
- * `"SCENE_IMAGE_NOT_READY"` warning, same skip-not-fail shape as
- * `sceneImage.ts`'s `CHARACTER_NOT_LOCKED`. Builds the §8 motion prompt +
- * negative prompt, computes `inputHash` from motionPrompt+negativePrompt+
- * durationSec+selectedImageId, dedupe-checks `Asset(kind=CLIP, sceneId,
- * inputHash)` first (skipped when `forceRegenerate`); else `runWithProviders`
- * against `getVideoProviders`, falling back to `renderKenBurns` once the
- * provider ladder is fully exhausted (§8.3's last resort, not a job
- * failure). Probes the result with `probeVideo`; a 0-byte/corrupt or
- * grossly-wrong-duration result is retried once (one more full
- * generate-or-Ken-Burns attempt), then fails as `OUTPUT_INVALID`. Uploads
- * `Asset(kind=CLIP)` (`source="GENERATED"` for a real provider, `"FALLBACK"`
- * for Ken Burns), sets `Scene.clipStatus="SUCCEEDED"`, auto-selects
- * `selectedClipId` if unset.
+ * Generates one clip for one SceneSubClip. It uses either the shared scene
+ * image or that sub-clip's fresh image, and scopes dedupe, take versions,
+ * status and selection to subClipId. Provider and fallback attempts both
+ * request the sub-clip's duration, never more than five seconds.
  */
 export async function processVideoClip(
   payload: VideoClipPayload,
   deps: VideoClipDeps,
 ): Promise<ProcessVideoClipResult> {
-  const { jobId, projectId, sceneId, forceRegenerate } = payload;
+  const { jobId, projectId, sceneId, subClipId, forceRegenerate } = payload;
   const { prisma, publisher } = deps;
   const s3 = deps.s3 ?? createS3Client();
 
@@ -179,10 +173,17 @@ export async function processVideoClip(
   try {
     const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
     const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+    const subClip = await prisma.sceneSubClip.findFirstOrThrow({ where: { id: subClipId, sceneId } });
+    if (subClip.durationSec > PROVIDER_CLIP_MAX_SEC || subClip.durationSec <= 0) {
+      throw new ProviderError("BAD_INPUT", `sub-clip duration ${subClip.durationSec}s is outside the provider limit`);
+    }
+    const selectedImageId = subClip.imageSource === "FRESH" ? subClip.selectedImageId : scene.selectedImageId;
+    const missingImageMessage = subClip.imageSource === "FRESH" ? "SUBCLIP_IMAGE_NOT_READY" : "SCENE_IMAGE_NOT_READY";
+    await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "RUNNING" } });
 
-    if (!scene.selectedImageId) {
-      await safeAppendJobEvent(prisma, { jobId, level: "warn", message: "SCENE_IMAGE_NOT_READY" });
-      await prisma.scene.update({ where: { id: sceneId }, data: { clipStatus: "PENDING" } });
+    if (!selectedImageId) {
+      await safeAppendJobEvent(prisma, { jobId, level: "warn", message: missingImageMessage });
+      await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "PENDING" } });
       // Same completion-shaped skip as sceneImage.ts's CHARACTER_NOT_LOCKED
       // path -- without this, Job.status would stay "RUNNING" forever.
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
@@ -190,10 +191,10 @@ export async function processVideoClip(
       return { deduped: false, skipped: true };
     }
 
-    const selectedAsset = await prisma.asset.findUnique({ where: { id: scene.selectedImageId } });
+    const selectedAsset = await prisma.asset.findFirst({ where: { id: selectedImageId, projectId, sceneId, subClipId: subClip.imageSource === "FRESH" ? subClipId : null } });
     if (!selectedAsset) {
-      await safeAppendJobEvent(prisma, { jobId, level: "warn", message: "SCENE_IMAGE_NOT_READY" });
-      await prisma.scene.update({ where: { id: sceneId }, data: { clipStatus: "PENDING" } });
+      await safeAppendJobEvent(prisma, { jobId, level: "warn", message: missingImageMessage });
+      await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "PENDING" } });
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
       await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId });
       return { deduped: false, skipped: true };
@@ -202,31 +203,25 @@ export async function processVideoClip(
     let imageAsset = selectedAsset;
     if (selectedAsset.kind !== "SCENE_IMAGE_PROCESSED") {
       const processed = await prisma.asset.findFirst({
-        where: { sceneId, kind: "SCENE_IMAGE_PROCESSED", inputHash: selectedAsset.inputHash },
+        where: { sceneId, subClipId: subClip.imageSource === "FRESH" ? subClipId : null, kind: "SCENE_IMAGE_PROCESSED", inputHash: selectedAsset.inputHash },
         orderBy: { version: "desc" },
       });
       if (processed) imageAsset = processed;
     }
 
     const styleShort = project.style;
-    const prompt = buildMotionPrompt(scene.motionPrompt, scene.camera, styleShort);
+    const prompt = buildMotionPrompt(subClip.motionPrompt, subClip.camera, styleShort);
     const negativePrompt = DEFAULT_NEGATIVE_PROMPT;
 
-    // Assuming: hash inputs are exactly motionPrompt+negativePrompt+
-    // durationSec+selectedImageId per the brief's Change line (the raw
-    // `scene.motionPrompt` field, not the fully composed `prompt` above
-    // with camera/style folded in) -- same sha256-join-"|" convention as
-    // sceneImage.ts/ttsFitCheck.ts. Risk: a camera-only edit won't bust this
-    // cache. Verify by: a later task deciding whether camera/style should
-    // fold into the dedupe key too.
+    // Camera and image selection affect output, so both belong in the hash.
     const inputHash = createHash("sha256")
-      .update([scene.motionPrompt, negativePrompt, String(scene.durationSec), scene.selectedImageId].join("|"))
+      .update([subClip.motionPrompt, subClip.camera, negativePrompt, String(subClip.durationSec), selectedImageId].join("|"))
       .digest("hex");
 
     const existingAsset = forceRegenerate
       ? null
       : await prisma.asset.findFirst({
-          where: { sceneId, kind: "CLIP", inputHash },
+          where: { subClipId, kind: "CLIP", inputHash },
           orderBy: { version: "desc" },
         });
 
@@ -237,11 +232,11 @@ export async function processVideoClip(
         message: "SUCCEEDED",
         data: { deduped: true, assetId: existingAsset.id },
       });
-      await prisma.scene.update({
-        where: { id: sceneId },
+      await prisma.sceneSubClip.update({
+        where: { id: subClipId },
         data: {
           clipStatus: "SUCCEEDED",
-          selectedClipId: scene.selectedClipId ?? existingAsset.id,
+          selectedClipId: subClip.selectedClipId ?? existingAsset.id,
         },
       });
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
@@ -264,52 +259,75 @@ export async function processVideoClip(
       costUsd?: number;
       /** `parseProviderId`'s input: the wrapped-credential provider id for a real generate(), or `"ken_burns"` for the local fallback (no `ProviderCredential` row). */
       providerId: string;
+      retryAt?: Date;
     }
 
     async function attemptGenerate(): Promise<Attempt> {
-      try {
-        let usedProviderId = "unknown";
-        const result = await runWithProviders({
-          jobKind: "video",
-          providers,
-          sleep: deps.sleep,
-          call: (provider) => {
-            usedProviderId = provider.id;
-            return provider.generate(
-              { image: imageBytes, prompt, negativePrompt, durationSec: scene.durationSec, steps: DEFAULT_STEPS },
-              providerContext(),
-            );
-          },
-        });
-        return {
-          video: result.video,
-          source: "GENERATED",
-          seed: result.seed,
-          meta: result.meta,
-          costUsd: result.costUsd,
-          providerId: usedProviderId,
-        };
-      } catch (err) {
-        if (err instanceof ProviderError && LADDER_EXHAUSTED_CODES.has(err.code)) {
-          await safeAppendJobEvent(prisma, {
-            jobId,
-            level: "warn",
-            message: "VIDEO_PROVIDERS_EXHAUSTED",
-            data: { errorCode: err.code },
+      const poolDeadline = Date.now() + CREDENTIAL_POOL_WAIT_MS;
+      while (true) {
+        try {
+          let usedProviderId = "unknown";
+          const result = await runWithProviders({
+            jobKind: "video",
+            providers,
+            sleep: deps.sleep,
+            call: (provider) => {
+              usedProviderId = provider.id;
+              return provider.generate(
+                { image: imageBytes, prompt, negativePrompt, durationSec: subClip.durationSec, steps: DEFAULT_STEPS },
+                providerContext(),
+              );
+            },
           });
-          const video = await renderKenBurns(imageBytes, { durationSec: scene.durationSec, width, height });
-          return { video, source: "FALLBACK", meta: {}, providerId: "ken_burns" };
+          return {
+            video: result.video,
+            source: "GENERATED",
+            seed: result.seed,
+            meta: result.meta,
+            costUsd: result.costUsd,
+            providerId: usedProviderId,
+          };
+        } catch (err) {
+          // Each credential wrapper tries its own account immediately;
+          // runWithProviders advances across the full pool. Only when every
+          // account is leased do we wait and retry, preserving parallelism
+          // up to the number of available accounts.
+          if (err instanceof ProviderError && err.code === "CREDENTIAL_UNAVAILABLE" && Date.now() < poolDeadline) {
+            await new Promise((resolve) => setTimeout(resolve, CREDENTIAL_POOL_RETRY_MS));
+            continue;
+          }
+          if (err instanceof ProviderError && LADDER_EXHAUSTED_CODES.has(err.code)) {
+            let retryAt: Date | undefined;
+            if (err.code === "QUOTA_EXHAUSTED") {
+              const quotaRows = await prisma.providerCredential.findMany({
+                where: { provider: "hf_space", enabled: true, status: "QUOTA_EXHAUSTED" },
+                select: { quotaResetAt: true },
+              });
+              const resets = quotaRows.map((row) => row.quotaResetAt).filter((value): value is Date => value !== null);
+              if (quotaRows.length > 0 && resets.length === quotaRows.length) {
+                retryAt = new Date(Math.max(...resets.map((value) => value.getTime())));
+              }
+            }
+            await safeAppendJobEvent(prisma, {
+              jobId,
+              level: "warn",
+              message: "VIDEO_PROVIDERS_EXHAUSTED",
+              data: { errorCode: err.code, retryAt: retryAt?.toISOString() ?? null },
+            });
+            const video = await renderKenBurns(imageBytes, { durationSec: subClip.durationSec, width, height });
+            return { video, source: "FALLBACK", meta: {}, providerId: "ken_burns", ...(retryAt ? { retryAt } : {}) };
+          }
+          throw err;
         }
-        throw err;
       }
     }
 
     async function probeOrInvalid(video: Buffer) {
       const probe = await probeVideo(video);
-      if (!isDurationValid(probe.durationSec, scene.durationSec)) {
+      if (!isDurationValid(probe.durationSec, subClip.durationSec)) {
         throw new ProviderError(
           "OUTPUT_INVALID",
-          `clip duration ${probe.durationSec}s does not match scene duration ${scene.durationSec}s`,
+          `clip duration ${probe.durationSec}s does not match sub-clip duration ${subClip.durationSec}s`,
         );
       }
       return probe;
@@ -333,22 +351,27 @@ export async function processVideoClip(
       probe = await probeOrInvalid(attempt.video);
     }
 
-    const videoStorageKey = `projects/${projectId}/scenes/${sceneId}/${inputHash}.mp4`;
+    const videoStorageKey = `projects/${projectId}/scenes/${sceneId}/subclips/${subClipId}/${inputHash}.mp4`;
     await putObject(videoStorageKey, attempt.video, "video/mp4", { client: s3 });
 
     const lastAsset = await prisma.asset.findFirst({
-      where: { sceneId, kind: "CLIP" },
+      where: { subClipId, kind: "CLIP" },
       orderBy: { version: "desc" },
     });
     const version = (lastAsset?.version ?? 0) + 1;
+
+    const { provider: usedProvider, credentialId: usedCredentialId } = parseProviderId(attempt.providerId);
 
     const clipAsset = await prisma.asset.create({
       data: {
         id: randomUUID(),
         projectId,
         sceneId,
+        subClipId,
         kind: "CLIP",
         source: attempt.source,
+        provider: usedProvider,
+        credentialId: usedCredentialId,
         storageKey: videoStorageKey,
         mime: "video/mp4",
         width: probe.width,
@@ -358,7 +381,7 @@ export async function processVideoClip(
         params: {
           prompt,
           negativePrompt,
-          durationSec: scene.durationSec,
+          durationSec: subClip.durationSec,
           seed: attempt.seed ?? null,
           meta: attempt.meta,
         } as object,
@@ -367,7 +390,6 @@ export async function processVideoClip(
       },
     });
 
-    const { provider: usedProvider, credentialId: usedCredentialId } = parseProviderId(attempt.providerId);
     await recordUsage(prisma, {
       projectId,
       credentialId: usedCredentialId,
@@ -377,11 +399,11 @@ export async function processVideoClip(
       costUsd: attempt.costUsd ?? null,
     });
 
-    await prisma.scene.update({
-      where: { id: sceneId },
+    await prisma.sceneSubClip.update({
+      where: { id: subClipId },
       data: {
         clipStatus: "SUCCEEDED",
-        selectedClipId: scene.selectedClipId ?? clipAsset.id,
+        selectedClipId: forceRegenerate ? clipAsset.id : subClip.selectedClipId ?? clipAsset.id,
       },
     });
 
@@ -389,32 +411,39 @@ export async function processVideoClip(
       jobId,
       level: "info",
       message: "SUCCEEDED",
-      data: { assetId: clipAsset.id, source: attempt.source },
+      data: { assetId: clipAsset.id, source: attempt.source, provider: usedProvider },
     });
-    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED", provider: usedProvider, credentialId: usedCredentialId });
     await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SUCCEEDED", sceneId });
 
-    return { assetId: clipAsset.id, deduped: false, skipped: false, source: attempt.source };
+    return {
+      assetId: clipAsset.id,
+      deduped: false,
+      skipped: false,
+      source: attempt.source,
+      ...(!forceRegenerate && attempt.retryAt ? {} : attempt.retryAt ? { retryAt: attempt.retryAt } : {}),
+    };
   } catch (err) {
     const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
     const errorMessage = err instanceof Error ? err.message : String(err);
+    const retryAfterSec = err instanceof ProviderError ? err.retryAfterSec : undefined;
 
     await safeAppendJobEvent(prisma, {
       jobId,
       level: "error",
       message: "FAILED",
-      data: { errorCode },
+      data: { errorCode, errorMessage, retryAfterSec },
     });
     await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
-      await prisma.scene.update({ where: { id: sceneId }, data: { clipStatus: "FAILED" } });
+      await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "FAILED" } });
     } catch (updateErr) {
-      logger.error({ jobId, projectId, sceneId, err: updateErr }, "Scene.clipStatus FAILED update failed");
+      logger.error({ jobId, projectId, sceneId, subClipId, err: updateErr }, "SceneSubClip.clipStatus FAILED update failed");
     }
 
     try {
-      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "FAILED", sceneId });
+      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "FAILED", sceneId, errorCode, errorMessage, retryAfterSec });
     } catch (publishErr) {
       logger.error({ jobId, projectId, sceneId, err: publishErr }, "FAILED progress publish failed");
     }

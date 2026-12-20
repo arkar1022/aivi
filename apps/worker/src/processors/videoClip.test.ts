@@ -96,8 +96,9 @@ describe("processVideoClip", () => {
     connection.disconnect();
   });
 
-  async function seedSceneWithProcessedImage(index: number): Promise<{ sceneId: string; imageAssetId: string }> {
+  async function seedSceneWithProcessedImage(index: number): Promise<{ sceneId: string; subClipId: string; imageAssetId: string }> {
     const sceneId = randomUUID();
+    const subClipId = randomUUID();
     const imageAssetId = randomUUID();
     const imageKey = `projects/${projectId}/scenes/${sceneId}/processed.png`;
     await putObject(imageKey, FIXTURE_PNG, "image/png", { client: s3 });
@@ -135,11 +136,12 @@ describe("processVideoClip", () => {
         selectedImageId: imageAssetId,
       },
     });
-    return { sceneId, imageAssetId };
+    await prisma.sceneSubClip.create({ data: { id: subClipId, sceneId, order: 1, durationSec: SCENE_DURATION_SEC, motionPrompt: "The hero waves gently.", camera: "slow_push_in", imageSource: "SCENE_IMAGE", clipStatus: "PENDING" } });
+    return { sceneId, subClipId, imageAssetId };
   }
 
   it("generates a CLIP Asset from the real (mock) provider with fetchable S3 bytes and marks the scene SUCCEEDED", async () => {
-    const { sceneId } = await seedSceneWithProcessedImage(0);
+    const { sceneId, subClipId } = await seedSceneWithProcessedImage(0);
     const jobId = randomUUID();
     await prisma.job.create({
       data: {
@@ -152,7 +154,7 @@ describe("processVideoClip", () => {
         idempotencyKey: `VIDEO_CLIP:${sceneId}`,
       },
     });
-    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId });
+    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId, subClipId });
 
     const result = await processVideoClip(payload, { prisma, publisher, s3, sleep: noSleep });
 
@@ -160,18 +162,21 @@ describe("processVideoClip", () => {
     expect(result.deduped).toBe(false);
     expect(result.source).toBe("GENERATED");
     expect(result.assetId).toBeDefined();
+    expect(generateSpy.mock.calls.at(-1)?.[0].durationSec).toBe(SCENE_DURATION_SEC);
 
     const asset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
     expect(asset.kind).toBe("CLIP");
+    expect(asset.subClipId).toBe(subClipId);
     expect(asset.source).toBe("GENERATED");
     expect(asset.inputHash.length).toBeGreaterThan(0);
 
     const object = await s3.send(new GetObjectCommand({ Bucket: s3Bucket(), Key: asset.storageKey }));
     expect(object.ContentLength).toBeGreaterThan(0);
 
-    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+    const scene = await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: subClipId } });
     expect(scene.clipStatus).toBe("SUCCEEDED");
     expect(scene.selectedClipId).toBe(asset.id);
+    expect((await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } })).selectedClipId).toBeNull();
 
     const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
     expect(jobRow.status).toBe("SUCCEEDED");
@@ -180,7 +185,7 @@ describe("processVideoClip", () => {
   });
 
   it("falls back to Ken Burns when every provider in the ladder is exhausted, re-probed duration matches the scene", async () => {
-    const { sceneId } = await seedSceneWithProcessedImage(1);
+    const { sceneId, subClipId } = await seedSceneWithProcessedImage(1);
     const jobId = randomUUID();
     await prisma.job.create({
       data: {
@@ -193,7 +198,7 @@ describe("processVideoClip", () => {
         idempotencyKey: `VIDEO_CLIP:${sceneId}`,
       },
     });
-    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId });
+    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId, subClipId });
 
     // MOCK_PROVIDERS=true -> exactly one MockVideoProvider, constructed
     // fresh inside `getVideoProviders` per call (so `queueError` on a
@@ -223,7 +228,7 @@ describe("processVideoClip", () => {
       const probe = await probeVideo(Buffer.from(bytes));
       expect(Math.abs(probe.durationSec - SCENE_DURATION_SEC)).toBeLessThanOrEqual(1);
 
-      const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+      const scene = await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: subClipId } });
       expect(scene.clipStatus).toBe("SUCCEEDED");
     } finally {
       generateSpy.mockImplementation(async (req) => ({
@@ -236,7 +241,7 @@ describe("processVideoClip", () => {
   }, 30_000);
 
   it("falls back to Ken Burns when every provider in the ladder is exhausted via AUTH_INVALID (every video credential invalid)", async () => {
-    const { sceneId } = await seedSceneWithProcessedImage(4);
+    const { sceneId, subClipId } = await seedSceneWithProcessedImage(4);
     const jobId = randomUUID();
     await prisma.job.create({
       data: {
@@ -249,7 +254,7 @@ describe("processVideoClip", () => {
         idempotencyKey: `VIDEO_CLIP:${sceneId}`,
       },
     });
-    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId });
+    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId, subClipId });
 
     // Same single-MockVideoProvider shape as the PROVIDER_UNAVAILABLE ladder
     // test above, but AUTH_INVALID is one of `runWithProviders`'s own
@@ -279,7 +284,7 @@ describe("processVideoClip", () => {
       const probe = await probeVideo(Buffer.from(bytes));
       expect(Math.abs(probe.durationSec - SCENE_DURATION_SEC)).toBeLessThanOrEqual(1);
 
-      const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+      const scene = await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: subClipId } });
       expect(scene.clipStatus).toBe("SUCCEEDED");
     } finally {
       generateSpy.mockImplementation(async (req) => ({
@@ -292,7 +297,7 @@ describe("processVideoClip", () => {
   }, 30_000);
 
   it("forceRegenerate: true bypasses the inputHash dedupe and always creates a new CLIP Asset version", async () => {
-    const { sceneId } = await seedSceneWithProcessedImage(2);
+    const { sceneId, subClipId } = await seedSceneWithProcessedImage(2);
     const callsBefore = generateSpy.mock.calls.length;
 
     const jobId1 = randomUUID();
@@ -307,7 +312,7 @@ describe("processVideoClip", () => {
         idempotencyKey: `VIDEO_CLIP:${sceneId}:force-1`,
       },
     });
-    const payload1 = videoClipPayloadSchema.parse({ jobId: jobId1, projectId, sceneId, forceRegenerate: true });
+    const payload1 = videoClipPayloadSchema.parse({ jobId: jobId1, projectId, sceneId, subClipId, forceRegenerate: true });
     const result1 = await processVideoClip(payload1, { prisma, publisher, s3, sleep: noSleep });
     expect(result1.deduped).toBe(false);
 
@@ -323,7 +328,7 @@ describe("processVideoClip", () => {
         idempotencyKey: `VIDEO_CLIP:${sceneId}:force-2`,
       },
     });
-    const payload2 = videoClipPayloadSchema.parse({ jobId: jobId2, projectId, sceneId, forceRegenerate: true });
+    const payload2 = videoClipPayloadSchema.parse({ jobId: jobId2, projectId, sceneId, subClipId, forceRegenerate: true });
     const result2 = await processVideoClip(payload2, { prisma, publisher, s3, sleep: noSleep });
     expect(result2.deduped).toBe(false);
     expect(result2.assetId).not.toBe(result1.assetId);
@@ -354,19 +359,22 @@ describe("processVideoClip", () => {
         selectedImageId: null,
       },
     });
+    const subClipId = randomUUID();
+    await prisma.sceneSubClip.create({ data: { id: subClipId, sceneId, order: 1, durationSec: SCENE_DURATION_SEC, motionPrompt: "slow pan", camera: "static", imageSource: "SCENE_IMAGE", clipStatus: "QUEUED" } });
     const jobId = randomUUID();
     await prisma.job.create({
       data: {
         id: jobId,
         projectId,
         sceneId,
+        subClipId,
         type: "VIDEO_CLIP",
         status: "QUEUED",
         maxAttempts: 4,
         idempotencyKey: `VIDEO_CLIP:${sceneId}`,
       },
     });
-    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId });
+    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId, subClipId });
 
     const callsBefore = generateSpy.mock.calls.length;
     const result = await processVideoClip(payload, { prisma, publisher, s3, sleep: noSleep });
@@ -377,7 +385,7 @@ describe("processVideoClip", () => {
     const events = await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
     expect(events.map((e) => e.message)).toEqual(["RUNNING", "SCENE_IMAGE_NOT_READY"]);
 
-    const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+    const scene = await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: subClipId } });
     expect(scene.clipStatus).toBe("PENDING");
 
     const assetCount = await prisma.asset.count({ where: { sceneId, kind: "CLIP" } });
@@ -387,5 +395,52 @@ describe("processVideoClip", () => {
     // not be left stuck at RUNNING (same bug class this fix addresses).
     const jobRow = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
     expect(jobRow.status).toBe("SUCCEEDED");
+  });
+
+  it("skips a fresh sub-clip whose own image is not ready", async () => {
+    const { sceneId } = await seedSceneWithProcessedImage(5);
+    const subClipId = randomUUID();
+    await prisma.sceneSubClip.create({ data: { id: subClipId, sceneId, order: 2, durationSec: 5, motionPrompt: "A new view moves", camera: "pan_left", imageSource: "FRESH", imagePrompt: "A new view", imageStatus: "PENDING", clipStatus: "QUEUED" } });
+    const jobId = randomUUID();
+    await prisma.job.create({ data: { id: jobId, projectId, sceneId, subClipId, type: "VIDEO_CLIP", status: "QUEUED", maxAttempts: 4, idempotencyKey: `VIDEO_CLIP:${subClipId}` } });
+    const callsBefore = generateSpy.mock.calls.length;
+    const result = await processVideoClip(videoClipPayloadSchema.parse({ jobId, projectId, sceneId, subClipId }), { prisma, publisher, s3, sleep: noSleep });
+    expect(result.skipped).toBe(true);
+    expect(generateSpy.mock.calls.length).toBe(callsBefore);
+    expect((await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: subClipId } })).clipStatus).toBe("PENDING");
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: jobId } })).status).toBe("SUCCEEDED");
+  });
+
+  it("uses a fresh sub-clip's selected image and its own duration", async () => {
+    const { sceneId } = await seedSceneWithProcessedImage(7);
+    const subClipId = randomUUID();
+    const imageId = randomUUID();
+    const key = `projects/${projectId}/scenes/${sceneId}/subclips/${subClipId}/processed.png`;
+    await putObject(key, FIXTURE_PNG, "image/png", { client: s3 });
+    await prisma.asset.create({ data: { id: imageId, projectId, sceneId, subClipId, kind: "SCENE_IMAGE_PROCESSED", source: "GENERATED", storageKey: key, mime: "image/png", inputHash: `fresh-${imageId}`, params: {}, version: 1 } });
+    await prisma.sceneSubClip.create({ data: { id: subClipId, sceneId, order: 2, durationSec: 4, motionPrompt: "New camera move", camera: "pan_left", imageSource: "FRESH", imagePrompt: "New image", imageStatus: "SUCCEEDED", selectedImageId: imageId, clipStatus: "PENDING" } });
+    const jobId = randomUUID();
+    await prisma.job.create({ data: { id: jobId, projectId, sceneId, subClipId, type: "VIDEO_CLIP", status: "QUEUED", maxAttempts: 4, idempotencyKey: `VIDEO_CLIP:${subClipId}` } });
+    const result = await processVideoClip(videoClipPayloadSchema.parse({ jobId, projectId, sceneId, subClipId }), { prisma, publisher, s3, sleep: noSleep });
+    expect(result.skipped).toBe(false);
+    expect(generateSpy.mock.calls.at(-1)?.[0].durationSec).toBe(4);
+    const clip = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
+    expect(clip.subClipId).toBe(subClipId);
+    expect(clip.params).toMatchObject({ durationSec: 4 });
+  });
+
+  it("concurrent jobs for one scene select independent sub-clips and version per sub-clip", async () => {
+    const { sceneId, subClipId: firstId } = await seedSceneWithProcessedImage(6);
+    const secondId = randomUUID();
+    await prisma.sceneSubClip.create({ data: { id: secondId, sceneId, order: 2, durationSec: 5, motionPrompt: "A second camera move", camera: "pan_right", imageSource: "SCENE_IMAGE", clipStatus: "PENDING" } });
+    const ids = [firstId, secondId];
+    const jobIds = [randomUUID(), randomUUID()];
+    await Promise.all(ids.map((subClipId, i) => prisma.job.create({ data: { id: jobIds[i]!, projectId, sceneId, subClipId, type: "VIDEO_CLIP", status: "QUEUED", maxAttempts: 4, idempotencyKey: `VIDEO_CLIP:${subClipId}` } })));
+    await Promise.all(ids.map((subClipId, i) => processVideoClip(videoClipPayloadSchema.parse({ jobId: jobIds[i]!, projectId, sceneId, subClipId }), { prisma, publisher, s3, sleep: noSleep })));
+    const rows = await prisma.sceneSubClip.findMany({ where: { id: { in: ids } }, orderBy: { order: "asc" } });
+    expect(rows.map((row) => row.clipStatus)).toEqual(["SUCCEEDED", "SUCCEEDED"]);
+    expect(rows[0]?.selectedClipId).not.toBe(rows[1]?.selectedClipId);
+    const assets = await prisma.asset.findMany({ where: { subClipId: { in: ids }, kind: "CLIP" } });
+    expect(assets.map((asset) => asset.version)).toEqual([1, 1]);
   });
 });

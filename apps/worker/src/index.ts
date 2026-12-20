@@ -349,25 +349,26 @@ export async function startWorkers(connection = createConnection()): Promise<Wor
           if (result.source === "FALLBACK" && result.retryAt && !payload.quotaRetryAttempt) {
             const retryJobId = randomUUID();
             const idempotencyKey = createHash("sha256")
-              .update(`VIDEO_CLIP:${payload.sceneId}:quota-reset:${result.retryAt.toISOString()}`)
+              .update(`VIDEO_CLIP:${payload.subClipId}:quota-reset:${result.retryAt.toISOString()}`)
               .digest("hex");
             await prisma.job.create({
               data: {
                 id: retryJobId,
                 projectId: payload.projectId,
                 sceneId: payload.sceneId,
+                subClipId: payload.subClipId,
                 type: "VIDEO_CLIP",
                 status: "QUEUED",
                 maxAttempts: 4,
                 idempotencyKey,
               },
             });
-            await prisma.scene.update({ where: { id: payload.sceneId }, data: { clipStatus: "QUEUED" } });
+            await prisma.sceneSubClip.update({ where: { id: payload.subClipId }, data: { clipStatus: "QUEUED" } });
             const runAfter = result.retryAt.getTime() + 60_000;
             const delay = Math.max(60_000, runAfter - Date.now());
             await videoQueue.add(
               "video-job",
-              { jobId: retryJobId, projectId: payload.projectId, sceneId: payload.sceneId, forceRegenerate: true, quotaRetryAttempt: 1 },
+              { jobId: retryJobId, projectId: payload.projectId, sceneId: payload.sceneId, subClipId: payload.subClipId, forceRegenerate: true, quotaRetryAttempt: 1 },
               { delay },
             );
             await publisher.publishJobProgress({ projectId: payload.projectId, type: "VIDEO_CLIP", status: "QUEUED", sceneId: payload.sceneId });
