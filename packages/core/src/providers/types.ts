@@ -23,11 +23,11 @@ export interface ProviderContext {
 }
 
 export interface ImageProvider {
-  id: string; // "gemini"
+  id: string; // "openai-image"
   generate(
     req: {
       prompt: string;
-      refs: { label: string; mime: string; data: Buffer }[];
+      refs: { label: string; mime: string; data: Buffer; kind?: "character" | "object" }[];
       aspectRatio: "16:9" | "9:16" | "1:1";
       size?: "1K" | "2K";
       seed?: number;
@@ -51,6 +51,13 @@ export interface VideoProvider {
     ctx: ProviderContext,
   ): Promise<{ video: Buffer; seed?: number; meta: Record<string, unknown>; costUsd?: number }>;
   checkContract?(ctx: ProviderContext): Promise<void>; // throws CONTRACT_CHANGED
+  /** Optional account-level HF ZeroGPU allowance check. */
+  checkQuota?(): Promise<{
+    base: number;
+    current: number;
+    resetsAt: string | null;
+    runs?: { used: number; limit: number; remaining: number; resetsAt: string | null };
+  } | null>;
 }
 
 export interface TTSProvider {
