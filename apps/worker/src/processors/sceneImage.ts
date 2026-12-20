@@ -31,6 +31,8 @@ export const sceneImagePayloadSchema = z.object({
   sceneId: z.string(),
   /** Set by `scenes/[sid]/image/retry/route.ts` -- skips the inputHash dedupe check below so a retry/regenerate click always produces a new version. */
   forceRegenerate: z.boolean().optional(),
+  /** When set, this job generates the image for ONE `SceneSubClip` (imageSource FRESH) instead of the scene's own shared image. */
+  subClipId: z.string().optional(),
 });
 export type SceneImagePayload = z.infer<typeof sceneImagePayloadSchema>;
 
@@ -155,20 +157,43 @@ async function fetchAssetBytes(client: S3Client, storageKey: string): Promise<Bu
  * `Asset(kind=SCENE_IMAGE_PROCESSED)`. On success, `Scene.selectedImageId`
  * is set to the raw asset's id only if nothing is already selected, and
  * `Scene.imageStatus = "SUCCEEDED"`.
+ *
+ * When `payload.subClipId` is set, the job targets that one FRESH
+ * `SceneSubClip` instead: its own `imagePrompt` replaces `scene.imagePrompt`
+ * in the prompt (style block and the scene's character/object refs are
+ * unchanged -- there is no per-sub-clip character list), both Asset rows
+ * carry that `subClipId` (scene-level ones carry `subClipId: null`), the
+ * dedupe check is scoped by it, and every status/selection write goes to
+ * the `SceneSubClip` row rather than the `Scene`.
  */
 export async function processSceneImage(
   payload: SceneImagePayload,
   deps: SceneImageDeps,
 ): Promise<ProcessSceneImageResult> {
   const { jobId, projectId, sceneId, forceRegenerate } = payload;
+  const subClipId = payload.subClipId ?? null;
   const { prisma, publisher } = deps;
   const s3 = deps.s3 ?? createS3Client();
+
+  /** Writes image status/selection to the targeted sub-clip, else the scene. */
+  const updateImageTarget = (data: { imageStatus: "PENDING" | "SUCCEEDED" | "FAILED"; selectedImageId?: string | null }) =>
+    subClipId
+      ? prisma.sceneSubClip.update({ where: { id: subClipId }, data })
+      : prisma.scene.update({ where: { id: sceneId }, data });
 
   await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
   await updateJobStatus(prisma, { jobId, status: "RUNNING" });
 
   try {
     const scene = await prisma.scene.findUniqueOrThrow({ where: { id: sceneId } });
+    const subClip = subClipId
+      ? await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: subClipId } })
+      : null;
+    if (subClip && (subClip.sceneId !== sceneId || subClip.imageSource !== "FRESH" || !subClip.imagePrompt)) {
+      throw new Error(`SceneSubClip ${subClip.id} is not a FRESH sub-clip of scene ${sceneId} with an imagePrompt`);
+    }
+    // The currently selected image of whichever row this job targets.
+    const currentSelectedImageId = subClip ? subClip.selectedImageId : scene.selectedImageId;
     const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
 
     const allCharacters =
@@ -193,7 +218,7 @@ export async function processSceneImage(
         message: "CHARACTER_NOT_LOCKED",
         data: { characterSlugs: unlocked.map((c) => c.slug) },
       });
-      await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "PENDING" } });
+      await updateImageTarget({ imageStatus: "PENDING" });
       // A "skipped" result is still a normal, non-throwing completion of
       // this job (same bug class the brief names: without this, Job.status
       // would stay "RUNNING" forever on this path, counting against
@@ -224,7 +249,7 @@ export async function processSceneImage(
         message: "OBJECT_NOT_LOCKED",
         data: { objectSlugs: unlockedObjects.map((o) => o.slug) },
       });
-      await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "PENDING" } });
+      await updateImageTarget({ imageStatus: "PENDING" });
       // Same "skipped is still a normal completion" reasoning as the
       // CHARACTER_NOT_LOCKED branch above.
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
@@ -244,7 +269,7 @@ export async function processSceneImage(
     const styleBlock = (project.story as { style_block?: string } | null)?.style_block ?? "";
     const aspectRatio = IMAGE_ASPECT_RATIO_BY_LAYOUT[project.layout];
     const aspectLabel = ASPECT_LABEL_BY_LAYOUT[project.layout];
-    const prompt = buildScenePrompt(scene.imagePrompt, styleBlock, aspectLabel, inCapObjects.length > 0);
+    const prompt = buildScenePrompt(subClip?.imagePrompt ?? scene.imagePrompt, styleBlock, aspectLabel, inCapObjects.length > 0);
 
     const characterLockedAssetIds = orderedCharacters.map((c) => c.lockedAssetId as string);
     const objectLockedAssetIds = inCapObjects.map((o) => o.lockedAssetId as string);
@@ -263,7 +288,7 @@ export async function processSceneImage(
     const existingAsset = forceRegenerate
       ? null
       : await prisma.asset.findFirst({
-          where: { sceneId, kind: "SCENE_IMAGE", inputHash },
+          where: { sceneId, kind: "SCENE_IMAGE", inputHash, subClipId },
           orderBy: { version: "desc" },
         });
 
@@ -274,12 +299,9 @@ export async function processSceneImage(
         message: "SUCCEEDED",
         data: { deduped: true, assetId: existingAsset.id },
       });
-      await prisma.scene.update({
-        where: { id: sceneId },
-        data: {
-          imageStatus: "SUCCEEDED",
-          selectedImageId: scene.selectedImageId ?? existingAsset.id,
-        },
+      await updateImageTarget({
+        imageStatus: "SUCCEEDED",
+        selectedImageId: currentSelectedImageId ?? existingAsset.id,
       });
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
       await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SUCCEEDED", sceneId });
@@ -362,6 +384,7 @@ export async function processSceneImage(
         id: randomUUID(),
         projectId,
         sceneId,
+        subClipId,
         kind: "SCENE_IMAGE",
         source: "GENERATED",
         provider: usedProvider,
@@ -394,6 +417,7 @@ export async function processSceneImage(
         id: randomUUID(),
         projectId,
         sceneId,
+        subClipId,
         kind: "SCENE_IMAGE_PROCESSED",
         source: "GENERATED",
         provider: usedProvider,
@@ -409,14 +433,11 @@ export async function processSceneImage(
       },
     });
 
-    await prisma.scene.update({
-      where: { id: sceneId },
-      data: {
-        imageStatus: "SUCCEEDED",
-        // A forced regeneration creates the newest take; make it active only
-        // after generation succeeds. Keep the previous selection on failure.
-        selectedImageId: forceRegenerate ? rawAsset.id : scene.selectedImageId ?? rawAsset.id,
-      },
+    await updateImageTarget({
+      imageStatus: "SUCCEEDED",
+      // A forced regeneration creates the newest take; make it active only
+      // after generation succeeds. Keep the previous selection on failure.
+      selectedImageId: forceRegenerate ? rawAsset.id : currentSelectedImageId ?? rawAsset.id,
     });
 
     await safeAppendJobEvent(prisma, {
@@ -443,9 +464,9 @@ export async function processSceneImage(
     await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
-      await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "FAILED" } });
+      await updateImageTarget({ imageStatus: "FAILED" });
     } catch (updateErr) {
-      logger.error({ jobId, projectId, sceneId, err: updateErr }, "Scene.imageStatus FAILED update failed");
+      logger.error({ jobId, projectId, sceneId, subClipId, err: updateErr }, "imageStatus FAILED update failed");
     }
 
     try {

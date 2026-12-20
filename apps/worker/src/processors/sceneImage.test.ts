@@ -613,4 +613,102 @@ describe("processSceneImage", () => {
     expect(asset.inputHash).toBe(expectedHash);
     expect(asset.params).toMatchObject({ prompt });
   });
+
+  describe("fresh sub-clip images", () => {
+    const freshSceneId = randomUUID();
+    const freshSubClipId = randomUUID();
+    const sceneImagePrompt = "The hero waits at the village gate at dawn.";
+    const subClipImagePrompt = "Close-up of the hero's hand gripping a lantern in the dark.";
+
+    beforeAll(async () => {
+      await prisma.scene.create({
+        data: {
+          id: freshSceneId,
+          projectId,
+          index: 6,
+          durationSec: 10,
+          characterSlugs: ["c1"],
+          setting: "a village gate",
+          voiceover: "Night fell.",
+          imagePrompt: sceneImagePrompt,
+          motionPrompt: "slow pan",
+          imageStatus: "PENDING",
+          clipStatus: "PENDING",
+          audioStatus: "PENDING",
+        },
+      });
+      await prisma.sceneSubClip.create({
+        data: {
+          id: freshSubClipId,
+          sceneId: freshSceneId,
+          order: 1,
+          durationSec: 5,
+          motionPrompt: "push in",
+          camera: "close-up",
+          imageSource: "FRESH",
+          imagePrompt: subClipImagePrompt,
+          imageStatus: "PENDING",
+          clipStatus: "PENDING",
+        },
+      });
+    });
+
+    async function runFreshJob() {
+      const jobId = randomUUID();
+      await prisma.job.create({ data: { id: jobId, projectId, sceneId: freshSceneId, subClipId: freshSubClipId, type: "SCENE_IMAGE", status: "QUEUED", maxAttempts: 4, idempotencyKey: `SCENE_IMAGE:${freshSubClipId}:${jobId}` } });
+      return processSceneImage(sceneImagePayloadSchema.parse({ jobId, projectId, sceneId: freshSceneId, subClipId: freshSubClipId }), { prisma, publisher, s3 });
+    }
+
+    it("tags the fresh image's Assets with the sub-clip id and prompts with the sub-clip's own imagePrompt", async () => {
+      const result = await runFreshJob();
+      const prompt: string = generateSpy.mock.calls.at(-1)![0].prompt;
+      expect(prompt).toContain(subClipImagePrompt);
+      expect(prompt).not.toContain(sceneImagePrompt);
+      expect(prompt).toContain("STYLE: Flat 2D storybook illustration");
+      expect(generateSpy.mock.calls.at(-1)![0].refs).toHaveLength(1);
+
+      const rawAsset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
+      expect(rawAsset.kind).toBe("SCENE_IMAGE");
+      expect(rawAsset.subClipId).toBe(freshSubClipId);
+      const processedAsset = await prisma.asset.findUniqueOrThrow({ where: { id: result.processedAssetId! } });
+      expect(processedAsset.subClipId).toBe(freshSubClipId);
+    });
+
+    it("writes status/selection to the sub-clip and leaves the Scene's own image fields untouched", async () => {
+      const subClip = await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: freshSubClipId } });
+      expect(subClip.imageStatus).toBe("SUCCEEDED");
+      const selected = await prisma.asset.findUniqueOrThrow({ where: { id: subClip.selectedImageId! } });
+      expect(selected.subClipId).toBe(freshSubClipId);
+
+      const scene = await prisma.scene.findUniqueOrThrow({ where: { id: freshSceneId } });
+      expect(scene.imageStatus).toBe("PENDING");
+      expect(scene.selectedImageId).toBeNull();
+
+      // A rerun dedupes against the sub-clip's own Asset only.
+      const callsBefore = generateSpy.mock.calls.length;
+      const rerun = await runFreshJob();
+      expect(rerun.deduped).toBe(true);
+      expect(rerun.assetId).toBe(subClip.selectedImageId);
+      expect(generateSpy.mock.calls.length).toBe(callsBefore);
+    });
+
+    it("creates scene-level SCENE_IMAGE Assets with subClipId explicitly null", async () => {
+      const jobId = randomUUID();
+      await prisma.job.create({ data: { id: jobId, projectId, sceneId: freshSceneId, type: "SCENE_IMAGE", status: "QUEUED", maxAttempts: 4, idempotencyKey: `SCENE_IMAGE:${freshSceneId}` } });
+      const result = await processSceneImage(sceneImagePayloadSchema.parse({ jobId, projectId, sceneId: freshSceneId }), { prisma, publisher, s3 });
+      expect(result.deduped).toBe(false);
+      expect(generateSpy.mock.calls.at(-1)![0].prompt).toContain(sceneImagePrompt);
+
+      const rawAsset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
+      expect(rawAsset.subClipId).toBeNull();
+      const processedAsset = await prisma.asset.findUniqueOrThrow({ where: { id: result.processedAssetId! } });
+      expect(processedAsset.subClipId).toBeNull();
+
+      const scene = await prisma.scene.findUniqueOrThrow({ where: { id: freshSceneId } });
+      expect(scene.imageStatus).toBe("SUCCEEDED");
+      expect(scene.selectedImageId).toBe(rawAsset.id);
+      const subClip = await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: freshSubClipId } });
+      expect(subClip.selectedImageId).not.toBe(rawAsset.id);
+    });
+  });
 });

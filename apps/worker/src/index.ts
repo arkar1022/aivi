@@ -275,29 +275,41 @@ export async function startWorkers(connection = createConnection()): Promise<Wor
           // reliable, server-side signal that a fresh clip is wanted --
           // queue it here too, so the browser being open is no longer load-
           // bearing.
+          //
+          // Sub-clip aware: the scene's shared image chains a clip for each
+          // STALE sub-clip that animates it (imageSource SCENE_IMAGE); a
+          // fresh sub-clip's own image chains only that sub-clip's clip.
+          // Status lives on the SceneSubClip row -- Scene.clipStatus is
+          // computed on read, never stored.
           if (!result.skipped) {
-            const scene = await prisma.scene.findUnique({ where: { id: payload.sceneId }, select: { clipStatus: true } });
-            if (scene?.clipStatus === "STALE") {
+            const staleSubClips = payload.subClipId
+              ? await prisma.sceneSubClip.findMany({ where: { id: payload.subClipId, clipStatus: "STALE" } })
+              : await prisma.sceneSubClip.findMany({
+                  where: { sceneId: payload.sceneId, imageSource: "SCENE_IMAGE", clipStatus: "STALE" },
+                });
+            for (const subClip of staleSubClips) {
               const clipJobId = randomUUID();
               const idempotencyKey = createHash("sha256")
-                .update(`VIDEO_CLIP:${payload.sceneId}:${clipJobId}`)
+                .update(`VIDEO_CLIP:${payload.sceneId}:${subClip.id}:${clipJobId}`)
                 .digest("hex");
               await prisma.job.create({
                 data: {
                   id: clipJobId,
                   projectId: payload.projectId,
                   sceneId: payload.sceneId,
+                  subClipId: subClip.id,
                   type: "VIDEO_CLIP",
                   status: "QUEUED",
                   maxAttempts: 4,
                   idempotencyKey,
                 },
               });
-              await prisma.scene.update({ where: { id: payload.sceneId }, data: { clipStatus: "QUEUED" } });
+              await prisma.sceneSubClip.update({ where: { id: subClip.id }, data: { clipStatus: "QUEUED" } });
               await videoQueue.add("video-job", {
                 jobId: clipJobId,
                 projectId: payload.projectId,
                 sceneId: payload.sceneId,
+                subClipId: subClip.id,
                 forceRegenerate: true,
               });
               await publisher.publishJobProgress({
