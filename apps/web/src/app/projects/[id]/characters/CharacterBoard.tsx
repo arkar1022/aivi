@@ -30,6 +30,24 @@ interface CharacterTake {
   version: number;
   source: string;
   storageKey: string;
+  /** Which model/engine actually generated this take (e.g. "gemini",
+   * "openai", "cloudflare"), read from Asset.params.provider. Null for an
+   * older take persisted before this labelling existed. */
+  provider: string | null;
+}
+
+/** Same short-label mapping as SceneBoard.tsx's own `providerDisplayName`. */
+function providerDisplayName(provider: string | null): string | null {
+  if (!provider) return null;
+  const name = provider.split(":")[0] ?? provider;
+  const labels: Record<string, string> = {
+    gemini: "Gemini",
+    openai: "OpenAI",
+    "openai-image": "OpenAI",
+    cloudflare: "Cloudflare",
+    mock: "Mock (dev)",
+  };
+  return labels[name] ?? name;
 }
 
 interface CharacterBoardCharacter {
@@ -41,12 +59,32 @@ interface CharacterBoardCharacter {
   assets: CharacterTake[];
 }
 
+interface ObjectTake {
+  id: string;
+  objectId: string | null;
+  version: number;
+  source: string;
+  storageKey: string;
+  provider: string | null;
+}
+
+interface ObjectBoardObject {
+  id: string;
+  slug: string;
+  name: string;
+  kind: string;
+  lockedAssetId: string | null;
+  order: number;
+  assets: ObjectTake[];
+}
+
 interface CharacterBoardProps {
   projectId: string;
   initialCharacters: CharacterBoardCharacter[];
+  initialObjects: ObjectBoardObject[];
 }
 
-export function CharacterBoard({ projectId, initialCharacters }: CharacterBoardProps) {
+export function CharacterBoard({ projectId, initialCharacters, initialObjects }: CharacterBoardProps) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
 
@@ -64,7 +102,7 @@ export function CharacterBoard({ projectId, initialCharacters }: CharacterBoardP
       } catch {
         return;
       }
-      if (message.type !== "CHARACTER_IMAGE") return;
+      if (message.type !== "CHARACTER_IMAGE" && message.type !== "OBJECT_IMAGE") return;
       if (message.status === "SUCCEEDED" || message.status === "FAILED") {
         router.refresh();
       }
@@ -75,6 +113,16 @@ export function CharacterBoard({ projectId, initialCharacters }: CharacterBoardP
     };
   }, [projectId, router]);
 
+  // Bug fix: this board had no next-step affordance at all once every
+  // character was locked -- the only way forward was guessing/typing
+  // "/scenes" in the URL bar, which (separately fixed in SceneBoard.tsx)
+  // used to render as an empty-looking page with no error if clicked
+  // before scene image generation would actually work (characters not
+  // locked yet) or before SCENE_SCRIPT had finished.
+  const allCharactersLocked = initialCharacters.length > 0 && initialCharacters.every((c) => c.lockedAssetId);
+  const allObjectsLocked = initialObjects.length === 0 || initialObjects.every((o) => o.lockedAssetId);
+  const allLocked = allCharactersLocked && allObjectsLocked;
+
   return (
     <section>
       {error && <p role="alert">{error}</p>}
@@ -83,6 +131,28 @@ export function CharacterBoard({ projectId, initialCharacters }: CharacterBoardP
           <CharacterCard key={character.id} projectId={projectId} character={character} onError={setError} />
         ))}
       </ul>
+      {initialObjects.length > 0 && (
+        <>
+          <h2>Objects</h2>
+          <ul>
+            {initialObjects.map((object) => (
+              <ObjectCard key={object.id} projectId={projectId} object={object} onError={setError} />
+            ))}
+          </ul>
+        </>
+      )}
+      {allLocked ? (
+        <p>
+          {initialObjects.length > 0 ? "Every character and object is locked." : "Every character is locked."}{" "}
+          <a href={`/projects/${projectId}/scenes`}>Continue to scene review →</a>
+        </p>
+      ) : (
+        <p>
+          {initialObjects.length > 0
+            ? "Generate and lock a reference take for every character and object above before continuing to scenes."
+            : "Generate and lock a reference take for every character above before continuing to scenes."}
+        </p>
+      )}
     </section>
   );
 }
@@ -223,6 +293,180 @@ function CharacterCard({
                 width={160}
                 height={160}
               />
+              {providerDisplayName(asset.provider) && <p>via {providerDisplayName(asset.provider)}</p>}
+              {isLocked ? (
+                <span>Locked</span>
+              ) : (
+                <button type="button" onClick={() => handleLock(asset.id)} disabled={locking === asset.id}>
+                  {locking === asset.id ? "Locking…" : "Lock this one"}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      <label>
+        Upload a replacement take
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          disabled={uploading}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void handleUpload(file);
+          }}
+        />
+      </label>
+    </li>
+  );
+}
+
+/**
+ * Structural copy of `CharacterCard` (same Generate/Regenerate, takes list,
+ * "Lock this one", upload fallback) for `StoryObject` instead of
+ * `Character`. Generate is project-scoped (`POST
+ * /api/projects/:id/objects/generate` with `{ ids: [objectId] }`, per Task
+ * 8's route -- not a per-object URL); lock/upload are per-object
+ * (`/api/projects/:id/objects/:oid/lock` and `/upload`), matching
+ * `CharacterCard`'s per-character routes.
+ */
+function ObjectCard({
+  projectId,
+  object,
+  onError,
+}: {
+  projectId: string;
+  object: ObjectBoardObject;
+  onError: (message: string | null) => void;
+}) {
+  const router = useRouter();
+  const [generating, setGenerating] = useState(false);
+  const [locking, setLocking] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  async function handleGenerate() {
+    onError(null);
+    setGenerating(true);
+    try {
+      const body = object.assets.length > 0 ? { ids: [object.id], force: true } : { ids: [object.id] };
+      const res = await fetch(`/api/projects/${projectId}/objects/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        onError(data?.error ?? `Request failed: ${res.status}`);
+        return;
+      }
+    } catch {
+      onError("Network error — please try again.");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleLock(assetId: string) {
+    onError(null);
+    setLocking(assetId);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/objects/${object.id}/lock`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assetId }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        onError(data?.error ?? `Request failed: ${res.status}`);
+        return;
+      }
+      router.refresh();
+    } catch {
+      onError("Network error — please try again.");
+    } finally {
+      setLocking(null);
+    }
+  }
+
+  /** Same offscreen-`Image` dimension read as `CharacterCard`'s `measureImage`. */
+  function measureImage(file: File): Promise<{ width: number; height: number }> {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("could not read image dimensions"));
+      };
+      img.src = url;
+    });
+  }
+
+  async function handleUpload(file: File) {
+    onError(null);
+    setUploading(true);
+    try {
+      const { width, height } = await measureImage(file);
+      const presignRes = await fetch(`/api/projects/${projectId}/objects/${object.id}/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: file.name, mime: file.type || "application/octet-stream", width, height }),
+      });
+      if (!presignRes.ok) {
+        const data = await presignRes.json().catch(() => null);
+        onError(data?.error ?? `Request failed: ${presignRes.status}`);
+        return;
+      }
+      const { url } = (await presignRes.json()) as { url: string };
+
+      const putRes = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": file.type || "application/octet-stream" },
+        body: file,
+      });
+      if (!putRes.ok) {
+        onError(`Upload failed: ${putRes.status}`);
+        return;
+      }
+
+      router.refresh();
+    } catch {
+      onError("Network error — please try again.");
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  return (
+    <li>
+      <h3>
+        {object.name} <small>({object.kind})</small>
+      </h3>
+      <button type="button" onClick={handleGenerate} disabled={generating}>
+        {generating ? "Generating…" : object.assets.length > 0 ? "Regenerate" : "Generate"}
+      </button>
+
+      <ul>
+        {object.assets.map((asset) => {
+          const isLocked = object.lockedAssetId === asset.id;
+          return (
+            <li key={asset.id}>
+              {/* eslint-disable-next-line @next/next/no-img-element -- a plain <img> is fine for a presigned-redirect URL that changes per request */}
+              <img
+                src={`/api/projects/${projectId}/assets/${asset.id}`}
+                alt={`take v${asset.version} (${asset.source})`}
+                title={asset.storageKey}
+                width={160}
+                height={160}
+              />
+              {providerDisplayName(asset.provider) && <p>via {providerDisplayName(asset.provider)}</p>}
               {isLocked ? (
                 <span>Locked</span>
               ) : (
