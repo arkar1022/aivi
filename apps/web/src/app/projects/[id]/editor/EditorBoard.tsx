@@ -108,9 +108,12 @@ export function EditorBoard({ projectId, initialEdl, initialVersion, layout, sce
 
   if (!edl) {
     return (
-      <section>
+      <section className="editor-empty-state">
+        <div className="editor-empty-icon">▶</div>
+        <h2>Your timeline is ready to assemble</h2>
+        <p>Bring your scene clips, Burmese narration and subtitles into the editor.</p>
         {error && <p role="alert">{error}</p>}
-        <button type="button" onClick={handleAssemble} disabled={assembling}>
+        <button className="button button-primary" type="button" onClick={handleAssemble} disabled={assembling}>
           {assembling ? "Assembling…" : "Assemble timeline"}
         </button>
         <ExportPanel
@@ -124,7 +127,7 @@ export function EditorBoard({ projectId, initialEdl, initialVersion, layout, sce
   }
 
   return (
-    <section>
+    <section className="editor-shell">
       {error && <p role="alert">{error}</p>}
       {warnings.length > 0 && (
         <ul>
@@ -133,7 +136,7 @@ export function EditorBoard({ projectId, initialEdl, initialVersion, layout, sce
           ))}
         </ul>
       )}
-      <button type="button" onClick={handleAssemble} disabled={assembling}>
+      <button className="button button-secondary editor-reassemble" type="button" onClick={handleAssemble} disabled={assembling}>
         {assembling ? "Re-assembling…" : "Re-assemble timeline"}
       </button>
       <EditorWorkspace
@@ -167,6 +170,7 @@ const DEFAULT_SUBTITLE_STYLE = {
   size: 42,
   color: "#FFFFFF",
   outline: 3,
+  outlineColor: "#000000",
   position: "bottom",
 };
 
@@ -270,9 +274,11 @@ function EditorWorkspace({
 
   function handleMove(index: number, direction: -1 | 1) {
     const target = index + direction;
-    if (target < 0 || target >= history.state.tracks.video.length) return;
+    if (target < 0 || target >= videoGroupKeys.length) return;
     history.dispatch(createReorderScenesCommand(index, target));
   }
+
+  const videoGroupKeys = [...new Set(history.state.tracks.video.map((entry) => entry.group ?? entry.id))];
 
   function handleTrim(entry: EdlVideoClip, field: "in" | "out", rawValue: number) {
     if (Number.isNaN(rawValue)) return;
@@ -292,102 +298,97 @@ function EditorWorkspace({
   }
 
   return (
-    <div>
+    <div className="editor-workspace">
       {conflict && (
-        <p role="alert">
-          This project was edited elsewhere — reload to see the latest.{" "}
-          <button type="button" onClick={() => setConflict(false)}>
-            Dismiss
-          </button>
+        <p className="editor-alert" role="alert">
+          This project was edited elsewhere. Reload to see the latest.
+          <button className="button button-secondary button-small" type="button" onClick={() => setConflict(false)}>Dismiss</button>
         </p>
       )}
 
-      <div>
-        <button type="button" onClick={history.undo} disabled={!history.canUndo}>
-          Undo
-        </button>
-        <button type="button" onClick={history.redo} disabled={!history.canRedo}>
-          Redo
-        </button>
-        {saving && <span> Saving…</span>}
+      <div className="editor-workspace-toolbar">
+        <div className="editor-history-tools">
+          <button className="editor-tool-button" type="button" onClick={history.undo} disabled={!history.canUndo} aria-label="Undo" title="Undo">↶</button>
+          <button className="editor-tool-button" type="button" onClick={history.redo} disabled={!history.canRedo} aria-label="Redo" title="Redo">↷</button>
+        </div>
+        <span className="editor-toolbar-divider" />
+        <span className="editor-toolbar-label">{videoGroupKeys.length} scenes · {history.state.tracks.voice.length} voiceovers</span>
+        <span className="editor-save-state">{saving ? <><i className="editor-save-dot is-saving" /> Saving changes…</> : <><i className="editor-save-dot" /> All changes saved</>}</span>
       </div>
 
-      <ol>
-        {history.state.tracks.video.map((entry, index) => {
-          const asset = assetById.get(entry.assetId);
-          const sceneIndex = scenes[index]?.index ?? index + 1;
-          const effectiveDuration = (entry.out - entry.in) / entry.speed;
-          return (
-            <li key={entry.id} style={{ background: "#dbeafe", padding: 8, marginBottom: 4 }}>
-              <strong>
-                Scene {sceneIndex} · {effectiveDuration.toFixed(2)}s
-              </strong>
-              <div>
-                <button type="button" onClick={() => handleMove(index, -1)} disabled={index === 0}>
-                  Move up
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleMove(index, 1)}
-                  disabled={index === history.state.tracks.video.length - 1}
-                >
-                  Move down
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setArmed({ trackKind: "video", entryId: entry.id })}
-                  disabled={armed?.entryId === entry.id}
-                >
-                  {armed?.entryId === entry.id ? "Armed — pick from library below" : "Replace"}
-                </button>
+      <section className="editor-monitor-panel">
+        <div className="editor-section-heading">
+          <div><span className="editor-section-kicker">PREVIEW</span><h2>Program monitor</h2></div>
+          <span className="editor-format-badge">{history.state.width} × {history.state.height}</span>
+        </div>
+        <PreviewPlayer projectId={projectId} edl={history.state} />
+      </section>
+
+      <section className="editor-timeline-panel">
+        <div className="editor-section-heading editor-timeline-heading">
+          <div><span className="editor-section-kicker">SEQUENCE</span><h2>Timeline</h2></div>
+          <span className="editor-timeline-hint">Drag ordering with the scene controls · trim clips below</span>
+        </div>
+        <div className="editor-timeline-scroll">
+          <div className="editor-time-ruler"><span>00:00</span><span>00:05</span><span>00:10</span><span>00:15</span><span>00:20</span><span>00:25</span><span>00:30</span></div>
+          <div className="editor-track-row">
+            <div className="editor-track-label"><b>▰</b><span>Video</span></div>
+            <div className="editor-track-content">
+              {history.state.tracks.video.map((entry, index) => {
+                const asset = assetById.get(entry.assetId);
+                const groupKey = entry.group ?? entry.id;
+                const groupIndex = videoGroupKeys.indexOf(groupKey);
+                const firstInGroup = history.state.tracks.video.findIndex((clip) => (clip.group ?? clip.id) === groupKey) === index;
+                const sceneIndex = entry.group?.match(/^scene-(\d+)$/)?.[1] ?? scenes[groupIndex]?.index ?? groupIndex + 1;
+                const effectiveDuration = (entry.out - entry.in) / entry.speed;
+                return (
+                  <article className="editor-timeline-clip editor-video-clip" key={entry.id}>
+                    <div className="editor-clip-title"><span>{String(sceneIndex).padStart(2, "0")}</span><strong>Scene {sceneIndex}</strong><small>{effectiveDuration.toFixed(1)}s</small></div>
+                    <div className="editor-clip-actions">
+                      {firstInGroup && <button type="button" onClick={() => handleMove(groupIndex, -1)} disabled={groupIndex === 0} aria-label="Move scene left" title="Move earlier">←</button>}
+                      {firstInGroup && <button type="button" onClick={() => handleMove(groupIndex, 1)} disabled={groupIndex === videoGroupKeys.length - 1} aria-label="Move scene right" title="Move later">→</button>}
+                      <button type="button" onClick={() => setArmed({ trackKind: "video", entryId: entry.id })} aria-label="Replace video" title={armed?.entryId === entry.id ? "Choose media below" : "Replace media"}>＋</button>
+                    </div>
+                    <details className="editor-trim-details">
+                      <summary>Trim</summary>
+                      <label>In <input type="number" step="0.1" min={0} max={entry.out} value={entry.in} onChange={(e) => handleTrim(entry, "in", Number(e.target.value))} /></label>
+                      <label>Out <input type="number" step="0.1" min={entry.in} max={asset?.durationSec ?? undefined} value={entry.out} onChange={(e) => handleTrim(entry, "out", Number(e.target.value))} /></label>
+                    </details>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+          <div className="editor-track-row">
+            <div className="editor-track-label"><b>♫</b><span>Voice</span></div>
+            <div className="editor-track-content editor-audio-track">
+              {history.state.tracks.voice.map((entry, index) => (
+                <div className="editor-timeline-clip editor-voice-clip" key={entry.id}>
+                  <span>♫</span><strong>Voice {String(index + 1).padStart(2, "0")}</strong><small>{entry.start.toFixed(1)}s</small>
+                  <div className="editor-waveform" aria-hidden="true">{Array.from({ length: 24 }, (_, bar) => <i key={bar} style={{ height: `${20 + ((bar * 19 + index * 13) % 60)}%` }} />)}</div>
+                  <button type="button" onClick={() => setArmed({ trackKind: "voice", entryId: entry.id })} title="Replace voiceover" aria-label="Replace voiceover">＋</button>
+                </div>
+              ))}
+            </div>
+          </div>
+          {history.state.tracks.music.length > 0 && (
+            <div className="editor-track-row">
+              <div className="editor-track-label"><b>♫</b><span>Music</span></div>
+              <div className="editor-track-content editor-audio-track">
+                {history.state.tracks.music.map((entry) => <div className="editor-timeline-clip editor-music-clip" key={entry.id}><span>♫</span><strong>Background music</strong></div>)}
               </div>
-              <label>
-                In
-                <input
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  max={entry.out}
-                  value={entry.in}
-                  onChange={(e) => handleTrim(entry, "in", Number(e.target.value))}
-                />
-              </label>
-              <label>
-                Out
-                <input
-                  type="number"
-                  step="0.01"
-                  min={entry.in}
-                  max={asset?.durationSec ?? undefined}
-                  value={entry.out}
-                  onChange={(e) => handleTrim(entry, "out", Number(e.target.value))}
-                />
-              </label>
-            </li>
-          );
-        })}
-      </ol>
+            </div>
+          )}
+        </div>
+      </section>
 
-      <PreviewPlayer projectId={projectId} edl={history.state} />
-
-      <MediaLibraryPanel
-        projectId={projectId}
-        assets={assets}
-        armed={armed}
-        onPick={handlePickFromLibrary}
-      />
-
-      <MusicPanel
-        projectId={projectId}
-        assets={assets}
-        music={history.state.tracks.music[0] ?? null}
-        dispatch={history.dispatch}
-      />
-
-      <SubtitleStylePanel
-        style={history.state.subtitleStyles.default ?? DEFAULT_SUBTITLE_STYLE}
-        dispatch={history.dispatch}
-      />
+      <div className="editor-bottom-grid">
+        <MediaLibraryPanel projectId={projectId} assets={assets} armed={armed} onPick={handlePickFromLibrary} />
+        <aside className="editor-inspector">
+          <MusicPanel projectId={projectId} assets={assets} music={history.state.tracks.music[0] ?? null} dispatch={history.dispatch} />
+          <SubtitleStylePanel style={history.state.subtitleStyles.default ?? DEFAULT_SUBTITLE_STYLE} dispatch={history.dispatch} />
+        </aside>
+      </div>
     </div>
   );
 }

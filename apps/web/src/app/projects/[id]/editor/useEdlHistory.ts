@@ -119,6 +119,32 @@ export function recomputeStarts(edl: Edl): Edl {
     cursor += effectiveDurationSec(clip);
   }
 
+  if (edl.tracks.video.some((clip) => clip.group)) {
+    const previousGroupStart = new Map<string, number>();
+    const nextGroupStart = new Map<string, number>();
+    edl.tracks.video.forEach((clip, i) => {
+      const group = clip.group ?? clip.id;
+      if (!previousGroupStart.has(group)) previousGroupStart.set(group, clip.start);
+      if (!nextGroupStart.has(group)) nextGroupStart.set(group, starts[i]!);
+    });
+    const shift = (group: string | undefined, start: number) =>
+      group && previousGroupStart.has(group) && nextGroupStart.has(group)
+        ? start + nextGroupStart.get(group)! - previousGroupStart.get(group)!
+        : start;
+    return {
+      ...edl,
+      tracks: {
+        ...edl.tracks,
+        video: edl.tracks.video.map((clip, i) => ({ ...clip, start: starts[i]! })),
+        voice: edl.tracks.voice.map((clip) => ({ ...clip, start: shift(clip.group, clip.start) })),
+        subtitle: edl.tracks.subtitle.map((cue) => {
+          const nextStart = shift(cue.group, cue.start);
+          return { ...cue, start: nextStart, end: cue.end + nextStart - cue.start };
+        }),
+      },
+    };
+  }
+
   return {
     ...edl,
     tracks: {
@@ -153,27 +179,29 @@ export function createReorderScenesCommand(fromIndex: number, toIndex: number): 
     return copy;
   }
 
+  function reorder(edl: Edl, from: number, to: number): Edl {
+    if (!edl.tracks.video.some((clip) => clip.group)) {
+      return recomputeStarts({ ...edl, tracks: { ...edl.tracks,
+        video: move(edl.tracks.video, from, to),
+        voice: move(edl.tracks.voice, from, to),
+        subtitle: move(edl.tracks.subtitle, from, to),
+      } });
+    }
+    const keys = [...new Set(edl.tracks.video.map((clip) => clip.group ?? clip.id))];
+    const moved = move(keys, from, to);
+    const rank = new Map(moved.map((key, i) => [key, i]));
+    const sortByGroup = <T extends { group?: string; id: string }>(entries: T[]) =>
+      entries.map((entry, i) => ({ entry, i }))
+        .sort((a, b) => (rank.get(a.entry.group ?? a.entry.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.entry.group ?? b.entry.id) ?? Number.MAX_SAFE_INTEGER) || a.i - b.i)
+        .map(({ entry }) => entry);
+    return recomputeStarts({ ...edl, tracks: { ...edl.tracks,
+      video: sortByGroup(edl.tracks.video), voice: sortByGroup(edl.tracks.voice), subtitle: sortByGroup(edl.tracks.subtitle),
+    } });
+  }
+
   return {
-    apply: (edl) =>
-      recomputeStarts({
-        ...edl,
-        tracks: {
-          ...edl.tracks,
-          video: move(edl.tracks.video, fromIndex, toIndex),
-          voice: move(edl.tracks.voice, fromIndex, toIndex),
-          subtitle: move(edl.tracks.subtitle, fromIndex, toIndex),
-        },
-      }),
-    invert: (edl) =>
-      recomputeStarts({
-        ...edl,
-        tracks: {
-          ...edl.tracks,
-          video: move(edl.tracks.video, toIndex, fromIndex),
-          voice: move(edl.tracks.voice, toIndex, fromIndex),
-          subtitle: move(edl.tracks.subtitle, toIndex, fromIndex),
-        },
-      }),
+    apply: (edl) => reorder(edl, fromIndex, toIndex),
+    invert: (edl) => reorder(edl, toIndex, fromIndex),
   };
 }
 

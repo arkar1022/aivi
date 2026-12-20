@@ -197,4 +197,33 @@ describe("useEdlHistory", () => {
       { id: "s1", start: 4, end: 9, text: "one", style: "default" },
     ]);
   });
+
+  it("reorders a multi-clip scene as one group and keeps voice and captions aligned", () => {
+    const edl: Edl = { ...makeEdl(), version: 4, tracks: { ...makeEdl().tracks,
+      video: [
+        { id: "v1a", group: "scene-1", assetId: "clip1", start: 0, in: 0, out: 5, speed: 1 },
+        { id: "v1b", group: "scene-1", assetId: "clip2", start: 5, in: 0, out: 4, speed: 1 },
+        { id: "v2", group: "scene-2", assetId: "clip3", start: 9, in: 0, out: 4, speed: 1 },
+      ],
+      voice: [
+        { id: "a1", group: "scene-1", assetId: "audio1", start: 0, gainDb: 0 },
+        { id: "a2", group: "scene-2", assetId: "audio2", start: 9, gainDb: 0 },
+      ],
+      subtitle: [
+        { id: "s1a", group: "scene-1", start: 0, end: 4, text: "first", style: "default" },
+        { id: "s1b", group: "scene-1", start: 4, end: 9, text: "second", style: "default" },
+        { id: "s2", group: "scene-2", start: 9, end: 13, text: "third", style: "default" },
+      ],
+    } };
+    const { result } = renderHook(() => useEdlHistory(edl));
+    act(() => result.current.dispatch(createReorderScenesCommand(0, 1)));
+    expect(result.current.state.tracks.video.map((entry) => entry.id)).toEqual(["v2", "v1a", "v1b"]);
+    expect(result.current.state.tracks.video.map((entry) => entry.start)).toEqual([0, 4, 9]);
+    expect(result.current.state.tracks.voice.map((entry) => [entry.id, entry.start])).toEqual([["a2", 0], ["a1", 4]]);
+    expect(result.current.state.tracks.subtitle.map((entry) => [entry.id, entry.start, entry.end])).toEqual([
+      ["s2", 0, 4], ["s1a", 4, 8], ["s1b", 8, 13],
+    ]);
+    act(() => result.current.undo());
+    expect(result.current.state.tracks.video.map((entry) => entry.id)).toEqual(["v1a", "v1b", "v2"]);
+  });
 });
