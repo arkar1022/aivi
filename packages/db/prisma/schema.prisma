@@ -76,6 +76,11 @@ enum AssetSource {
   FALLBACK
 }
 
+enum SubClipImageSource {
+  SCENE_IMAGE
+  FRESH
+}
+
 enum JobType {
   STORY_PLAN
   CHARACTER_IMAGE
@@ -246,8 +251,27 @@ model Scene {
   selectedImageId  String?
   selectedClipId   String?
   selectedAudioId  String?
+  subClips         SceneSubClip[]
 
   @@unique([projectId, index])
+}
+
+model SceneSubClip {
+  id              String             @id
+  sceneId         String
+  scene           Scene              @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  order           Int
+  durationSec     Float
+  motionPrompt    String
+  camera          String
+  imageSource     SubClipImageSource
+  imagePrompt     String?
+  imageStatus     AssetStatus?
+  selectedImageId String?
+  clipStatus      AssetStatus
+  selectedClipId  String?
+
+  @@unique([sceneId, order])
 }
 
 model Asset {
@@ -256,6 +280,7 @@ model Asset {
   sceneId       String?
   characterId   String?
   objectId      String?
+  subClipId     String?
   kind          AssetKind   // REFERENCE, CHARACTER_IMAGE, SCENE_IMAGE, SCENE_IMAGE_PROCESSED, CLIP, AUDIO, SUBTITLE, MUSIC, UPLOAD, RENDER, ZIP, OBJECT_IMAGE
   source        AssetSource // GENERATED, MANUAL_UPLOAD, FALLBACK
   provider      String?
@@ -277,6 +302,7 @@ model Job {
   projectId      String
   project        Project    @relation(fields: [projectId], references: [id])
   sceneId        String?
+  subClipId      String?
   type           JobType    // STORY_PLAN, CHARACTER_IMAGE, SCENE_SCRIPT, SCENE_IMAGE, VIDEO_CLIP, TTS, FIT_CHECK, RENDER, ZIP, OBJECT_IMAGE
   status         JobStatus  // QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, WAITING_CREDENTIAL
   attempt        Int        @default(0)
