@@ -25,6 +25,7 @@ export const sceneBatchSceneSchema = z.object({
   duration_sec: z.number(),
   characters: z.array(z.string()),
   speaker_slug: z.string().nullable(),
+  objects: z.array(z.string()),
   setting_slug: z.string().nullable(),
   voiceover: z.string(),
   image_prompt: z.string(),
@@ -56,10 +57,12 @@ export function buildSceneBatchSchema(opts: {
   fromIndex: number;
   toIndex: number;
   knownCharacterSlugs: string[];
+  knownObjectSlugs?: string[];
   languageCode?: string;
   scriptStyle?: string | null;
 }) {
   const knownSlugs = new Set(opts.knownCharacterSlugs);
+  const knownObjectSlugs = new Set(opts.knownObjectSlugs ?? []);
   const danglingBurmeseEnding = /(?:နဲ့|သလို|တဲ့|သော|သည့်|ပြီး|ပေမယ့်|ပေမဲ့|ကြောင့်|လို့|ဖို့|ရန်|အတွက်|ကို|က|မှ|မှာ|တော့|ထက်|အထိ|အဖြစ်|ထဲမှာ|အောက်မှာ|ပေါ်မှာ)$/u;
 
   return baseSceneBatchSchema.superRefine((batch, ctx) => {
@@ -123,6 +126,16 @@ export function buildSceneBatchSchema(opts: {
           message: `speaker_slug "${scene.speaker_slug}" is not in the supplied set`,
         });
       }
+
+      scene.objects.forEach((slug, objectIndex) => {
+        if (!knownObjectSlugs.has(slug)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["scenes", index, "objects", objectIndex],
+            message: `object slug "${slug}" is not in the supplied set`,
+          });
+        }
+      });
     });
   });
 }

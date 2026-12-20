@@ -296,6 +296,7 @@ describe("story queue worker (sceneScript) speaker_slug persistence", () => {
             duration_sec: 5,
             characters: [characterSlug],
             speaker_slug: null,
+            objects: [],
             setting_slug: null,
             voiceover: "A narrator sets the scene.",
             image_prompt: "Scene 1: a clean establishing shot in the project style.",
@@ -313,6 +314,7 @@ describe("story queue worker (sceneScript) speaker_slug persistence", () => {
             duration_sec: 5,
             characters: [characterSlug],
             speaker_slug: characterSlug,
+            objects: [],
             setting_slug: null,
             voiceover: "I remember that day clearly.",
             image_prompt: "Scene 2: a clean establishing shot in the project style.",
@@ -429,6 +431,7 @@ describe("story queue worker (sceneScript) speaker_slug persistence", () => {
             duration_sec: 5,
             characters: [characterSlug],
             speaker_slug: characterSlug,
+            objects: [],
             setting_slug: null,
             voiceover: "A narrator sets the scene.",
             image_prompt: "Scene 1: a clean establishing shot in the project style.",
@@ -465,6 +468,144 @@ describe("story queue worker (sceneScript) speaker_slug persistence", () => {
         publisherConnection.disconnect();
         await prisma.scene.deleteMany({ where: { projectId } });
         await prisma.character.deleteMany({ where: { projectId } });
+        await prisma.jobEvent.deleteMany({ where: { jobId } });
+        await prisma.job.deleteMany({ where: { id: jobId } });
+        await prisma.project.deleteMany({ where: { id: projectId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+      }
+    },
+    15_000,
+  );
+});
+
+/**
+ * Task 4: `objects` threads through the LLM response to `Scene.objectSlugs`,
+ * and the known object slugs (from `StoryObject`) reach the recorded LLM
+ * user-input as `known_object_slugs`. Own project/job/connection, same
+ * pattern as the speaker_slug describe block above.
+ */
+describe("story queue worker (sceneScript) object slug persistence", () => {
+  const connection = createConnection(REDIS_URL);
+  const OBJECT_QUEUE_NAME = `scene-script-object-test-${randomUUID()}`;
+  let queue: Queue;
+  let queueEvents: QueueEvents;
+  let worker: Worker;
+
+  beforeAll(async () => {
+    queue = new Queue(OBJECT_QUEUE_NAME, { connection });
+    queueEvents = new QueueEvents(OBJECT_QUEUE_NAME, { connection: createConnection(REDIS_URL) });
+    await queueEvents.waitUntilReady();
+  });
+
+  afterAll(async () => {
+    await worker?.close();
+    await queueEvents.close();
+    await queue.obliterate({ force: true }).catch(() => {});
+    await queue.close();
+    connection.disconnect();
+  });
+
+  it(
+    "persists a mocked scene_batch response's objects to Scene.objectSlugs and records known_object_slugs in the LLM user input",
+    async () => {
+      const userId = randomUUID();
+      const projectId = randomUUID();
+      const jobId = randomUUID();
+      const objectSlug = "o1";
+
+      await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
+      await prisma.project.create({
+        data: {
+          id: projectId,
+          userId,
+          title: "Object slug test project",
+          status: "STORY_READY",
+          layout: "LANDSCAPE",
+          style: "2D cartoon",
+          targetSeconds: 5,
+          genre: "folk tale",
+          audience: "kids",
+          brief: "A grandmother teaches her grandchild an old folk tale.",
+          language: "en-US",
+        },
+      });
+      await prisma.storyObject.create({
+        data: {
+          id: randomUUID(),
+          projectId,
+          slug: objectSlug,
+          name: "A lantern",
+          nameEn: "Lantern",
+          kind: "prop",
+          description: "An old brass lantern.",
+          imagePrompt: "A brass lantern reference sheet.",
+          visualAnchor: "A dented brass lantern with a soft warm glow.",
+          referenceImageIds: [],
+          order: 0,
+        },
+      });
+      await prisma.job.create({
+        data: {
+          id: jobId,
+          projectId,
+          type: "SCENE_SCRIPT",
+          status: "QUEUED",
+          maxAttempts: 3,
+          idempotencyKey: `test-${jobId}`,
+        },
+      });
+
+      const publisherConnection = connection.duplicate();
+      const publisher = new RedisPublisher(publisherConnection);
+      const llm = new RecordingMockLLMProvider();
+      llm.queueResult({
+        scenes: [
+          {
+            index: 1,
+            act: 1,
+            duration_sec: 5,
+            characters: [],
+            speaker_slug: null,
+            objects: [objectSlug],
+            setting_slug: null,
+            voiceover: "A narrator sets the scene.",
+            image_prompt: "Scene 1: a clean establishing shot in the project style.",
+            motion_prompt: "Scene 1: gentle camera motion.",
+            camera: "static",
+            shot_type: "wide",
+            mood: "calm",
+            sfx_hint: null,
+            on_screen_text: null,
+            continuity_note: null,
+          },
+        ],
+      });
+
+      worker = new Worker(
+        OBJECT_QUEUE_NAME,
+        async (job) => {
+          const payload = sceneScriptPayloadSchema.parse(job.data);
+          return processSceneScript(payload, { prisma, llm, publisher });
+        },
+        { connection },
+      );
+
+      try {
+        const job = await queue.add("story-job", { jobId, projectId });
+        await job.waitUntilFinished(queueEvents, 10_000);
+
+        const scene1 = await prisma.scene.findUnique({ where: { projectId_index: { projectId, index: 1 } } });
+        expect(scene1?.objectSlugs).toEqual([objectSlug]);
+
+        const firstChunkInput = JSON.parse(
+          (llm.requests[0]!.input[0] as { text: string }).text,
+        ) as { known_object_slugs: string[] };
+        expect(firstChunkInput.known_object_slugs).toEqual([objectSlug]);
+      } finally {
+        await worker.close();
+        publisherConnection.disconnect();
+        await prisma.scene.deleteMany({ where: { projectId } });
+        await prisma.storyObject.deleteMany({ where: { projectId } });
         await prisma.jobEvent.deleteMany({ where: { jobId } });
         await prisma.job.deleteMany({ where: { id: jobId } });
         await prisma.project.deleteMany({ where: { id: projectId } });

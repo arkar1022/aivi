@@ -12,6 +12,7 @@ function baseScene(index = 1) {
     duration_sec: 5,
     characters: ["c1"],
     speaker_slug: null,
+    objects: [],
     setting_slug: "s1",
     voiceover: "တစ်ခါက ရွာလေးတစ်ရွာမှာ...",
     image_prompt: "a quiet village at dawn, wide shot",
@@ -80,5 +81,20 @@ describe("sceneBatchSchema", () => {
   it("does not validate speaker_slug when scriptStyle is not mixed", () => {
     const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"], scriptStyle: "conversation" });
     expect(() => schema.parse({ scenes: [validScene({ speaker_slug: "c99" })] })).not.toThrow();
+  });
+
+  it("rejects an object slug not in the supplied set", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"], knownObjectSlugs: ["o1"] });
+    expect(() => schema.parse({ scenes: [validScene({ objects: ["o9"] })] })).toThrow();
+  });
+
+  it("accepts an object slug in the supplied set", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"], knownObjectSlugs: ["o1"] });
+    expect(() => schema.parse({ scenes: [validScene({ objects: ["o1"] })] })).not.toThrow();
+  });
+
+  it("accepts objects: [] even with no knownObjectSlugs given", () => {
+    const schema = buildSceneBatchSchema({ fromIndex: 1, toIndex: 1, knownCharacterSlugs: ["c1"] });
+    expect(() => schema.parse({ scenes: [validScene({ objects: [] })] })).not.toThrow();
   });
 });
