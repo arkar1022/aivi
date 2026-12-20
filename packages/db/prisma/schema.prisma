@@ -67,6 +67,7 @@ enum AssetKind {
   UPLOAD
   RENDER
   ZIP
+  OBJECT_IMAGE
 }
 
 enum AssetSource {
@@ -85,6 +86,7 @@ enum JobType {
   FIT_CHECK
   RENDER
   ZIP
+  OBJECT_IMAGE
 }
 
 enum JobStatus {
@@ -153,6 +155,7 @@ model Project {
   version         Int              @default(1) // optimistic locking
   references      ReferenceImage[]
   characters      Character[]
+  objects         StoryObject[]
   scenes          Scene[]
   jobs            Job[]
   createdAt       DateTime         @default(now())
@@ -196,6 +199,26 @@ model Character {
   order             Int
 }
 
+/// Recurring non-character visual element (prop, vehicle, building,
+/// specific place). Created only by STORY_PLAN. Same staleness note as Character.
+model StoryObject {
+  id                String   @id
+  projectId         String
+  project           Project  @relation(fields: [projectId], references: [id])
+  slug              String   // o1..o8, stable id used in Scene.objectSlugs
+  name              String   // narration language
+  nameEn            String   // ref label in scene-image calls
+  kind              String   // prop | vehicle | building | location | other (zod-validated, like Character.role)
+  description       String
+  imagePrompt       String   // editable
+  visualAnchor      String
+  referenceImageIds String[] @default([])
+  lockedAssetId     String?
+  order             Int
+
+  @@unique([projectId, slug])
+}
+
 model Scene {
   id               String      @id
   projectId        String
@@ -205,6 +228,7 @@ model Scene {
   durationSec      Float
   characterSlugs   String[]
   speakerSlug      String?
+  objectSlugs      String[]    @default([])
   setting          String
   settingSlug      String?
   voiceover        String
@@ -231,7 +255,8 @@ model Asset {
   projectId     String
   sceneId       String?
   characterId   String?
-  kind          AssetKind   // REFERENCE, CHARACTER_IMAGE, SCENE_IMAGE, SCENE_IMAGE_PROCESSED, CLIP, AUDIO, SUBTITLE, MUSIC, UPLOAD, RENDER, ZIP
+  objectId      String?
+  kind          AssetKind   // REFERENCE, CHARACTER_IMAGE, SCENE_IMAGE, SCENE_IMAGE_PROCESSED, CLIP, AUDIO, SUBTITLE, MUSIC, UPLOAD, RENDER, ZIP, OBJECT_IMAGE
   source        AssetSource // GENERATED, MANUAL_UPLOAD, FALLBACK
   provider      String?
   credentialId  String?
@@ -252,7 +277,7 @@ model Job {
   projectId      String
   project        Project    @relation(fields: [projectId], references: [id])
   sceneId        String?
-  type           JobType    // STORY_PLAN, CHARACTER_IMAGE, SCENE_SCRIPT, SCENE_IMAGE, VIDEO_CLIP, TTS, FIT_CHECK, RENDER, ZIP
+  type           JobType    // STORY_PLAN, CHARACTER_IMAGE, SCENE_SCRIPT, SCENE_IMAGE, VIDEO_CLIP, TTS, FIT_CHECK, RENDER, ZIP, OBJECT_IMAGE
   status         JobStatus  // QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, WAITING_CREDENTIAL
   attempt        Int        @default(0)
   maxAttempts    Int
