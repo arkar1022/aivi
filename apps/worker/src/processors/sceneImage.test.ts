@@ -1,8 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
-import { MockImageProvider } from "@storyreel/core";
+import {
+  DEFAULT_OPENAI_IMAGE_MODEL,
+  DEFAULT_OPENAI_IMAGE_QUALITY,
+  IMAGE_ASPECT_RATIO_BY_LAYOUT,
+  MockImageProvider,
+} from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { createConnection } from "../queues";
 import { RedisPublisher } from "../lib/redisPubSub";
@@ -57,6 +62,19 @@ describe("processSceneImage", () => {
   let sceneWithLockedCharacterId: string;
   let sceneWithUnlockedCharacterId: string;
   let generateSpy: MockInstance;
+
+  // Task 7 fixtures: Task-7-only object/joint-cap/regression scenes.
+  const lockedObjectSlugs = ["o1", "o2", "o3", "o4", "o5"];
+  const lockedObjectIds: string[] = [];
+  const lockedObjectAssetIds: string[] = [];
+  let unlockedObjectId: string;
+  const tenCharacterSlugs = Array.from({ length: 10 }, (_, i) => `tc${i + 1}`);
+  const tenCharacterIds: string[] = [];
+  const tenCharacterAssetIds: string[] = [];
+  let sceneMixedId: string;
+  let sceneJointCapId: string;
+  let sceneObjectNotLockedId: string;
+  let sceneCharacterOnlyId: string;
 
   beforeAll(async () => {
     process.env.MOCK_PROVIDERS = "true";
@@ -177,6 +195,179 @@ describe("processSceneImage", () => {
         audioStatus: "PENDING",
       },
     });
+
+    // Task 7 fixtures: 5 locked StoryObjects (o1..o5) + 1 unlocked StoryObject.
+    for (let i = 0; i < lockedObjectSlugs.length; i++) {
+      const objectId = randomUUID();
+      const objectAssetId = randomUUID();
+      lockedObjectIds.push(objectId);
+      lockedObjectAssetIds.push(objectAssetId);
+      const objectAssetKey = `projects/${projectId}/objects/${objectId}/${objectAssetId}.png`;
+      await putObject(objectAssetKey, FIXTURE_PNG, "image/png", { client: s3 });
+      await prisma.asset.create({
+        data: {
+          id: objectAssetId,
+          projectId,
+          kind: "OBJECT_IMAGE",
+          source: "GENERATED",
+          storageKey: objectAssetKey,
+          mime: "image/png",
+          inputHash: `fixture-object-hash-${i}`,
+          params: {},
+          version: 1,
+        },
+      });
+      await prisma.storyObject.create({
+        data: {
+          id: objectId,
+          projectId,
+          slug: lockedObjectSlugs[i]!,
+          name: `အရာဝတ္ထု ${i + 1}`,
+          nameEn: `Object ${i + 1}`,
+          kind: "prop",
+          description: "A test object.",
+          imagePrompt: "Full object reference sheet, front-facing neutral pose.",
+          visualAnchor: "A consistent prop across every scene.",
+          referenceImageIds: [],
+          lockedAssetId: objectAssetId,
+          order: i,
+        },
+      });
+    }
+
+    unlockedObjectId = randomUUID();
+    await prisma.storyObject.create({
+      data: {
+        id: unlockedObjectId,
+        projectId,
+        slug: "o_unlocked",
+        name: "မလော့ခ်ချရသေးသော အရာဝတ္ထု",
+        nameEn: "Unlocked Object",
+        kind: "prop",
+        description: "An object with no locked image yet.",
+        imagePrompt: "Full object reference sheet.",
+        visualAnchor: "An unlocked prop.",
+        referenceImageIds: [],
+        lockedAssetId: null,
+        order: lockedObjectSlugs.length,
+      },
+    });
+
+    // 10 locked Characters (tc1..tc10) for the joint-cap test.
+    for (let i = 0; i < tenCharacterSlugs.length; i++) {
+      const characterId = randomUUID();
+      const characterAssetId = randomUUID();
+      tenCharacterIds.push(characterId);
+      tenCharacterAssetIds.push(characterAssetId);
+      const characterAssetKey = `projects/${projectId}/characters/${characterId}/${characterAssetId}.png`;
+      await putObject(characterAssetKey, FIXTURE_PNG, "image/png", { client: s3 });
+      await prisma.asset.create({
+        data: {
+          id: characterAssetId,
+          projectId,
+          characterId,
+          kind: "CHARACTER_IMAGE",
+          source: "GENERATED",
+          storageKey: characterAssetKey,
+          mime: "image/png",
+          inputHash: `fixture-ten-char-hash-${i}`,
+          params: {},
+          version: 1,
+        },
+      });
+      await prisma.character.create({
+        data: {
+          id: characterId,
+          projectId,
+          slug: tenCharacterSlugs[i]!,
+          name: `ဇာတ်ဆောင် ${i + 1}`,
+          nameEn: `Crowd Character ${i + 1}`,
+          role: "extra",
+          description: "A test crowd character.",
+          imagePrompt: "Full body character reference sheet, front-facing neutral pose.",
+          visualAnchor: "A consistent background character.",
+          referenceImageIds: [],
+          lockedAssetId: characterAssetId,
+          order: 10 + i,
+        },
+      });
+    }
+
+    sceneMixedId = randomUUID();
+    await prisma.scene.create({
+      data: {
+        id: sceneMixedId,
+        projectId,
+        index: 2,
+        durationSec: 5,
+        characterSlugs: ["c1"],
+        objectSlugs: ["o1", "o2"],
+        setting: "a village square",
+        voiceover: "The hero holds the artifacts.",
+        imagePrompt: "The hero holds two ancient objects in the village square.",
+        motionPrompt: "slow pan",
+        imageStatus: "PENDING",
+        clipStatus: "PENDING",
+        audioStatus: "PENDING",
+      },
+    });
+
+    sceneJointCapId = randomUUID();
+    await prisma.scene.create({
+      data: {
+        id: sceneJointCapId,
+        projectId,
+        index: 3,
+        durationSec: 5,
+        characterSlugs: tenCharacterSlugs,
+        objectSlugs: lockedObjectSlugs,
+        setting: "a grand hall",
+        voiceover: "Everyone gathered with their belongings.",
+        imagePrompt: "A crowd of ten gathers in a grand hall, each holding an object.",
+        motionPrompt: "slow pan",
+        imageStatus: "PENDING",
+        clipStatus: "PENDING",
+        audioStatus: "PENDING",
+      },
+    });
+
+    sceneObjectNotLockedId = randomUUID();
+    await prisma.scene.create({
+      data: {
+        id: sceneObjectNotLockedId,
+        projectId,
+        index: 4,
+        durationSec: 5,
+        characterSlugs: ["c1"],
+        objectSlugs: ["o1", "o_unlocked"],
+        setting: "a village square",
+        voiceover: "The hero holds an unlocked object.",
+        imagePrompt: "The hero holds an object not yet locked.",
+        motionPrompt: "slow pan",
+        imageStatus: "PENDING",
+        clipStatus: "PENDING",
+        audioStatus: "PENDING",
+      },
+    });
+
+    sceneCharacterOnlyId = randomUUID();
+    await prisma.scene.create({
+      data: {
+        id: sceneCharacterOnlyId,
+        projectId,
+        index: 5,
+        durationSec: 5,
+        characterSlugs: ["c1"],
+        objectSlugs: [],
+        setting: "a village square",
+        voiceover: "Once upon a time, again.",
+        imagePrompt: "The hero stands in a sunlit village square, alone.",
+        motionPrompt: "slow pan",
+        imageStatus: "PENDING",
+        clipStatus: "PENDING",
+        audioStatus: "PENDING",
+      },
+    });
   });
 
   afterAll(async () => {
@@ -186,6 +377,7 @@ describe("processSceneImage", () => {
     await prisma.job.deleteMany({ where: { projectId } });
     await prisma.asset.deleteMany({ where: { projectId } });
     await prisma.scene.deleteMany({ where: { projectId } });
+    await prisma.storyObject.deleteMany({ where: { projectId } });
     await prisma.character.deleteMany({ where: { projectId } });
     await prisma.project.deleteMany({ where: { id: projectId } });
     await prisma.user.deleteMany({ where: { id: userId } });
@@ -372,5 +564,53 @@ describe("processSceneImage", () => {
     expect(jobRow.finishedAt).toBeInstanceOf(Date);
     expect(jobRow.errorCode).toBe("UNKNOWN");
     expect(jobRow.errorMessage).toBe("simulated provider failure");
+  });
+
+  it("sends character refs before object refs with object labels and kinds", async () => {
+    const jobId = randomUUID();
+    await prisma.job.create({ data: { id: jobId, projectId, sceneId: sceneMixedId, type: "SCENE_IMAGE", status: "QUEUED", maxAttempts: 4, idempotencyKey: `SCENE_IMAGE:${sceneMixedId}` } });
+    await processSceneImage(sceneImagePayloadSchema.parse({ jobId, projectId, sceneId: sceneMixedId }), { prisma, publisher, s3 });
+    const request = generateSpy.mock.calls.at(-1)![0];
+    expect(request.refs).toHaveLength(3);
+    expect(request.refs[0].label).toBe("Lead Character");
+    expect(request.refs[0]).not.toHaveProperty("kind");
+    expect(request.refs.slice(1).map((ref: { label: string; kind?: string }) => [ref.label, ref.kind])).toEqual([
+      ["Object 1", "object"], ["Object 2", "object"],
+    ]);
+  });
+
+  it("enforces a joint 14-ref cap and reports dropped objects", async () => {
+    const jobId = randomUUID();
+    await prisma.job.create({ data: { id: jobId, projectId, sceneId: sceneJointCapId, type: "SCENE_IMAGE", status: "QUEUED", maxAttempts: 4, idempotencyKey: `SCENE_IMAGE:${sceneJointCapId}` } });
+    await processSceneImage(sceneImagePayloadSchema.parse({ jobId, projectId, sceneId: sceneJointCapId }), { prisma, publisher, s3 });
+    expect(generateSpy.mock.calls.at(-1)![0].refs).toHaveLength(14);
+    const event = await prisma.jobEvent.findFirst({ where: { jobId, message: "REFS_TRUNCATED" } });
+    expect(event?.data).toMatchObject({ droppedObjectSlugs: ["o5"] });
+  });
+
+  it("skips an unlocked in-cap object and leaves the job succeeded", async () => {
+    const jobId = randomUUID();
+    await prisma.job.create({ data: { id: jobId, projectId, sceneId: sceneObjectNotLockedId, type: "SCENE_IMAGE", status: "QUEUED", maxAttempts: 4, idempotencyKey: `SCENE_IMAGE:${sceneObjectNotLockedId}` } });
+    const callsBefore = generateSpy.mock.calls.length;
+    const result = await processSceneImage(sceneImagePayloadSchema.parse({ jobId, projectId, sceneId: sceneObjectNotLockedId }), { prisma, publisher, s3 });
+    expect(result.skipped).toBe(true);
+    expect(generateSpy).toHaveBeenCalledTimes(callsBefore);
+    const events = await prisma.jobEvent.findMany({ where: { jobId }, orderBy: { at: "asc" } });
+    expect(events.map((event) => event.message)).toEqual(["RUNNING", "OBJECT_NOT_LOCKED"]);
+    expect(events[1]?.data).toMatchObject({ objectSlugs: ["o_unlocked"] });
+    expect((await prisma.scene.findUniqueOrThrow({ where: { id: sceneObjectNotLockedId } })).imageStatus).toBe("PENDING");
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: jobId } })).status).toBe("SUCCEEDED");
+  });
+
+  it("preserves the character-only prompt and inputHash formula", async () => {
+    const jobId = randomUUID();
+    await prisma.job.create({ data: { id: jobId, projectId, sceneId: sceneCharacterOnlyId, type: "SCENE_IMAGE", status: "QUEUED", maxAttempts: 4, idempotencyKey: `SCENE_IMAGE:${sceneCharacterOnlyId}` } });
+    const result = await processSceneImage(sceneImagePayloadSchema.parse({ jobId, projectId, sceneId: sceneCharacterOnlyId }), { prisma, publisher, s3 });
+    const prompt = `The hero stands in a sunlit village square, alone.\n\nKeep every referenced character exactly consistent with their reference image\n(face, hair, skin tone, outfit, colors). Single coherent frame from an animated\nfilm. No text, no captions, no speech bubbles, no watermark, no borders.\n\nSTYLE: Flat 2D storybook illustration, warm palette, soft lighting.\nASPECT: Landscape (16:9) composition, main action centered.`;
+    const sortedIds = [lockedCharacterAssetId].sort();
+    const expectedHash = createHash("sha256").update(["openai-image", DEFAULT_OPENAI_IMAGE_MODEL, DEFAULT_OPENAI_IMAGE_QUALITY, prompt, sortedIds.join(","), IMAGE_ASPECT_RATIO_BY_LAYOUT.LANDSCAPE].join("|")).digest("hex");
+    const asset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
+    expect(asset.inputHash).toBe(expectedHash);
+    expect(asset.params).toMatchObject({ prompt });
   });
 });

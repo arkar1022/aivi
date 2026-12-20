@@ -4,7 +4,9 @@ import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
 import type { Layout, ProviderContext } from "@storyreel/core";
 import {
-  GEMINI_ASPECT_RATIO_BY_LAYOUT,
+  IMAGE_ASPECT_RATIO_BY_LAYOUT,
+  DEFAULT_OPENAI_IMAGE_MODEL,
+  DEFAULT_OPENAI_IMAGE_QUALITY,
   ProviderError,
   VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER,
   cropResizeToSize,
@@ -47,8 +49,9 @@ export interface ProcessSceneImageResult {
   skipped: boolean;
 }
 
-/** Same real (non-mock) model name `characterImage.ts` folds into `inputHash`, see its own doc comment. */
-const GEMINI_IMAGE_MODEL = "gemini-3.1-flash-image";
+/** Same configured image model `characterImage.ts` folds into `inputHash`. */
+const OPENAI_IMAGE_MODEL = process.env.OPENAI_IMAGE_MODEL ?? DEFAULT_OPENAI_IMAGE_MODEL;
+const OPENAI_IMAGE_QUALITY = process.env.OPENAI_IMAGE_QUALITY ?? DEFAULT_OPENAI_IMAGE_QUALITY;
 
 /** ARCHITECTURE.md §7's aspect label, used in AGENT_PROMPTS §7.2's "ASPECT:" line. */
 const ASPECT_LABEL_BY_LAYOUT: Record<Layout, string> = {
@@ -61,14 +64,26 @@ const ASPECT_LABEL_BY_LAYOUT: Record<Layout, string> = {
  * Transcribed verbatim from AGENT_PROMPTS.md §7.2's scene-image template.
  * The per-character "Reference for {name_en}: keep this exact appearance."
  * lines are prepended by the caller as separate text parts (see §7.2's
- * "Parts order"), not folded into this prompt body.
+ * "Parts order"), not folded into this prompt body. When at least one
+ * object ref is attached, one extra consistency sentence for objects is
+ * appended (Task 7's spec); with zero object refs the prompt stays
+ * byte-identical to before Task 7.
  */
-function buildScenePrompt(imagePrompt: string, styleBlock: string, aspectLabel: string): string {
+function buildScenePrompt(
+  imagePrompt: string,
+  styleBlock: string,
+  aspectLabel: string,
+  hasObjectRefs: boolean,
+): string {
   return `${imagePrompt}
 
 Keep every referenced character exactly consistent with their reference image
 (face, hair, skin tone, outfit, colors). Single coherent frame from an animated
-film. No text, no captions, no speech bubbles, no watermark, no borders.
+film. No text, no captions, no speech bubbles, no watermark, no borders.${
+    hasObjectRefs
+      ? "\nKeep every referenced object exactly consistent with its reference image (shape, colors, materials, markings)."
+      : ""
+  }
 
 STYLE: ${styleBlock}
 ASPECT: ${aspectLabel} composition, main action centered.`;
@@ -124,14 +139,22 @@ async function fetchAssetBytes(client: S3Client, storageKey: string): Promise<Bu
  * `lockedAssetId` set (first 14, per the Goal's speaking-order
  * approximation) -- a scene referencing an unlocked character is skipped
  * with a `"CHARACTER_NOT_LOCKED"` warning JobEvent, never a hard failure
- * (§8.4 D7 "pipeline never blocks on one failed asset"). Builds the §7.2
- * prompt, computes `inputHash` the same way as `characterImage.ts`,
- * dedupe-checks `Asset(kind=SCENE_IMAGE, sceneId, inputHash)` first; else
- * `runWithProviders` -> normalize PNG -> upload as `Asset(kind=SCENE_IMAGE)`,
- * then `cropResizeToSize` to the project's layout's `hfSpace480p` tier ->
- * upload as a second `Asset(kind=SCENE_IMAGE_PROCESSED)`. On success,
- * `Scene.selectedImageId` is set to the raw asset's id only if nothing is
- * already selected, and `Scene.imageStatus = "SUCCEEDED"`.
+ * (§8.4 D7 "pipeline never blocks on one failed asset"). Characters and the
+ * scene's `objectSlugs`-matched `StoryObject` rows then share a single
+ * **joint 14-reference cap**: characters always fill the cap first, objects
+ * fill whatever slots remain. An unlocked in-cap object is likewise skipped
+ * with an `"OBJECT_NOT_LOCKED"` warning JobEvent (checked only after the
+ * character lock check passes), and any object dropped purely for being
+ * over the joint cap produces an info `"REFS_TRUNCATED"` JobEvent. Builds
+ * the §7.2 prompt, computes `inputHash` the same way as
+ * `characterImage.ts` (folding in the sorted union of character + in-cap
+ * object locked asset ids), dedupe-checks `Asset(kind=SCENE_IMAGE, sceneId,
+ * inputHash)` first; else `runWithProviders` -> normalize PNG -> upload as
+ * `Asset(kind=SCENE_IMAGE)`, then `cropResizeToSize` to the project's
+ * layout's `hfSpace480p` tier -> upload as a second
+ * `Asset(kind=SCENE_IMAGE_PROCESSED)`. On success, `Scene.selectedImageId`
+ * is set to the raw asset's id only if nothing is already selected, and
+ * `Scene.imageStatus = "SUCCEEDED"`.
  */
 export async function processSceneImage(
   payload: SceneImagePayload,
@@ -180,19 +203,61 @@ export async function processSceneImage(
       return { deduped: false, skipped: true };
     }
 
-    const styleBlock = (project.story as { style_block?: string } | null)?.style_block ?? "";
-    const aspectRatio = GEMINI_ASPECT_RATIO_BY_LAYOUT[project.layout];
-    const aspectLabel = ASPECT_LABEL_BY_LAYOUT[project.layout];
-    const prompt = buildScenePrompt(scene.imagePrompt, styleBlock, aspectLabel);
+    // Objects fill the remaining slots of the joint 14-reference cap --
+    // characters always come first (checked above).
+    const allObjects =
+      scene.objectSlugs.length > 0
+        ? await prisma.storyObject.findMany({ where: { projectId, slug: { in: scene.objectSlugs } } })
+        : [];
+    const objectsBySlug = new Map(allObjects.map((o) => [o.slug, o]));
+    const orderedObjects = scene.objectSlugs
+      .map((slug) => objectsBySlug.get(slug))
+      .filter((o): o is NonNullable<typeof o> => o !== undefined);
+    const inCapObjects = orderedObjects.slice(0, 14 - orderedCharacters.length);
+    const droppedObjects = orderedObjects.slice(inCapObjects.length);
 
-    const lockedAssetIds = orderedCharacters.map((c) => c.lockedAssetId as string);
+    const unlockedObjects = inCapObjects.filter((o) => !o.lockedAssetId);
+    if (unlockedObjects.length > 0) {
+      await safeAppendJobEvent(prisma, {
+        jobId,
+        level: "warn",
+        message: "OBJECT_NOT_LOCKED",
+        data: { objectSlugs: unlockedObjects.map((o) => o.slug) },
+      });
+      await prisma.scene.update({ where: { id: sceneId }, data: { imageStatus: "PENDING" } });
+      // Same "skipped is still a normal completion" reasoning as the
+      // CHARACTER_NOT_LOCKED branch above.
+      await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
+      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SKIPPED", sceneId });
+      return { deduped: false, skipped: true };
+    }
+
+    if (droppedObjects.length > 0) {
+      await safeAppendJobEvent(prisma, {
+        jobId,
+        level: "info",
+        message: "REFS_TRUNCATED",
+        data: { droppedObjectSlugs: droppedObjects.map((o) => o.slug) },
+      });
+    }
+
+    const styleBlock = (project.story as { style_block?: string } | null)?.style_block ?? "";
+    const aspectRatio = IMAGE_ASPECT_RATIO_BY_LAYOUT[project.layout];
+    const aspectLabel = ASPECT_LABEL_BY_LAYOUT[project.layout];
+    const prompt = buildScenePrompt(scene.imagePrompt, styleBlock, aspectLabel, inCapObjects.length > 0);
+
+    const characterLockedAssetIds = orderedCharacters.map((c) => c.lockedAssetId as string);
+    const objectLockedAssetIds = inCapObjects.map((o) => o.lockedAssetId as string);
+    const lockedAssetIds = [...characterLockedAssetIds, ...objectLockedAssetIds];
     const sortedLockedAssetIds = [...lockedAssetIds].sort();
     // Assuming: same hash-input convention as characterImage.ts (no
     // separator named by the brief's formula) -- self-consistent across
     // both runs below, only used for this processor's own internal
     // dedupe/cache. Risk: low. Verify by: none needed.
     const inputHash = createHash("sha256")
-      .update(["gemini-image", GEMINI_IMAGE_MODEL, prompt, sortedLockedAssetIds.join(","), aspectRatio].join("|"))
+      .update(
+        ["openai-image", OPENAI_IMAGE_MODEL, OPENAI_IMAGE_QUALITY, prompt, sortedLockedAssetIds.join(","), aspectRatio].join("|"),
+      )
       .digest("hex");
 
     const existingAsset = forceRegenerate
@@ -224,17 +289,15 @@ export async function processSceneImage(
     const lockedAssets = await prisma.asset.findMany({ where: { id: { in: lockedAssetIds } } });
     const assetsByCharacterId = new Map(lockedAssets.map((a) => [a.id, a]));
 
-    const refs = await Promise.all(
+    const characterRefs = await Promise.all(
       orderedCharacters.map(async (character) => {
         const asset = assetsByCharacterId.get(character.lockedAssetId as string);
         if (!asset) {
           throw new Error(`Character ${character.id}'s lockedAssetId ${character.lockedAssetId} has no Asset row`);
         }
         return {
-          // `GeminiImageProvider` itself prepends the "Reference for
-          // {label}: keep this exact appearance." text part (§7.2's "Parts
-          // order"; GeminiImageProvider.ts line ~81) -- `label` is just the
-          // character's display name, same convention as characterImage.ts.
+          // OpenAIImageProvider turns this into a prompt instruction
+          // alongside the corresponding reference image.
           label: character.nameEn ?? character.name,
           mime: "image/png",
           data: await fetchAssetBytes(s3, asset.storageKey),
@@ -242,7 +305,25 @@ export async function processSceneImage(
       }),
     );
 
-    const providers = await getImageProviders(prisma, { jobType: "SCENE_IMAGE" });
+    const objectRefs = await Promise.all(
+      inCapObjects.map(async (object) => {
+        const asset = assetsByCharacterId.get(object.lockedAssetId as string);
+        if (!asset) {
+          throw new Error(`Object ${object.id}'s lockedAssetId ${object.lockedAssetId} has no Asset row`);
+        }
+        return {
+          label: object.nameEn,
+          mime: "image/png",
+          data: await fetchAssetBytes(s3, asset.storageKey),
+          kind: "object" as const,
+        };
+      }),
+    );
+
+    // Characters always come first (joint 14-reference cap, Task 7's spec).
+    const refs = [...characterRefs, ...objectRefs];
+
+    const providers = await getImageProviders(prisma, { jobType: "SCENE_IMAGE" }, project.imageProvider);
     let usedProviderId = "unknown";
     const result = await runWithProviders({
       jobKind: "image",
@@ -263,6 +344,19 @@ export async function processSceneImage(
     });
     const version = (lastAsset?.version ?? 0) + 1;
 
+    // Bug fix: `params.model` was previously hardcoded to the module-level
+    // `OPENAI_IMAGE_MODEL` constant regardless of which provider actually
+    // ran -- harmless while OpenAI was the only option, but false labelling
+    // the moment a free alternative (e.g. Cloudflare) wins the race instead.
+    // `result.meta` is each `ImageProvider`'s own real, per-call metadata
+    // (`{model: this.model, ...}`); `usedProvider` is this call's actual
+    // provider id (e.g. "cloudflare", "openai"), computed before the first
+    // Asset write so both can be persisted accurately. Written to the
+    // schema's own top-level `Asset.provider`/`credentialId` columns (never
+    // populated anywhere before this -- the same previously-unused-column
+    // pattern `Job.provider`/`credentialId` had), not nested in `params`.
+    const { provider: usedProvider, credentialId: usedCredentialId } = parseProviderId(usedProviderId);
+
     const rawAsset = await prisma.asset.create({
       data: {
         id: randomUUID(),
@@ -270,16 +364,17 @@ export async function processSceneImage(
         sceneId,
         kind: "SCENE_IMAGE",
         source: "GENERATED",
+        provider: usedProvider,
+        credentialId: usedCredentialId,
         storageKey: rawStorageKey,
         mime: "image/png",
         inputHash,
-        params: { model: GEMINI_IMAGE_MODEL, prompt, aspectRatio, lockedAssetIds: sortedLockedAssetIds },
+        params: { ...result.meta, prompt, aspectRatio, lockedAssetIds: sortedLockedAssetIds },
         costUsd: result.costUsd ?? null,
         version,
       },
     });
 
-    const { provider: usedProvider, credentialId: usedCredentialId } = parseProviderId(usedProviderId);
     await recordUsage(prisma, {
       projectId,
       credentialId: usedCredentialId,
@@ -301,12 +396,14 @@ export async function processSceneImage(
         sceneId,
         kind: "SCENE_IMAGE_PROCESSED",
         source: "GENERATED",
+        provider: usedProvider,
+        credentialId: usedCredentialId,
         storageKey: processedStorageKey,
         mime: "image/png",
         width: targetSize.w,
         height: targetSize.h,
         inputHash,
-        params: { model: GEMINI_IMAGE_MODEL, prompt, aspectRatio, lockedAssetIds: sortedLockedAssetIds },
+        params: { ...result.meta, prompt, aspectRatio, lockedAssetIds: sortedLockedAssetIds },
         costUsd: null,
         version,
       },
@@ -316,7 +413,9 @@ export async function processSceneImage(
       where: { id: sceneId },
       data: {
         imageStatus: "SUCCEEDED",
-        selectedImageId: scene.selectedImageId ?? rawAsset.id,
+        // A forced regeneration creates the newest take; make it active only
+        // after generation succeeds. Keep the previous selection on failure.
+        selectedImageId: forceRegenerate ? rawAsset.id : scene.selectedImageId ?? rawAsset.id,
       },
     });
 
@@ -324,21 +423,22 @@ export async function processSceneImage(
       jobId,
       level: "info",
       message: "SUCCEEDED",
-      data: { assetId: rawAsset.id, processedAssetId: processedAsset.id },
+      data: { assetId: rawAsset.id, processedAssetId: processedAsset.id, provider: usedProvider },
     });
-    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED", provider: usedProvider, credentialId: usedCredentialId });
     await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SUCCEEDED", sceneId });
 
     return { assetId: rawAsset.id, processedAssetId: processedAsset.id, deduped: false, skipped: false };
   } catch (err) {
     const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
     const errorMessage = err instanceof Error ? err.message : String(err);
+    const retryAfterSec = err instanceof ProviderError ? err.retryAfterSec : undefined;
 
     await safeAppendJobEvent(prisma, {
       jobId,
       level: "error",
       message: "FAILED",
-      data: { errorCode },
+      data: { errorCode, errorMessage, retryAfterSec },
     });
     await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
@@ -349,7 +449,7 @@ export async function processSceneImage(
     }
 
     try {
-      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "FAILED", sceneId });
+      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "FAILED", sceneId, errorCode, errorMessage, retryAfterSec, provider: "OpenAI Images" });
     } catch (publishErr) {
       logger.error({ jobId, projectId, sceneId, err: publishErr }, "FAILED progress publish failed");
     }
