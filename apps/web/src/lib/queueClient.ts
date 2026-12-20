@@ -42,6 +42,16 @@ export function getCharacterImageQueue(connection?: IORedis): Queue {
   return characterImageQueue;
 }
 
+let objectImageQueue: Queue | undefined;
+
+/** Lazily-created singleton `object-image` queue, same shape as `getCharacterImageQueue()`. */
+export function getObjectImageQueue(connection?: IORedis): Queue {
+  if (!objectImageQueue) {
+    objectImageQueue = new Queue("object-image", { connection: connection ?? createConnection() });
+  }
+  return objectImageQueue;
+}
+
 let sceneImageQueue: Queue | undefined;
 
 /** Lazily-created singleton `scene-image` queue, same shape as `getStoryQueue()`. */
