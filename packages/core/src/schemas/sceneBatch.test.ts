@@ -18,8 +18,6 @@ function baseScene(index = 1) {
     setting_slug: "s1",
     voiceover: "တစ်ခါက ရွာလေးတစ်ရွာမှာ...",
     image_prompt: "a quiet village at dawn, wide shot",
-    motion_prompt: "slow pan left",
-    camera: "static" as const,
     shot_type: "wide" as const,
     mood: "calm, hopeful",
     sfx_hint: "birdsong",

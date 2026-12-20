@@ -4,6 +4,7 @@ import type { PrismaClient } from "@storyreel/db";
 import type { LLMProvider, ModerationProvider, ProviderContext } from "@storyreel/core";
 import { MockLLMProvider, ProviderError, buildStoryPlanSchema, callWithRepair, resolveUsedLLMProviderId } from "@storyreel/core";
 import type { StoryPlan } from "@storyreel/core";
+import { sceneCountFor, TARGET_AVG_SCENE_SEC } from "@storyreel/core";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
@@ -31,8 +32,7 @@ export interface StoryPlanDeps {
   moderation?: ModerationProvider;
 }
 
-/** AGENT_PROMPTS.md §4.1 / §2: a 5-second scene, 10-character cap. */
-const SCENE_SECONDS = 5;
+/** Story-plan average scene length, shared with SCENE_SCRIPT. */
 const MAX_CHARACTERS = 10;
 
 /** Known narration language codes (ARCHITECTURE.md §5 `Project.language`, default `my-MM`). */
@@ -48,7 +48,7 @@ function languageName(languageCode: string): string {
 /**
  * Transcribed verbatim from AGENT_PROMPTS.md §2's system prompt, with its
  * `{placeholder}` tokens interpolated from the project + computed
- * `scene_count` (ARCHITECTURE.md §4.1: `ceil(target_seconds / SCENE_SECONDS)`).
+ * `scene_count` (approximately eight seconds per scene).
  */
 function buildSystemPrompt(params: {
   targetSeconds: number;
@@ -63,12 +63,12 @@ function buildSystemPrompt(params: {
     params;
   return `You are the head writer and art director of a short-form animated story studio.
 You turn a client brief into a production-ready story plan for a narrated video
-that will be built from still images animated into ~5-second clips.
+that will be built from still images animated into variable-length scenes, about eight seconds on average.
 
 HARD RULES
 1. Output must match the JSON schema exactly. No prose outside JSON.
 2. The video is ${targetSeconds} seconds long and will be split into exactly
-   ${sceneCount} scenes of up to ${sceneSeconds} seconds. Your act outline must
+   ${sceneCount} scenes of varying length, about ${sceneSeconds} seconds on average and 1-30 seconds each. Your act outline must
    cover scenes 1..${sceneCount} with no gaps or overlaps.
 3. Create at most ${maxCharacters} MAIN characters (fewer is better: only those
    who appear in 2+ scenes or drive the plot). Background extras are not characters.
@@ -274,7 +274,7 @@ function buildUserInput(params: {
   return {
     layout: params.layout.toLowerCase(),
     target_seconds: params.targetSeconds,
-    scene_seconds: SCENE_SECONDS,
+    scene_seconds: TARGET_AVG_SCENE_SEC,
     scene_count: params.sceneCount,
     max_characters: MAX_CHARACTERS,
     language_code: params.language,
@@ -416,7 +416,7 @@ export async function processStoryPlan(
     // images tagged for that character (`tag: "CHARACTER"`); style refs
     // (`tag: "STYLE"`) feed `style_block` instead, never a character slug.
     const characterReferenceImageIds = referenceImages.filter((ref) => ref.tag === "CHARACTER").map((ref) => ref.id);
-    const sceneCount = Math.ceil(project.targetSeconds / SCENE_SECONDS);
+    const sceneCount = sceneCountFor(project.targetSeconds);
 
     const userInput = buildUserInput({
       layout: project.layout,
@@ -435,7 +435,7 @@ export async function processStoryPlan(
     const system = buildSystemPrompt({
       targetSeconds: project.targetSeconds,
       sceneCount,
-      sceneSeconds: SCENE_SECONDS,
+      sceneSeconds: TARGET_AVG_SCENE_SEC,
       maxCharacters: MAX_CHARACTERS,
       languageName: languageName(project.language),
       languageCode: project.language,

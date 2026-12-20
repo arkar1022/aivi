@@ -73,9 +73,10 @@ describe("story queue worker (sceneScript)", () => {
         status: "STORY_READY",
         layout: "LANDSCAPE",
         style: "2D cartoon",
-        // 85s / 5s-per-scene = 17 scenes -> chunks of 15 + 2 (the brief's
-        // "Done when" example).
-        targetSeconds: 85,
+        // 136s / 8s-per-scene = sceneCountFor(136) = 17 scenes -> chunks of
+        // 15 + 2 (the brief's "Done when" example, re-based on Phase 3's
+        // 8s-average scene count).
+        targetSeconds: 136,
         genre: "folk tale",
         audience: "kids",
         brief: "A grandmother teaches her grandchild an old folk tale.",
@@ -294,14 +295,13 @@ describe("story queue worker (sceneScript) speaker_slug persistence", () => {
             index: 1,
             act: 1,
             duration_sec: 5,
+            sub_clips: [{ order: 1, duration_sec: 5, image_source: "scene_image", image_prompt: null, motion_prompt: "Scene 1: gentle camera motion.", camera: "static" }],
             characters: [characterSlug],
             speaker_slug: null,
             objects: [],
             setting_slug: null,
             voiceover: "A narrator sets the scene.",
             image_prompt: "Scene 1: a clean establishing shot in the project style.",
-            motion_prompt: "Scene 1: gentle camera motion.",
-            camera: "static",
             shot_type: "wide",
             mood: "calm",
             sfx_hint: null,
@@ -312,14 +312,13 @@ describe("story queue worker (sceneScript) speaker_slug persistence", () => {
             index: 2,
             act: 1,
             duration_sec: 5,
+            sub_clips: [{ order: 1, duration_sec: 5, image_source: "scene_image", image_prompt: null, motion_prompt: "Scene 2: gentle camera motion.", camera: "static" }],
             characters: [characterSlug],
             speaker_slug: characterSlug,
             objects: [],
             setting_slug: null,
             voiceover: "I remember that day clearly.",
             image_prompt: "Scene 2: a clean establishing shot in the project style.",
-            motion_prompt: "Scene 2: gentle camera motion.",
-            camera: "static",
             shot_type: "wide",
             mood: "calm",
             sfx_hint: null,
@@ -429,14 +428,13 @@ describe("story queue worker (sceneScript) speaker_slug persistence", () => {
             index: 1,
             act: 1,
             duration_sec: 5,
+            sub_clips: [{ order: 1, duration_sec: 5, image_source: "scene_image", image_prompt: null, motion_prompt: "Scene 1: gentle camera motion.", camera: "static" }],
             characters: [characterSlug],
             speaker_slug: characterSlug,
             objects: [],
             setting_slug: null,
             voiceover: "A narrator sets the scene.",
             image_prompt: "Scene 1: a clean establishing shot in the project style.",
-            motion_prompt: "Scene 1: gentle camera motion.",
-            camera: "static",
             shot_type: "wide",
             mood: "calm",
             sfx_hint: null,
@@ -564,14 +562,13 @@ describe("story queue worker (sceneScript) object slug persistence", () => {
             index: 1,
             act: 1,
             duration_sec: 5,
+            sub_clips: [{ order: 1, duration_sec: 5, image_source: "scene_image", image_prompt: null, motion_prompt: "Scene 1: gentle camera motion.", camera: "static" }],
             characters: [],
             speaker_slug: null,
             objects: [objectSlug],
             setting_slug: null,
             voiceover: "A narrator sets the scene.",
             image_prompt: "Scene 1: a clean establishing shot in the project style.",
-            motion_prompt: "Scene 1: gentle camera motion.",
-            camera: "static",
             shot_type: "wide",
             mood: "calm",
             sfx_hint: null,
@@ -606,6 +603,141 @@ describe("story queue worker (sceneScript) object slug persistence", () => {
         publisherConnection.disconnect();
         await prisma.scene.deleteMany({ where: { projectId } });
         await prisma.storyObject.deleteMany({ where: { projectId } });
+        await prisma.jobEvent.deleteMany({ where: { jobId } });
+        await prisma.job.deleteMany({ where: { id: jobId } });
+        await prisma.project.deleteMany({ where: { id: projectId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+      }
+    },
+    15_000,
+  );
+});
+
+/**
+ * Task 4: a scene longer than one provider clip persists an ordered
+ * `SceneSubClip` row per sub-clip, with `Scene.durationSec` set to their sum
+ * and the fresh sub-clip's own `imagePrompt` carried through. Own
+ * project/job/connection, same pattern as the describe blocks above.
+ */
+describe("story queue worker (sceneScript) sub-clip persistence", () => {
+  const connection = createConnection(REDIS_URL);
+  const SUBCLIP_QUEUE_NAME = `scene-script-subclip-test-${randomUUID()}`;
+  let queue: Queue;
+  let queueEvents: QueueEvents;
+  let worker: Worker;
+
+  beforeAll(async () => {
+    queue = new Queue(SUBCLIP_QUEUE_NAME, { connection });
+    queueEvents = new QueueEvents(SUBCLIP_QUEUE_NAME, { connection: createConnection(REDIS_URL) });
+    await queueEvents.waitUntilReady();
+  });
+
+  afterAll(async () => {
+    await worker?.close();
+    await queueEvents.close();
+    await queue.obliterate({ force: true }).catch(() => {});
+    await queue.close();
+    connection.disconnect();
+  });
+
+  it(
+    "persists 3 ordered SceneSubClip rows for a 12s scene, with Scene.durationSec = their sum and the fresh sub-clip's own imagePrompt",
+    async () => {
+      const userId = randomUUID();
+      const projectId = randomUUID();
+      const jobId = randomUUID();
+
+      await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
+      await prisma.project.create({
+        data: {
+          id: projectId,
+          userId,
+          title: "Sub-clip persistence test project",
+          status: "STORY_READY",
+          layout: "LANDSCAPE",
+          style: "2D cartoon",
+          // sceneCountFor(8) = ceil(8/8) = 1 -- a single-scene chunk, so the
+          // queued result's one 12s scene satisfies the "indices exactly
+          // 1..sceneCount" check even though its own duration overruns the
+          // 8s target (a DURATION_BUDGET_EXCEEDED warning, not a rejection).
+          targetSeconds: 8,
+          genre: "folk tale",
+          audience: "kids",
+          brief: "A grandmother teaches her grandchild an old folk tale.",
+          language: "en-US",
+        },
+      });
+      await prisma.job.create({
+        data: {
+          id: jobId,
+          projectId,
+          type: "SCENE_SCRIPT",
+          status: "QUEUED",
+          maxAttempts: 3,
+          idempotencyKey: `test-${jobId}`,
+        },
+      });
+
+      const publisherConnection = connection.duplicate();
+      const publisher = new RedisPublisher(publisherConnection);
+      const llm = new MockLLMProvider();
+      llm.queueResult({
+        scenes: [
+          {
+            index: 1,
+            act: 1,
+            duration_sec: 12,
+            sub_clips: [
+              { order: 1, duration_sec: 4, image_source: "scene_image", image_prompt: null, motion_prompt: "Scene 1a: gentle camera motion.", camera: "static" },
+              { order: 2, duration_sec: 4, image_source: "scene_image", image_prompt: null, motion_prompt: "Scene 1b: slow pan left.", camera: "pan_left" },
+              { order: 3, duration_sec: 4, image_source: "fresh", image_prompt: "Scene 1c: a fresh close-up composition.", motion_prompt: "Scene 1c: slow push in.", camera: "slow_push_in" },
+            ],
+            characters: [],
+            speaker_slug: null,
+            objects: [],
+            setting_slug: null,
+            voiceover: "A narrator sets the scene, then draws in closer to a telling detail.",
+            image_prompt: "Scene 1: a clean establishing shot in the project style.",
+            shot_type: "wide",
+            mood: "calm",
+            sfx_hint: null,
+            on_screen_text: null,
+            continuity_note: null,
+          },
+        ],
+      });
+
+      worker = new Worker(
+        SUBCLIP_QUEUE_NAME,
+        async (job) => {
+          const payload = sceneScriptPayloadSchema.parse(job.data);
+          return processSceneScript(payload, { prisma, llm, publisher });
+        },
+        { connection },
+      );
+
+      try {
+        const job = await queue.add("story-job", { jobId, projectId });
+        await job.waitUntilFinished(queueEvents, 10_000);
+
+        const scene = await prisma.scene.findUniqueOrThrow({ where: { projectId_index: { projectId, index: 1 } } });
+        expect(scene.durationSec).toBe(12);
+        expect(scene.motionPrompt).toBe("Scene 1a: gentle camera motion.");
+        expect(scene.camera).toBe("static");
+
+        const subClips = await prisma.sceneSubClip.findMany({ where: { sceneId: scene.id }, orderBy: { order: "asc" } });
+        expect(subClips).toHaveLength(3);
+        expect(subClips.map((s) => s.order)).toEqual([1, 2, 3]);
+        expect(subClips.map((s) => s.imageSource)).toEqual(["SCENE_IMAGE", "SCENE_IMAGE", "FRESH"]);
+        expect(subClips[2]?.imagePrompt).toBe("Scene 1c: a fresh close-up composition.");
+        expect(subClips[0]?.imagePrompt).toBeNull();
+        expect(subClips[2]?.imageStatus).toBe("PENDING");
+        expect(subClips[0]?.imageStatus).toBeNull();
+      } finally {
+        await worker.close();
+        publisherConnection.disconnect();
+        await prisma.sceneSubClip.deleteMany({ where: { scene: { projectId } } });
+        await prisma.scene.deleteMany({ where: { projectId } });
         await prisma.jobEvent.deleteMany({ where: { jobId } });
         await prisma.job.deleteMany({ where: { id: jobId } });
         await prisma.project.deleteMany({ where: { id: projectId } });
@@ -703,26 +835,26 @@ describe("story queue worker (sceneScript) duration budget", () => {
   }
 
   it(
-    // targetSeconds=47 -> sceneCount = ceil(47/5) = 10 -> fixture total =
-    // 10*5 = 50s, a 6.4% overrun of 47*1.05=49.35s.
+    // targetSeconds=65 -> sceneCountFor(65) = ceil(65/8) = 9 -> fixture total
+    // = 9*8 = 72s, a 10.8% overrun of 65*1.05=68.25s.
     "flags a JobEvent warning when the fixture's total duration overruns targetSeconds by more than 5%",
     async () => {
-      const events = await runProject(47);
+      const events = await runProject(65);
       const warning = events.find((e) => e.message === "DURATION_BUDGET_EXCEEDED");
       expect(warning).toBeDefined();
       expect(warning?.level).toBe("warn");
-      expect(warning?.data).toEqual({ totalDurationSec: 50, targetSeconds: 47 });
+      expect(warning?.data).toEqual({ totalDurationSec: 72, targetSeconds: 65 });
       expect(nonProgressMessages(events)).toEqual(["RUNNING", "DURATION_BUDGET_EXCEEDED", "SUCCEEDED"]);
     },
     15_000,
   );
 
   it(
-    // targetSeconds=50 -> sceneCount = ceil(50/5) = 10 -> fixture total =
-    // 10*5 = 50s, exactly on target (0% delta), within ±5%.
+    // targetSeconds=64 -> sceneCountFor(64) = ceil(64/8) = 8 -> fixture total
+    // = 8*8 = 64s, exactly on target (0% delta), within ±5%.
     "does not flag a warning when the fixture's total duration is within 5% of targetSeconds",
     async () => {
-      const events = await runProject(50);
+      const events = await runProject(64);
       expect(nonProgressMessages(events)).toEqual(["RUNNING", "SUCCEEDED"]);
     },
     15_000,

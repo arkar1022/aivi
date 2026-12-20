@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { Prisma, type PrismaClient } from "@storyreel/db";
 import type { LLMProvider, ProviderContext } from "@storyreel/core";
-import { MockLLMProvider, ProviderError, buildSceneBatchSchema, buildScriptStylePromptSnapshot, callWithRepair, resolveUsedLLMProviderId } from "@storyreel/core";
+import { MockLLMProvider, ProviderError, SCENE_MAX_SEC, TARGET_AVG_SCENE_SEC, VO_SYLLABLES_PER_SEC, buildSceneBatchSchema, buildScriptStylePromptSnapshot, callWithRepair, resolveUsedLLMProviderId, sceneCountFor, voMaxUnitsFor } from "@storyreel/core";
 import type { SceneBatch, SceneBatchScene } from "@storyreel/core";
-import { countBurmeseSyllables, VO_MAX_UNITS_PER_SCENE, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
+import { countBurmeseSyllables, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
@@ -28,8 +28,6 @@ export interface SceneScriptDeps {
   publisher: RedisPublisher;
 }
 
-/** AGENT_PROMPTS.md §4.1/§3: a 5-second scene. */
-const SCENE_SECONDS = 5;
 /** Brief's Change step: chunk the scene_count into groups of 15. */
 const SCENE_CHUNK = 15;
 /** AGENT_PROMPTS.md §3: carry the previous chunk's last N scenes for continuity. */
@@ -59,29 +57,49 @@ function buildSystemPrompt(params: {
   sceneCount: number;
   sceneSeconds: number;
   targetSeconds: number;
+  secondsUsedSoFar: number;
+  remainingSeconds: number;
+  remainingScenes: number;
   languageName: string;
   languageCode: string;
   scriptStyle: string | null;
-  voMaxUnits: number;
+  voSyllablesPerSec: number;
   voUnitName: string;
 }): string {
-  const { fromIndex, toIndex, sceneCount, sceneSeconds, targetSeconds, languageName: langName, languageCode, scriptStyle, voMaxUnits, voUnitName } =
-    params;
+  const {
+    fromIndex,
+    toIndex,
+    sceneCount,
+    sceneSeconds,
+    targetSeconds,
+    secondsUsedSoFar,
+    remainingSeconds,
+    remainingScenes,
+    languageName: langName,
+    languageCode,
+    scriptStyle,
+    voSyllablesPerSec,
+    voUnitName,
+  } = params;
   return `You are the storyboard writer for an animated narrated video. You receive an
 approved story plan and must write scenes ${fromIndex}..${toIndex} of
-${sceneCount}. Each scene becomes: one still image (OpenAI Images API), animated into a
-~5 second clip (Wan 2.2 image-to-video), with one voice-over line (TTS).
+${sceneCount}. Each scene becomes: one still image (OpenAI Images API), animated into
+one or more motion sub-clips of up to 5 seconds each (Wan 2.2 image-to-video), with one
+continuous voice-over passage (TTS) covering the whole scene.
 
 HARD RULES
 1. Output exactly the scenes requested, in order, matching the JSON schema.
-2. duration_sec ≤ ${sceneSeconds}. Use ${sceneSeconds} unless the story needs a
-   shorter beat; the sum over the whole video must stay within ±5% of
-   ${targetSeconds}.
-3. voiceover: ${langName}, Unicode, everyday spoken language, one clear,
-   complete sentence per scene. Keep it concise enough to fit the scene; never
-   pad a line just to use the syllable budget. Make every line sound like
-   something a person would naturally say aloud, not a translated outline or
-   a poetic fragment. Write one coherent narration across the scenes, following
+2. duration_sec for the WHOLE scene must be in [1, ${SCENE_MAX_SEC}] seconds. Use
+   about ${sceneSeconds} seconds on average; go longer only when the idea genuinely
+   needs more time to land, and shorter only for a quick beat. The sum over the
+   whole video must stay within ±5% of ${targetSeconds}.
+3. voiceover: ${langName}, Unicode, everyday spoken language. Size the whole
+   voiceover to about ${voSyllablesPerSec} ${voUnitName} per second of duration_sec --
+   a short scene stays to one complete sentence; a longer scene may be two or three
+   complete sentences forming one continuous passage, never a padded or compressed
+   fragment. Make every line sound like something a person would naturally say
+   aloud, not a translated outline or a poetic fragment. Write one coherent narration
+   across the scenes, following
    the approved story plan's through-line. Do not turn the scenes into a list
    of unrelated facts or image captions. Each sentence must be grammatically
    complete by itself, while its idea should connect naturally to the previous
@@ -98,9 +116,9 @@ HARD RULES
    "နဲ့", "သလို", "တဲ့", "ပြီး", "ကြောင့်", "ဖို့", or "ကို". Finish each
    Burmese voiceover with a complete spoken predicate and the Burmese full
    stop "။". The final scene must provide a satisfying conclusion, with no
-   handoff to an imaginary next scene. Keep each line within ${voMaxUnits}
-   ${voUnitName} when possible, but prefer a natural complete sentence over
-   awkward compression. Use courteous spoken Burmese and prefer polite endings
+   handoff to an imaginary next scene. Keep the whole passage close to the
+   ${voSyllablesPerSec}-${voUnitName}-per-second budget when possible, but
+   prefer a natural complete sentence (or two) over awkward compression. Use courteous spoken Burmese and prefer polite endings
    such as "ပါတယ်။" when they fit. For ordinary explanatory statements, use a
    natural polite spoken ending (for example "ပါတယ်။", "နေပါတယ်။", or
    "ဖြစ်ပါတယ်။"); use an invitation, question, or other ending only when the
@@ -140,13 +158,23 @@ so TTS never reads it aloud.`
    lighting + composition. For every character in the scene, paste their
    visual_anchor verbatim and name them by name_en. Max 3 characters in
    focus. No text, captions, speech bubbles or logos in the image.
-5. motion_prompt (ENGLISH): what MOVES during the 5 seconds, starting from that
-   exact image: subtle, physically plausible motion of subjects (blinking,
-   breathing, hair/cloth in wind, a small gesture, a few steps), environment
-   motion (leaves, water, smoke, light flicker) and ONE camera move
-   (static, slow push-in, slow pull-out, gentle pan left/right, slight tilt).
-   Never introduce new characters or objects, never change scenes, no fast
-   action, no morphing. 1-2 sentences.
+5. sub_clips: an ordered list of 1 or more motion segments that together cover
+   duration_sec exactly (within 0.25s). Each sub-clip's own duration_sec is at
+   most 5 seconds -- split a scene longer than 5 seconds into 2 or more
+   sub-clips, using as few as the scene genuinely needs. For each sub-clip, write
+   motion_prompt (ENGLISH): what MOVES during that sub-clip, starting from its
+   image: subtle, physically plausible motion of subjects (blinking, breathing,
+   hair/cloth in wind, a small gesture, a few steps), environment motion (leaves,
+   water, smoke, light flicker) and ONE camera move (static, slow push-in, slow
+   pull-out, gentle pan left/right, slight tilt). Never introduce new characters
+   or objects, never change scenes, no fast action, no morphing. 1-2 sentences.
+   Each sub-clip also sets image_source: "scene_image" to reuse this scene's one
+   image with that sub-clip's own camera move, or "fresh" when the moment needs
+   its own newly generated image (a meaningfully different angle or composition
+   partway through the scene) -- a fresh sub-clip also supplies its own English
+   image_prompt, following rule 4's own image_prompt rules for that moment. The
+   FIRST sub-clip is always "scene_image". Prefer "scene_image" for every
+   sub-clip unless the scene genuinely needs a fresh composition partway through.
 6. characters: slugs of characters visible in the frame (from the plan only).
 7. Keep continuity: clothing, props, time of day and location stay consistent
    unless the story changes them. Use continuity_note to state what must match
@@ -157,10 +185,31 @@ so TTS never reads it aloud.`
 10. objects: slugs of story-plan objects visible in the frame (from
    known_object_slugs only), at most 3; use [] when none is visible. For
    every object in the scene, paste its visual_anchor verbatim into
-   image_prompt and name it by name_en.`;
+   image_prompt and name it by name_en.
+11. Pace the whole video: ${secondsUsedSoFar} seconds are already written for
+   earlier scenes, leaving ${remainingSeconds} seconds across the ${remainingScenes}
+   scenes from this point to the end (including these scenes). Spend that
+   remaining time across those scenes so the running total stays within ±5% of
+   ${targetSeconds} by the final scene -- give a scene more than the average
+   only when its own idea needs it, not to pad the total.`;
 }
 
-/** Transcribed verbatim from AGENT_PROMPTS.md §3's `scene_batch` JSON schema (sceneBatch.ts mirrors the fields). */
+/** `sceneBatch.ts`'s `sceneBatchSubClipSchema` mirrors this exactly. */
+const sceneBatchSubClipJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["order", "duration_sec", "image_source", "image_prompt", "motion_prompt", "camera"],
+  properties: {
+    order: { type: "integer" },
+    duration_sec: { type: "number" },
+    image_source: { type: "string", enum: ["scene_image", "fresh"] },
+    image_prompt: { type: ["string", "null"] },
+    motion_prompt: { type: "string" },
+    camera: { type: "string" },
+  },
+};
+
+/** Transcribed verbatim from AGENT_PROMPTS.md §3's `scene_batch` JSON schema (sceneBatch.ts mirrors the fields), widened for variable-duration sub-clips -- `motion_prompt`/`camera` moved from scene level into each sub-clip. */
 const sceneBatchJsonSchema = {
   type: "object",
   additionalProperties: false,
@@ -175,14 +224,13 @@ const sceneBatchJsonSchema = {
           "index",
           "act",
           "duration_sec",
+          "sub_clips",
           "characters",
           "speaker_slug",
           "objects",
           "setting_slug",
           "voiceover",
           "image_prompt",
-          "motion_prompt",
-          "camera",
           "shot_type",
           "mood",
           "sfx_hint",
@@ -193,14 +241,13 @@ const sceneBatchJsonSchema = {
           index: { type: "integer" },
           act: { type: "integer" },
           duration_sec: { type: "number" },
+          sub_clips: { type: "array", items: sceneBatchSubClipJsonSchema },
           characters: { type: "array", items: { type: "string" } },
           speaker_slug: { type: ["string", "null"] },
           objects: { type: "array", items: { type: "string" } },
           setting_slug: { type: ["string", "null"] },
           voiceover: { type: "string" },
           image_prompt: { type: "string" },
-          motion_prompt: { type: "string" },
-          camera: { type: "string" },
           shot_type: { type: "string" },
           mood: { type: "string" },
           sfx_hint: { type: ["string", "null"] },
@@ -217,6 +264,10 @@ interface SceneScriptUserInput {
   to_index: number;
   scene_count: number;
   scene_seconds: number;
+  target_seconds: number;
+  seconds_used_so_far: number;
+  remaining_seconds: number;
+  remaining_scenes: number;
   language_code: string;
   language_name: string;
   script_style: string | null;
@@ -232,6 +283,10 @@ function buildUserInput(params: {
   fromIndex: number;
   toIndex: number;
   sceneCount: number;
+  targetSeconds: number;
+  secondsUsedSoFar: number;
+  remainingSeconds: number;
+  remainingScenes: number;
   language: string;
   scriptStyle: string | null;
   knownCharacterSlugs: string[];
@@ -245,7 +300,11 @@ function buildUserInput(params: {
     from_index: params.fromIndex,
     to_index: params.toIndex,
     scene_count: params.sceneCount,
-    scene_seconds: SCENE_SECONDS,
+    scene_seconds: TARGET_AVG_SCENE_SEC,
+    target_seconds: params.targetSeconds,
+    seconds_used_so_far: params.secondsUsedSoFar,
+    remaining_seconds: params.remainingSeconds,
+    remaining_scenes: params.remainingScenes,
     language_code: params.language,
     language_name: languageName(params.language),
     script_style: params.scriptStyle,
@@ -306,7 +365,11 @@ function buildFixtureSceneBatch(input: SceneScriptUserInput): SceneBatch {
     scenes.push({
       index,
       act: 1,
-      duration_sec: SCENE_SECONDS,
+      duration_sec: TARGET_AVG_SCENE_SEC,
+      sub_clips: [
+        { order: 1, duration_sec: 4, image_source: "scene_image", image_prompt: null, motion_prompt: `Scene ${index}: gentle camera motion.`, camera: "static" },
+        { order: 2, duration_sec: 4, image_source: "scene_image", image_prompt: null, motion_prompt: `Scene ${index}: gentle camera motion.`, camera: "static" },
+      ],
       characters: input.known_character_slugs.length > 0 ? [input.known_character_slugs[0]!] : [],
       speaker_slug:
         input.script_style === "mixed" && index % 2 === 0 && input.known_character_slugs.length > 0
@@ -316,8 +379,6 @@ function buildFixtureSceneBatch(input: SceneScriptUserInput): SceneBatch {
       setting_slug: null,
       voiceover,
       image_prompt: `Scene ${index}: a clean establishing shot in the project style.`,
-      motion_prompt: `Scene ${index}: gentle camera motion.`,
-      camera: "static",
       shot_type: "wide",
       mood: "calm",
       sfx_hint: null,
@@ -386,7 +447,7 @@ export async function processSceneScript(
     const knownCharacterSlugs = characters.map((character) => character.slug);
     const objects = await prisma.storyObject.findMany({ where: { projectId }, orderBy: { order: "asc" } });
     const knownObjectSlugs = objects.map((object) => object.slug);
-    const sceneCount = Math.ceil(project.targetSeconds / SCENE_SECONDS);
+    const sceneCount = sceneCountFor(project.targetSeconds);
 
     let previousScenes: { index: number; voiceover: string; continuity_note: string | null }[] = [];
     let totalDurationSec = 0;
@@ -410,10 +471,18 @@ export async function processSceneScript(
       });
       await publisher.publishJobProgress({ projectId, type: "SCENE_SCRIPT", status: "RUNNING", progress });
 
+      const secondsUsedSoFar = totalDurationSec;
+      const remainingSeconds = project.targetSeconds - secondsUsedSoFar;
+      const remainingScenes = sceneCount - (fromIndex - 1);
+
       const userInput = buildUserInput({
         fromIndex,
         toIndex,
         sceneCount,
+        targetSeconds: project.targetSeconds,
+        secondsUsedSoFar,
+        remainingSeconds,
+        remainingScenes,
         language: project.language,
         scriptStyle: project.tone,
         knownCharacterSlugs,
@@ -427,12 +496,15 @@ export async function processSceneScript(
         fromIndex,
         toIndex,
         sceneCount,
-        sceneSeconds: SCENE_SECONDS,
+        sceneSeconds: TARGET_AVG_SCENE_SEC,
         targetSeconds: project.targetSeconds,
+        secondsUsedSoFar,
+        remainingSeconds,
+        remainingScenes,
         languageName: languageName(project.language),
         languageCode: project.language,
         scriptStyle: project.tone,
-        voMaxUnits: VO_MAX_UNITS_PER_SCENE,
+        voSyllablesPerSec: VO_SYLLABLES_PER_SEC,
         voUnitName: vo_unit_name,
       });
       const input: unknown[] = [{ type: "input_text", text: JSON.stringify(userInput) }];
@@ -466,9 +538,10 @@ export async function processSceneScript(
       );
 
       for (const scene of batch.scenes) {
-        totalDurationSec += scene.duration_sec;
+        const subClipDurationSum = scene.sub_clips.reduce((sum, subClip) => sum + subClip.duration_sec, 0);
+        totalDurationSec += subClipDurationSum;
 
-        const overBudget = countBurmeseSyllables(scene.voiceover) > VO_MAX_UNITS_PER_SCENE;
+        const overBudget = countBurmeseSyllables(scene.voiceover) > voMaxUnitsFor(subClipDurationSum);
         if (overBudget) {
           await safeAppendJobEvent(prisma, {
             jobId,
@@ -525,9 +598,16 @@ export async function processSceneScript(
     // and marks them stale for the next generation pass.
     await prisma.$transaction(async (tx) => {
       for (const scene of generatedScenes) {
+        // Deprecated-but-kept Scene columns (spec Chosen approach Invariants):
+        // Scene.durationSec is the sub-clip sum, and the never-read legacy
+        // motionPrompt/camera are written from sub-clip 1 only because
+        // motionPrompt is non-null -- selectedClipId/clipStatus carry no
+        // real per-sub-clip state any more.
+        const firstSubClip = scene.sub_clips[0]!;
+        const subClipDurationSum = scene.sub_clips.reduce((sum, subClip) => sum + subClip.duration_sec, 0);
         const data = {
           act: scene.act,
-          durationSec: scene.duration_sec,
+          durationSec: subClipDurationSum,
           characterSlugs: scene.characters,
           speakerSlug: project.tone === "mixed" ? scene.speaker_slug : null,
           objectSlugs: scene.objects,
@@ -535,8 +615,8 @@ export async function processSceneScript(
           settingSlug: scene.setting_slug,
           voiceover: scene.voiceover,
           imagePrompt: scene.image_prompt,
-          motionPrompt: scene.motion_prompt,
-          camera: scene.camera,
+          motionPrompt: firstSubClip.motion_prompt,
+          camera: firstSubClip.camera,
           shotType: scene.shot_type,
           mood: scene.mood,
           sfxHint: scene.sfx_hint,
@@ -550,11 +630,34 @@ export async function processSceneScript(
         const existing = forceRegenerate
           ? await tx.scene.findFirst({ where: { projectId, index: scene.index }, select: { id: true } })
           : null;
+        let sceneId: string;
         if (existing) {
           await tx.scene.update({ where: { id: existing.id }, data });
+          sceneId = existing.id;
+          // Re-running SCENE_SCRIPT with forceRegenerate replaces a scene's
+          // sub-clips wholesale (spec Invariants: "each scene's sub-clip
+          // rows are deleted and recreated ... Old assets keep their now-
+          // orphaned subClipId as history").
+          await tx.sceneSubClip.deleteMany({ where: { sceneId } });
         } else {
-          await tx.scene.create({ data: { id: randomUUID(), projectId, index: scene.index, ...data } });
+          sceneId = randomUUID();
+          await tx.scene.create({ data: { id: sceneId, projectId, index: scene.index, ...data } });
         }
+        await tx.sceneSubClip.createMany({
+          data: scene.sub_clips.map((subClip) => ({
+            id: randomUUID(),
+            sceneId,
+            order: subClip.order,
+            durationSec: subClip.duration_sec,
+            motionPrompt: subClip.motion_prompt,
+            camera: subClip.camera,
+            imageSource: subClip.image_source === "fresh" ? "FRESH" as const : "SCENE_IMAGE" as const,
+            imagePrompt: subClip.image_source === "fresh" ? subClip.image_prompt : null,
+            imageStatus:
+              subClip.image_source === "fresh" ? (forceRegenerate ? "STALE" as const : "PENDING" as const) : null,
+            clipStatus: forceRegenerate ? "STALE" as const : "PENDING" as const,
+          })),
+        });
       }
       if (forceRegenerate) {
         await tx.project.update({ where: { id: projectId }, data: { edl: Prisma.DbNull } });

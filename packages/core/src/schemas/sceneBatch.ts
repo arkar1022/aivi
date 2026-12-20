@@ -41,8 +41,6 @@ export const sceneBatchSceneSchema = z.object({
   setting_slug: z.string().nullable(),
   voiceover: z.string(),
   image_prompt: z.string(),
-  motion_prompt: z.string(),
-  camera: cameraMoveSchema,
   shot_type: shotTypeSchema,
   mood: z.string(),
   sfx_hint: z.string().nullable(),

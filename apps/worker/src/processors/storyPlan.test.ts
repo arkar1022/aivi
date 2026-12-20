@@ -222,7 +222,9 @@ describe("story queue worker (storyPlan)", () => {
         },
       ],
       settings: [{ slug: "s1", name: "Main setting", description_en: "The story's primary setting." }],
-      acts: [{ act: 1, title: "Act 1", summary: "The whole story.", scene_start: 1, scene_end: 12 }],
+      // targetSeconds=60 -> sceneCountFor(60) = ceil(60/8) = 8 (Phase 3's
+      // 8s-average scene count, not the old 5s-average 12).
+      acts: [{ act: 1, title: "Act 1", summary: "The whole story.", scene_start: 1, scene_end: 8 }],
     });
 
     const subscriber = connection.duplicate();
