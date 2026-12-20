@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { ScriptStylePicker } from "../../ScriptStylePicker";
+import type { ScriptStyleId } from "@storyreel/core/src/schemas/scriptStyle";
+import { LANGUAGE_CATALOG } from "@storyreel/core/src/schemas/languageVoice";
 
 /**
  * `/projects/new` setup wizard form (ARCHITECTURE.md §4.1, §4.3, §11).
@@ -37,16 +40,17 @@ interface RequiredFields {
   genre: string;
   audience: string;
   brief: string;
+  scriptStyle: ScriptStyleId;
+  language: string;
+  voiceId: string;
 }
 
 interface AdvancedFields {
   stylePreset: string;
-  tone: string;
   characterNotes: string;
-  language: string;
-  voiceId: string;
   speechRate: string;
   budgetCapUsd: string;
+  ttsEngine: string;
 }
 
 const initialRequired: RequiredFields = {
@@ -57,16 +61,17 @@ const initialRequired: RequiredFields = {
   genre: "",
   audience: "",
   brief: "",
+  scriptStyle: "conversation",
+  language: "my-MM",
+  voiceId: "my-MM-NilarNeural",
 };
 
 const initialAdvanced: AdvancedFields = {
   stylePreset: "",
-  tone: "",
   characterNotes: "",
-  language: "",
-  voiceId: "",
   speechRate: "",
   budgetCapUsd: "",
+  ttsEngine: "edge",
 };
 
 export function NewProjectForm() {
@@ -102,14 +107,15 @@ export function NewProjectForm() {
         genre: fields.genre,
         audience: fields.audience,
         brief: fields.brief,
+        tone: fields.scriptStyle,
+        language: fields.language,
+        voiceId: fields.voiceId,
       };
       if (advanced.stylePreset) body.stylePreset = advanced.stylePreset;
-      if (advanced.tone) body.tone = advanced.tone;
       if (advanced.characterNotes) body.characterNotes = advanced.characterNotes;
-      if (advanced.language) body.language = advanced.language;
-      if (advanced.voiceId) body.voiceId = advanced.voiceId;
       if (advanced.speechRate) body.speechRate = Number(advanced.speechRate);
       if (advanced.budgetCapUsd) body.budgetCapUsd = Number(advanced.budgetCapUsd);
+      if (advanced.ttsEngine) body.ttsEngine = advanced.ttsEngine;
 
       const res = await fetch("/api/projects", {
         method: "POST",
@@ -187,9 +193,13 @@ export function NewProjectForm() {
 
   if (projectId) {
     return (
-      <section>
-        <h2>Add reference images (optional)</h2>
-        {error && <p role="alert">{error}</p>}
+      <section className="upload-card">
+        <div>
+          <p className="eyebrow">Optional · step 2 of 2</p>
+          <h2>Add reference images</h2>
+          <p>Upload a character or style reference to help keep your scenes consistent.</p>
+        </div>
+        {error && <p className="form-error" role="alert">{error}</p>}
         <input
           type="file"
           accept="image/*"
@@ -201,8 +211,8 @@ export function NewProjectForm() {
           }}
         />
         {files.map((file, i) => (
-          <label key={`${file.name}-${i}`}>
-            {file.name}
+          <label className="upload-file-row" key={`${file.name}-${i}`}>
+            <span>{file.name}</span>
             <select
               value={fileTags[i] ?? "CHARACTER"}
               onChange={(e) =>
@@ -222,7 +232,7 @@ export function NewProjectForm() {
           </label>
         ))}
         <div>
-          <button type="button" onClick={handleContinue} disabled={uploading}>
+          <button className="button button-primary" type="button" onClick={handleContinue} disabled={uploading}>
             {uploading ? "Uploading…" : files.length > 0 ? "Upload & continue" : "Continue"}
           </button>
         </div>
@@ -231,10 +241,10 @@ export function NewProjectForm() {
   }
 
   return (
-    <form onSubmit={handleCreate}>
-      {error && <p role="alert">{error}</p>}
+    <form className="project-form" onSubmit={handleCreate}>
+      {error && <p className="form-error" role="alert">{error}</p>}
 
-      <label>
+      <label className="field">
         Title
         <input
           required
@@ -243,7 +253,7 @@ export function NewProjectForm() {
         />
       </label>
 
-      <label>
+      <label className="field">
         Layout
         <select value={fields.layout} onChange={(e) => updateField("layout", e.target.value as RequiredFields["layout"])}>
           {LAYOUTS.map((layout) => (
@@ -254,16 +264,17 @@ export function NewProjectForm() {
         </select>
       </label>
 
-      <label>
+      <label className="field">
         Style
         <input
           required
+          placeholder="e.g. warm watercolor storybook"
           value={fields.style}
           onChange={(e) => updateField("style", e.target.value)}
         />
       </label>
 
-      <label>
+      <label className="field">
         Target length (seconds)
         <input
           required
@@ -275,7 +286,7 @@ export function NewProjectForm() {
         />
       </label>
 
-      <label>
+      <label className="field">
         Genre
         <input
           required
@@ -284,19 +295,68 @@ export function NewProjectForm() {
         />
       </label>
 
-      <label>
+      <label className="field">
         Audience
         <input
           required
+          placeholder="e.g. families, ages 6–10"
           value={fields.audience}
           onChange={(e) => updateField("audience", e.target.value)}
         />
       </label>
 
-      <label>
+      <div className="field-wide">
+        <ScriptStylePicker
+          value={fields.scriptStyle}
+          onChange={(scriptStyle) => updateField("scriptStyle", scriptStyle)}
+          languageCode={fields.language || "my-MM"}
+        />
+      </div>
+
+      <label className="field">
+        Language
+        <select
+          value={fields.language}
+          onChange={(e) => {
+            const nextLanguage = e.target.value;
+            const entry = LANGUAGE_CATALOG[nextLanguage];
+            const defaultVoice = entry?.voices.find((voice) => voice.default)?.id ?? "";
+            updateField("language", nextLanguage);
+            updateField("voiceId", defaultVoice);
+            if (nextLanguage !== "my-MM" && advanced.ttsEngine === "myanmar_tts") {
+              updateAdvanced("ttsEngine", "edge");
+            }
+          }}
+        >
+          {Object.entries(LANGUAGE_CATALOG).map(([code, entry]) => (
+            <option key={code} value={code}>
+              {entry.label}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="field">
+        Voice
+        <select value={fields.voiceId} onChange={(e) => updateField("voiceId", e.target.value)}>
+          {(LANGUAGE_CATALOG[fields.language]?.voices ?? []).map((voice) => (
+            <option key={voice.id} value={voice.id}>
+              {voice.label}
+            </option>
+          ))}
+        </select>
+        {advanced.ttsEngine === "myanmar_tts" && (
+          <p className="form-hint">
+            MyanmarTTS uses its own Burmese voice; this voice is used only if it falls back to edge-tts.
+          </p>
+        )}
+      </label>
+
+      <label className="field field-wide">
         Brief
         <textarea
           required
+          placeholder="Describe what happens in your video, the feeling you want, and how it should end. A few sentences is enough."
           value={fields.brief}
           onChange={(e) => updateField("brief", e.target.value)}
         />
@@ -305,59 +365,63 @@ export function NewProjectForm() {
       <details open={advancedOpen} onToggle={(e) => setAdvancedOpen((e.target as HTMLDetailsElement).open)}>
         <summary>Advanced</summary>
 
-        <label>
-          Style preset
-          <input value={advanced.stylePreset} onChange={(e) => updateAdvanced("stylePreset", e.target.value)} />
-        </label>
-
-        <label>
-          Tone
-          <input value={advanced.tone} onChange={(e) => updateAdvanced("tone", e.target.value)} />
-        </label>
-
-        <label>
-          Character notes
-          <textarea
-            value={advanced.characterNotes}
-            onChange={(e) => updateAdvanced("characterNotes", e.target.value)}
-          />
-        </label>
-
-        <label>
-          Language
-          <input value={advanced.language} onChange={(e) => updateAdvanced("language", e.target.value)} />
-        </label>
-
-        <label>
-          Voice ID
-          <input value={advanced.voiceId} onChange={(e) => updateAdvanced("voiceId", e.target.value)} />
-        </label>
-
-        <label>
-          Speech rate (%)
-          <input
-            type="number"
-            step={1}
-            value={advanced.speechRate}
-            onChange={(e) => updateAdvanced("speechRate", e.target.value)}
-          />
-        </label>
-
-        <label>
-          Budget cap (USD)
-          <input
-            type="number"
-            min={0}
-            step="0.01"
-            value={advanced.budgetCapUsd}
-            onChange={(e) => updateAdvanced("budgetCapUsd", e.target.value)}
-          />
-        </label>
+        <div className="advanced-fields">
+          <label className="field">
+            Style preset
+            <input value={advanced.stylePreset} onChange={(e) => updateAdvanced("stylePreset", e.target.value)} />
+          </label>
+          <label className="field field-wide">
+            Character notes
+            <textarea
+              value={advanced.characterNotes}
+              onChange={(e) => updateAdvanced("characterNotes", e.target.value)}
+            />
+          </label>
+          <label className="field">
+            Voice engine
+            <select value={advanced.ttsEngine} onChange={(e) => updateAdvanced("ttsEngine", e.target.value)}>
+              <option value="edge">edge-tts (default, free, unlimited)</option>
+              <option value="myanmar_tts" disabled={fields.language !== "my-MM"}>
+                MyanmarTTS (Burmese-specific, free, small daily quota — falls back to edge-tts automatically)
+              </option>
+            </select>
+          </label>
+          <label className="field">
+            Speech rate (%) <span>{advanced.speechRate || 0}%</span>
+            <input
+              type="range"
+              min={-20}
+              max={20}
+              step={5}
+              value={advanced.speechRate || "0"}
+              disabled={advanced.ttsEngine === "myanmar_tts"}
+              onChange={(e) => updateAdvanced("speechRate", e.target.value)}
+            />
+            {advanced.ttsEngine === "myanmar_tts" && (
+              <p className="form-hint">
+                MyanmarTTS does not support speech rate; it applies only if it falls back to edge-tts.
+              </p>
+            )}
+          </label>
+          <label className="field">
+            Budget cap (USD)
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={advanced.budgetCapUsd}
+              onChange={(e) => updateAdvanced("budgetCapUsd", e.target.value)}
+            />
+          </label>
+        </div>
       </details>
 
-      <button type="submit" disabled={submitting}>
-        {submitting ? "Creating…" : "Create project"}
-      </button>
+      <div className="form-actions">
+        <p className="form-note">You can review the story and scenes before anything is exported.</p>
+        <button className="button button-primary" type="submit" disabled={submitting}>
+          {submitting ? "Creating…" : "Create project →"}
+        </button>
+      </div>
     </form>
   );
 }
