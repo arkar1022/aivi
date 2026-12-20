@@ -40,7 +40,7 @@ interface MediaLibraryPanelProps {
   onPick: (armed: ArmedReplaceTarget, assetId: string) => void;
 }
 
-const IMAGE_KINDS = ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED", "CHARACTER_IMAGE", "REFERENCE", "UPLOAD"];
+const IMAGE_KINDS = ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED", "CHARACTER_IMAGE", "OBJECT_IMAGE", "REFERENCE", "UPLOAD"];
 
 export function MediaLibraryPanel({ projectId, assets, armed, onPick }: MediaLibraryPanelProps) {
   const [extraAssets, setExtraAssets] = useState<MediaLibraryAsset[]>([]);
@@ -83,51 +83,51 @@ export function MediaLibraryPanel({ projectId, assets, armed, onPick }: MediaLib
   }
 
   return (
-    <section>
-      <h2>Media library</h2>
-      {error && <p role="alert">{error}</p>}
-      {armed && <p>Pick an asset to replace the armed {armed.trackKind} entry.</p>}
+    <section className="editor-media-panel">
+      <div className="editor-section-heading">
+        <div><span className="editor-section-kicker">YOUR PROJECT</span><h2>Media library</h2></div>
+        <span className="editor-format-badge">{allAssets.length} assets</span>
+      </div>
+      {error && <p className="editor-alert" role="alert">{error}</p>}
+      {armed && <p className="editor-library-hint">Choose an asset to replace the selected {armed.trackKind} clip.</p>}
 
-      <div>
-        <select value={selectedImageId} onChange={(e) => setSelectedImageId(e.target.value)}>
-          <option value="">Select an image…</option>
-          {imageAssets.map((asset) => (
-            <option key={asset.id} value={asset.id}>
-              {asset.kind} · {asset.id}
-            </option>
-          ))}
-        </select>
-        <input
-          type="number"
-          min={0.1}
-          step={0.1}
-          value={durationSec}
-          onChange={(e) => setDurationSec(Number(e.target.value))}
-        />
-        <button type="button" onClick={handleAddFromImage} disabled={working || !selectedImageId}>
-          {working ? "Rendering…" : "Add from image"}
-        </button>
+      <div className="editor-add-media-row">
+        <label className="editor-select-field"><span>Turn an image into a clip</span>
+          <select value={selectedImageId} onChange={(e) => setSelectedImageId(e.target.value)}>
+            <option value="">Choose a project image…</option>
+            {imageAssets.map((asset) => <option key={asset.id} value={asset.id}>{asset.kind.replaceAll("_", " ")} · {asset.id.slice(0, 8)}</option>)}
+          </select>
+        </label>
+        <label className="editor-duration-field"><span>Length</span><span><input type="number" min={0.1} step={0.1} value={durationSec} onChange={(e) => setDurationSec(Number(e.target.value))} /> sec</span></label>
+        <button className="button button-secondary" type="button" onClick={handleAddFromImage} disabled={working || !selectedImageId}>{working ? "Creating…" : "＋ Add clip"}</button>
       </div>
 
-      {Array.from(grouped.entries()).map(([kind, kindAssets]) => (
-        <div key={kind}>
-          <h3>{kind}</h3>
-          <ul>
-            {kindAssets.map((asset) => (
-              <li key={asset.id}>
-                <button
-                  type="button"
-                  disabled={!armed}
-                  onClick={() => armed && onPick(armed, asset.id)}
-                >
-                  {asset.id}
-                  {asset.durationSec != null ? ` (${asset.durationSec.toFixed(2)}s)` : ""}
-                </button>
-              </li>
-            ))}
-          </ul>
+      {allAssets.length === 0 ? <p className="editor-library-empty">Generated and uploaded media will appear here.</p> : (
+        <div className="editor-asset-groups">
+          {Array.from(grouped.entries()).map(([kind, kindAssets]) => (
+            <div className="editor-asset-group" key={kind}>
+              <h3>{kind.replaceAll("_", " ")} <span>{kindAssets.length}</span></h3>
+              <div className="editor-asset-grid">
+                {kindAssets.map((asset) => {
+                  const isImage = IMAGE_KINDS.includes(asset.kind);
+                  return (
+                    <article className="editor-asset-card" key={asset.id}>
+                      <button className="editor-asset-pick" type="button" disabled={!armed} onClick={() => armed && onPick(armed, asset.id)} title={armed ? "Use this media for the selected clip" : "Select a clip in the timeline to replace media"}>
+                        <span className="editor-asset-preview">
+                          {isImage ? <img src={`/api/projects/${projectId}/assets/${asset.id}`} alt="" loading="lazy" /> : <span className="editor-asset-glyph">{asset.kind === "AUDIO" || asset.kind === "MUSIC" ? "♫" : asset.kind === "CLIP" ? "▶" : "▧"}</span>}
+                        </span>
+                        <span className="editor-asset-meta"><strong>{asset.kind.replaceAll("_", " ")}</strong><small>{asset.durationSec != null ? `${asset.durationSec.toFixed(1)} sec` : asset.id.slice(0, 10)}</small></span>
+                        {armed && <span className="editor-asset-use">Use</span>}
+                      </button>
+                      {(asset.kind === "AUDIO" || asset.kind === "MUSIC") && <audio className="editor-library-audio" controls preload="none" src={`/api/projects/${projectId}/assets/${asset.id}`} />}
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </div>
-      ))}
+      )}
     </section>
   );
 }
