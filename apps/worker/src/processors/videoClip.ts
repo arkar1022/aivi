@@ -16,6 +16,92 @@ import { createS3Client, fetchAssetBytes, putObject } from "../lib/s3";
 import { parseProviderId, recordUsage } from "../lib/usageLedger";
 import { getVideoProviders } from "../providers/videoProviders";
 
+/** AGENT_PROMPTS.md §7.2's joint reference-image cap, same value sceneImage.ts's own ref-gathering already uses. */
+const MAX_REFS = 14;
+
+interface RefImage {
+  label: string;
+  mime: string;
+  data: Buffer;
+  kind?: "character" | "object";
+}
+
+/**
+ * Builds the project's locked character/object reference images for a
+ * `MUSE_DIRECT` sub-clip (spec Desired behavior §2: "the project's locked
+ * character/object reference images"), reusing the same joint-14-cap,
+ * characters-first, lock-check shape sceneImage.ts's own ref-gathering
+ * already uses for `SCENE_IMAGE` calls (not imported from there -- that
+ * processor exports no reusable helper for this and is outside this task's
+ * Files allowed; re-implemented here against the same `Character`/
+ * `StoryObject`/`Asset` rows). Returns `unlockedCharacterSlugs`/
+ * `unlockedObjectSlugs` instead of refs when a referenced character/object
+ * isn't locked yet, so the caller can skip the job the same way the
+ * existing missing-image branches below do, rather than failing hard.
+ */
+async function gatherLockedRefs(
+  prisma: PrismaClient,
+  s3: S3Client,
+  scene: { projectId: string; characterSlugs: string[]; objectSlugs: string[] },
+): Promise<{ refs: RefImage[]; lockedAssetIds: string[]; unlockedCharacterSlugs: string[]; unlockedObjectSlugs: string[] }> {
+  const { projectId } = scene;
+
+  const allCharacters =
+    scene.characterSlugs.length > 0
+      ? await prisma.character.findMany({ where: { projectId, slug: { in: scene.characterSlugs } } })
+      : [];
+  const charactersBySlug = new Map(allCharacters.map((c) => [c.slug, c]));
+  const orderedCharacters = scene.characterSlugs
+    .map((slug) => charactersBySlug.get(slug))
+    .filter((c): c is NonNullable<typeof c> => c !== undefined)
+    .slice(0, MAX_REFS);
+
+  const unlockedCharacterSlugs = orderedCharacters.filter((c) => !c.lockedAssetId).map((c) => c.slug);
+  if (unlockedCharacterSlugs.length > 0) {
+    return { refs: [], lockedAssetIds: [], unlockedCharacterSlugs, unlockedObjectSlugs: [] };
+  }
+
+  const allObjects =
+    scene.objectSlugs.length > 0
+      ? await prisma.storyObject.findMany({ where: { projectId, slug: { in: scene.objectSlugs } } })
+      : [];
+  const objectsBySlug = new Map(allObjects.map((o) => [o.slug, o]));
+  const orderedObjects = scene.objectSlugs
+    .map((slug) => objectsBySlug.get(slug))
+    .filter((o): o is NonNullable<typeof o> => o !== undefined);
+  const inCapObjects = orderedObjects.slice(0, MAX_REFS - orderedCharacters.length);
+
+  const unlockedObjectSlugs = inCapObjects.filter((o) => !o.lockedAssetId).map((o) => o.slug);
+  if (unlockedObjectSlugs.length > 0) {
+    return { refs: [], lockedAssetIds: [], unlockedCharacterSlugs: [], unlockedObjectSlugs };
+  }
+
+  const characterLockedAssetIds = orderedCharacters.map((c) => c.lockedAssetId as string);
+  const objectLockedAssetIds = inCapObjects.map((o) => o.lockedAssetId as string);
+  const lockedAssetIds = [...characterLockedAssetIds, ...objectLockedAssetIds];
+
+  const lockedAssets = await prisma.asset.findMany({ where: { id: { in: lockedAssetIds } } });
+  const assetsById = new Map(lockedAssets.map((a) => [a.id, a]));
+
+  const characterRefs = await Promise.all(
+    orderedCharacters.map(async (character) => {
+      const asset = assetsById.get(character.lockedAssetId as string);
+      if (!asset) throw new Error(`Character ${character.id}'s lockedAssetId ${character.lockedAssetId} has no Asset row`);
+      return { label: character.nameEn ?? character.name, mime: "image/png", data: await fetchAssetBytes(s3, asset.storageKey) };
+    }),
+  );
+  const objectRefs = await Promise.all(
+    inCapObjects.map(async (object) => {
+      const asset = assetsById.get(object.lockedAssetId as string);
+      if (!asset) throw new Error(`Object ${object.id}'s lockedAssetId ${object.lockedAssetId} has no Asset row`);
+      return { label: object.nameEn, mime: "image/png", data: await fetchAssetBytes(s3, asset.storageKey), kind: "object" as const };
+    }),
+  );
+
+  // Characters always come first (joint 14-reference cap, same convention sceneImage.ts uses).
+  return { refs: [...characterRefs, ...objectRefs], lockedAssetIds, unlockedCharacterSlugs: [], unlockedObjectSlugs: [] };
+}
+
 /** Real VIDEO_CLIP payload (ARCHITECTURE.md §4.5 / §11 "enqueue VIDEO_CLIP"). */
 export const videoClipPayloadSchema = z.object({
   jobId: z.string(),
@@ -177,46 +263,85 @@ export async function processVideoClip(
     if (subClip.durationSec > PROVIDER_CLIP_MAX_SEC || subClip.durationSec <= 0) {
       throw new ProviderError("BAD_INPUT", `sub-clip duration ${subClip.durationSec}s is outside the provider limit`);
     }
-    const selectedImageId = subClip.imageSource === "FRESH" ? subClip.selectedImageId : scene.selectedImageId;
-    const missingImageMessage = subClip.imageSource === "FRESH" ? "SUBCLIP_IMAGE_NOT_READY" : "SCENE_IMAGE_NOT_READY";
+    const isMuseDirect = subClip.imageSource === "MUSE_DIRECT";
     await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "RUNNING" } });
 
-    if (!selectedImageId) {
-      await safeAppendJobEvent(prisma, { jobId, level: "warn", message: missingImageMessage });
-      await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "PENDING" } });
-      // Same completion-shaped skip as sceneImage.ts's CHARACTER_NOT_LOCKED
-      // path -- without this, Job.status would stay "RUNNING" forever.
-      await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
-      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId, subClipId });
-      return { deduped: false, skipped: true };
-    }
+    // Spec Desired behavior §2: a MUSE_DIRECT sub-clip never has (or needs) a
+    // selected image asset -- no SCENE_IMAGE job is ever enqueued for it
+    // (scenes/run/route.ts's existing "SCENE_IMAGE" / "!== FRESH" filters
+    // already skip it). It calls MuseVideoProvider directly with the
+    // scene/sub-clip's own imagePrompt text and the project's locked
+    // character/object reference images instead of a selected image.
+    let selectedImageId: string | null = null;
+    let imageAsset: { storageKey: string; width: number | null; height: number | null } | null = null;
+    let museRefs: RefImage[] = [];
+    let museLockedAssetIds: string[] = [];
 
-    const selectedAsset = await prisma.asset.findFirst({ where: { id: selectedImageId, projectId, sceneId, subClipId: subClip.imageSource === "FRESH" ? subClipId : null } });
-    if (!selectedAsset) {
-      await safeAppendJobEvent(prisma, { jobId, level: "warn", message: missingImageMessage });
-      await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "PENDING" } });
-      await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
-      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId, subClipId });
-      return { deduped: false, skipped: true };
-    }
+    if (!isMuseDirect) {
+      selectedImageId = subClip.imageSource === "FRESH" ? subClip.selectedImageId : scene.selectedImageId;
+      const missingImageMessage = subClip.imageSource === "FRESH" ? "SUBCLIP_IMAGE_NOT_READY" : "SCENE_IMAGE_NOT_READY";
 
-    let imageAsset = selectedAsset;
-    if (selectedAsset.kind !== "SCENE_IMAGE_PROCESSED") {
-      const processed = await prisma.asset.findFirst({
-        where: { sceneId, subClipId: subClip.imageSource === "FRESH" ? subClipId : null, kind: "SCENE_IMAGE_PROCESSED", inputHash: selectedAsset.inputHash },
-        orderBy: { version: "desc" },
-      });
-      if (processed) imageAsset = processed;
+      if (!selectedImageId) {
+        await safeAppendJobEvent(prisma, { jobId, level: "warn", message: missingImageMessage });
+        await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "PENDING" } });
+        // Same completion-shaped skip as sceneImage.ts's CHARACTER_NOT_LOCKED
+        // path -- without this, Job.status would stay "RUNNING" forever.
+        await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
+        await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId, subClipId });
+        return { deduped: false, skipped: true };
+      }
+
+      const selectedAsset = await prisma.asset.findFirst({ where: { id: selectedImageId, projectId, sceneId, subClipId: subClip.imageSource === "FRESH" ? subClipId : null } });
+      if (!selectedAsset) {
+        await safeAppendJobEvent(prisma, { jobId, level: "warn", message: missingImageMessage });
+        await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "PENDING" } });
+        await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
+        await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId, subClipId });
+        return { deduped: false, skipped: true };
+      }
+
+      imageAsset = selectedAsset;
+      if (selectedAsset.kind !== "SCENE_IMAGE_PROCESSED") {
+        const processed = await prisma.asset.findFirst({
+          where: { sceneId, subClipId: subClip.imageSource === "FRESH" ? subClipId : null, kind: "SCENE_IMAGE_PROCESSED", inputHash: selectedAsset.inputHash },
+          orderBy: { version: "desc" },
+        });
+        if (processed) imageAsset = processed;
+      }
+    } else {
+      const gathered = await gatherLockedRefs(prisma, s3, scene);
+      if (gathered.unlockedCharacterSlugs.length > 0 || gathered.unlockedObjectSlugs.length > 0) {
+        await safeAppendJobEvent(prisma, {
+          jobId,
+          level: "warn",
+          message: gathered.unlockedCharacterSlugs.length > 0 ? "CHARACTER_NOT_LOCKED" : "OBJECT_NOT_LOCKED",
+          data: { characterSlugs: gathered.unlockedCharacterSlugs, objectSlugs: gathered.unlockedObjectSlugs },
+        });
+        await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "PENDING" } });
+        await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
+        await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId, subClipId });
+        return { deduped: false, skipped: true };
+      }
+      museRefs = gathered.refs;
+      museLockedAssetIds = gathered.lockedAssetIds;
     }
 
     const styleShort = project.style;
-    const prompt = buildMotionPrompt(subClip.motionPrompt, subClip.camera, styleShort);
+    const prompt = isMuseDirect
+      ? subClip.imagePrompt ?? scene.imagePrompt
+      : buildMotionPrompt(subClip.motionPrompt, subClip.camera, styleShort);
     const negativePrompt = DEFAULT_NEGATIVE_PROMPT;
 
-    // Camera and image selection affect output, so both belong in the hash.
-    const inputHash = createHash("sha256")
-      .update([subClip.motionPrompt, subClip.camera, negativePrompt, String(subClip.durationSec), selectedImageId].join("|"))
-      .digest("hex");
+    // Camera and image selection affect output, so both belong in the hash
+    // (Muse's direct-from-prompt path has no camera/image, so its hash is
+    // keyed on the prompt text and the sorted locked reference asset ids).
+    const inputHash = isMuseDirect
+      ? createHash("sha256")
+          .update([prompt, negativePrompt, String(subClip.durationSec), [...museLockedAssetIds].sort().join(",")].join("|"))
+          .digest("hex")
+      : createHash("sha256")
+          .update([subClip.motionPrompt, subClip.camera, negativePrompt, String(subClip.durationSec), selectedImageId].join("|"))
+          .digest("hex");
 
     const existingAsset = forceRegenerate
       ? null
@@ -244,12 +369,17 @@ export async function processVideoClip(
       return { assetId: existingAsset.id, deduped: true, skipped: false, source: existingAsset.source as "GENERATED" | "FALLBACK" };
     }
 
-    const imageBytes = await fetchAssetBytes(s3, imageAsset.storageKey);
-    const kenBurnsSize = VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER[project.layout].hfSpace480p;
-    const width = imageAsset.width ?? kenBurnsSize.w;
-    const height = imageAsset.height ?? kenBurnsSize.h;
+    let imageBytes: Buffer | undefined;
+    let width = 0;
+    let height = 0;
+    if (!isMuseDirect && imageAsset) {
+      imageBytes = await fetchAssetBytes(s3, imageAsset.storageKey);
+      const kenBurnsSize = VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER[project.layout].hfSpace480p;
+      width = imageAsset.width ?? kenBurnsSize.w;
+      height = imageAsset.height ?? kenBurnsSize.h;
+    }
 
-    const providers = await getVideoProviders(prisma);
+    const providers = await getVideoProviders(prisma, { motionProvider: project.motionProvider as "auto" | "muse" });
 
     interface Attempt {
       video: Buffer;
@@ -274,7 +404,9 @@ export async function processVideoClip(
             call: (provider) => {
               usedProviderId = provider.id;
               return provider.generate(
-                { image: imageBytes, prompt, negativePrompt, durationSec: subClip.durationSec, steps: DEFAULT_STEPS },
+                isMuseDirect
+                  ? { prompt, negativePrompt, durationSec: subClip.durationSec, refs: museRefs, steps: DEFAULT_STEPS }
+                  : { image: imageBytes, prompt, negativePrompt, durationSec: subClip.durationSec, steps: DEFAULT_STEPS },
                 providerContext(),
               );
             },
@@ -296,7 +428,12 @@ export async function processVideoClip(
             await new Promise((resolve) => setTimeout(resolve, CREDENTIAL_POOL_RETRY_MS));
             continue;
           }
-          if (err instanceof ProviderError && LADDER_EXHAUSTED_CODES.has(err.code)) {
+          // A MUSE_DIRECT sub-clip has no source image (Meta Muse generates
+          // directly from the prompt + refs), so the Ken Burns last resort
+          // -- which pans/zooms an existing still -- has nothing to work
+          // from; propagate the ladder-exhausted error instead of a
+          // fallback that would need an image that was never fetched.
+          if (!isMuseDirect && imageBytes && err instanceof ProviderError && LADDER_EXHAUSTED_CODES.has(err.code)) {
             let retryAt: Date | undefined;
             if (err.code === "QUOTA_EXHAUSTED") {
               const quotaRows = await prisma.providerCredential.findMany({
