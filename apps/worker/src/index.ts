@@ -147,20 +147,22 @@ async function resolveGeminiApiKey(): Promise<string | undefined> {
  * provider-availability failure (rate limit, quota, outage -- never on a
  * malformed-request bug on our own side, which surfaces as the terminal
  * BAD_INPUT code instead of silently retrying on the other provider and
- * masking it; see `FallbackLLMProvider`'s own doc comment). Falls back
- * further to the deterministic mock fixture only when NEITHER a Gemini nor
- * an OpenAI credential is configured at all.
+ * masking it; see `FallbackLLMProvider`'s own doc comment). Missing real
+ * credentials fail unless explicit mock mode is enabled.
  */
 function buildTextLlm(
   geminiApiKeyPromise: Promise<string | undefined>,
   openAIApiKeyPromise: Promise<string | undefined>,
   openaiModel?: string,
 ): Promise<LLMProvider> {
+  if (process.env.MOCK_PROVIDERS === "true") return Promise.resolve(new MockLLMProvider());
   return Promise.all([geminiApiKeyPromise, openAIApiKeyPromise]).then(([geminiKey, openaiKey]) => {
     const providers: LLMProvider[] = [];
     if (geminiKey) providers.push(new GeminiLLMProvider({ apiKey: geminiKey }));
     if (openaiKey) providers.push(new OpenAILLMProvider({ apiKey: openaiKey, model: openaiModel }));
-    if (providers.length === 0) return new MockLLMProvider();
+    if (providers.length === 0) {
+      throw new Error("No real text provider is configured. Add an enabled Gemini or OpenAI credential.");
+    }
     if (providers.length === 1) return providers[0]!;
     return new FallbackLLMProvider(providers);
   });
@@ -175,8 +177,7 @@ export async function startWorkers(connection = createConnection()): Promise<Wor
   // Text uses the explicit env key first, then the same encrypted
   // credential row used by image generation (`gemini` for Gemini, `openai`
   // for OpenAI). This keeps real script writing on when credentials are
-  // supplied through the admin UI; only projects without any text
-  // credential at all use deterministic mock fixtures.
+  // supplied through the admin UI. Mock fixtures require explicit mock mode.
   const openAIApiKeyPromise = resolveOpenAIApiKey();
   const geminiApiKeyPromise = resolveGeminiApiKey();
   const llmPromise = buildTextLlm(geminiApiKeyPromise, openAIApiKeyPromise);

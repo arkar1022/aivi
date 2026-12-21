@@ -159,17 +159,11 @@ export async function getImageProviders(
   deps: ImageProviderDeps = {},
   imageProvider?: string | null,
 ): Promise<ImageProvider[]> {
+  if (process.env.MOCK_PROVIDERS === "true") return [new MockImageProvider()];
   const masterKey = deps.masterKey ?? process.env.MASTER_KEY;
 
-  // Decoupled from MOCK_PROVIDERS on purpose (same reasoning as
-  // apps/worker/src/index.ts's `llm` construction): that flag also gates
-  // TTS/video/moderation, and a real, enabled `openai`/`cloudflare_images`
-  // ProviderCredential row -- added through the admin API, which is how
-  // credentials have always been provisioned here -- is a clearer, more
-  // specific signal that this one stage should go real than one global
-  // switch. No real rows (or no MASTER_KEY to decrypt one) -- still the
-  // mock fixture, regardless of MOCK_PROVIDERS, so a misconfigured env
-  // never crashes image generation outright.
+  // Outside explicit mock mode, a missing credential is a configuration
+  // error. Never generate fixture media for a real project.
   //
   // Project-level choice (Project.imageProvider): "openai" skips Cloudflare
   // entirely so every image in the project shares one model's look, rather
@@ -186,7 +180,7 @@ export async function getImageProviders(
     : [[], []];
 
   if (cloudflareRows.length === 0 && openaiRows.length === 0) {
-    return [new MockImageProvider()];
+    throw new ProviderError("CREDENTIAL_UNAVAILABLE", "No real image provider is configured. Add an enabled OpenAI or Cloudflare Images credential.");
   }
 
   const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");

@@ -206,6 +206,10 @@ export async function getVideoProviders(
     rowsFor("hf_space"),
   ]);
 
+  if (falRows.length === 0 && replicateRows.length === 0 && hfSpaceRows.length === 0) {
+    throw new ProviderError("CREDENTIAL_UNAVAILABLE", "No real video provider is configured. Add an enabled fal, Replicate, or HF Space credential.");
+  }
+
   const falProviders = falRows.map((row) =>
     wrapCredential(row, "fal", {
       scheduler,
