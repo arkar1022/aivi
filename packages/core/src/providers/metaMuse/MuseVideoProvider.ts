@@ -6,34 +6,42 @@ import { VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER } from "../../media/sizes";
  * The outcome this adapter needs from Meta's Muse Video 2 HTTP call,
  * already decoded into app-level shape -- same seam style as
  * `FalClient`/`ReplicateClient`: the injected interface hides the raw HTTP
- * response (status code, body shape, any download step) so
- * `MuseVideoProvider.test.ts` can prove request shape (both the
- * with-image/animate call and the no-image/direct-from-prompt call) and
- * error classification against a hand-built fake, never a real network
- * call.
+ * job-create/poll/download sequence so `MuseVideoProvider.test.ts` can prove
+ * request shape (both the with-image/animate call and the no-image/direct-
+ * from-prompt call) and error classification against a hand-built fake,
+ * never a real network call.
  */
 export interface MuseVideoResult {
   video: Buffer;
-  seed?: number;
 }
 
 export interface MuseVideoClient {
-  generate(input: Record<string, unknown>): Promise<MuseVideoResult>;
+  generate(input: Record<string, unknown>, signal: AbortSignal): Promise<MuseVideoResult>;
 }
 
-// Assuming: Meta's Model API base + video endpoint path (`api.meta.ai/v1`
-// is confirmed by the spec's Constraints for the *image* endpoints only --
-// video/voice endpoint shapes are explicitly unconfirmed from public docs
-// and gated behind a logged-in dev.meta.ai account this builder has no
-// access to) · Risk: the real endpoint path or request-field names differ,
-// so `realClient` below 404s or 422s against the live API on first real
-// use · Verify by: reading the account's own Model API reference for Muse
-// Video 2 (dev.meta.ai/docs) before the first real (non-mocked) call, and
-// fixing only `realClient`'s path/body here -- the `VideoProvider`
-// interface contract and `MuseVideoClient` seam stay as planned.
+// Verified 2026-12-21 against the live API with the account's real
+// credential (meta-muse-provider plan, Follow-up spike -- not the
+// originally-assumed shape, which was a synchronous call matching the
+// image endpoint's envelope):
+// - the real endpoint is `POST /videos` (not `/videos/generations`, which
+//   404s/405s), and it is an **asynchronous job**: the response is
+//   `{ id, status: "queued", ... }`, not a finished video
+// - the job must be polled at `GET /videos/{id}` until `status` is
+//   `"completed"` (or `"failed"`), then the bytes fetched separately from
+//   `GET /videos/{id}/content` (raw `video/mp4` body, not a JSON envelope)
+// - accepted request fields are only `model`, `prompt`, `duration`,
+//   `ratio` (one of `"16:9" | "9:16" | "1:1"`), and `reference_images:
+//   [{ image_url: "data:<mime>;base64,..." }, ...]` -- confirmed live, in
+//   that exact shape; `size`, `image`, `images`, `steps`, `seed`, and
+//   `negative_prompt` are all rejected as unknown parameters
+// - there is no separate "animate this exact image" field: an existing
+//   still is passed the same way as any other reference, as one more entry
+//   in `reference_images`
 const DEFAULT_API_BASE = "https://api.meta.ai/v1";
 const DEFAULT_MODEL = "muse-video-2.0";
-const GENERATE_PATH = "/videos/generations";
+const CREATE_PATH = "/videos";
+const POLL_INTERVAL_MS = 4_000;
+const POLL_TIMEOUT_MS = 20 * 60_000;
 
 /**
  * Maps a non-2xx fetch `Response` to this project's normalised
@@ -57,48 +65,77 @@ function classifyHttpError(status: number): ProviderError {
   return new ProviderError("PROVIDER_UNAVAILABLE", "Meta Muse video request failed");
 }
 
+interface MuseVideoJob {
+  id: string;
+  status: "queued" | "in_progress" | "completed" | "failed" | string;
+  error?: { message?: string };
+}
+
 /**
  * Builds the real `MuseVideoClient`, constructed fresh per call from
- * `apiKey`/`apiBase` only. `apiKey` lives only in this closure's `Authorization`
- * header -- it is never stored on the returned object, logged, or placed in
- * a thrown error. The response shape (an OpenAI-Images-API-style
- * `data: [{ url } | { b64_json }]` envelope, matching the confirmed image
- * endpoint's convention -- see the "Assuming" note above for why this is
- * unverified for video specifically) is decoded into a plain `Buffer` so the
- * adapter never reasons about Meta's raw envelope.
+ * `apiKey`/`apiBase` only. `apiKey` lives only in this closure's
+ * `Authorization` header -- it is never stored on the returned object,
+ * logged, or placed in a thrown error. Creates the job, polls it to a
+ * terminal state (aborting the wait, not the already-billed job, if
+ * `signal` fires), then downloads the finished video's raw bytes.
  */
 function realClient(apiKey: string, apiBase: string): MuseVideoClient {
-  return {
-    async generate(input) {
-      const res = await fetch(`${apiBase}${GENERATE_PATH}`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(input),
-      });
+  const headers = { authorization: `Bearer ${apiKey}` };
+
+  async function createJob(input: Record<string, unknown>, signal: AbortSignal): Promise<MuseVideoJob> {
+    const res = await fetch(`${apiBase}${CREATE_PATH}`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal,
+    });
+    if (!res.ok) {
+      throw classifyHttpError(res.status);
+    }
+    return (await res.json()) as MuseVideoJob;
+  }
+
+  async function pollUntilDone(id: string, signal: AbortSignal): Promise<MuseVideoJob> {
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    while (true) {
+      const res = await fetch(`${apiBase}${CREATE_PATH}/${id}`, { headers, signal });
       if (!res.ok) {
         throw classifyHttpError(res.status);
       }
-      const body = (await res.json()) as { data?: { url?: string; b64_json?: string }[]; seed?: number };
-      const entry = body.data?.[0];
-      if (!entry) {
-        throw new ProviderError("OUTPUT_INVALID", "Meta Muse video response contained no output");
+      const job = (await res.json()) as MuseVideoJob;
+      if (job.status === "completed" || job.status === "failed") {
+        return job;
       }
-      let video: Buffer;
-      if (entry.b64_json) {
-        video = Buffer.from(entry.b64_json, "base64");
-      } else if (entry.url) {
-        const fileRes = await fetch(entry.url);
-        if (!fileRes.ok) {
-          throw new ProviderError("OUTPUT_INVALID", "Meta Muse video file download failed");
-        }
-        video = Buffer.from(await fileRes.arrayBuffer());
-      } else {
-        throw new ProviderError("OUTPUT_INVALID", "Meta Muse video response contained no video URL or data");
+      if (Date.now() > deadline) {
+        throw new ProviderError("PROVIDER_UNAVAILABLE", "Meta Muse video job did not finish in time");
       }
-      return { video, seed: body.seed };
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, POLL_INTERVAL_MS);
+        signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(new ProviderError("CANCELLED", "Meta Muse video request was cancelled"));
+        });
+      });
+    }
+  }
+
+  async function downloadContent(id: string, signal: AbortSignal): Promise<Buffer> {
+    const res = await fetch(`${apiBase}${CREATE_PATH}/${id}/content`, { headers, signal });
+    if (!res.ok) {
+      throw new ProviderError("OUTPUT_INVALID", "Meta Muse video content download failed");
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+
+  return {
+    async generate(input, signal) {
+      const created = await createJob(input, signal);
+      const finished = await pollUntilDone(created.id, signal);
+      if (finished.status !== "completed") {
+        throw new ProviderError("OUTPUT_INVALID", finished.error?.message ?? "Meta Muse video job failed");
+      }
+      const video = await downloadContent(created.id, signal);
+      return { video };
     },
   };
 }
@@ -109,9 +146,11 @@ function realClient(apiKey: string, apiBase: string): MuseVideoClient {
  * "muse"` (bypassing the fal/replicate/hf_space fallback ladder -- a user
  * choice per the spec's Non-goals, not folded into that ladder).
  *
- * `generate()` supports two call shapes:
- *  - `req.image` present: the normal path, animates that image (same
- *    request shape as `FalVideoProvider`/`ReplicateVideoProvider`).
+ * `generate()` supports two call shapes, both built on the one real
+ * `reference_images` field the live API actually has:
+ *  - `req.image` present: the normal path, animates that still by passing
+ *    it as one more `reference_images` entry (Muse has no separate
+ *    "animate this image" field) alongside any `req.refs`.
  *  - `req.image` absent: the Muse-motion path (spec Desired behavior §2),
  *    generating directly from `req.prompt` + `req.refs` (locked
  *    character/object reference images) + `req.durationSec`, with no
@@ -141,35 +180,38 @@ export class MuseVideoProvider implements VideoProvider {
 
   async generate(
     req: Parameters<VideoProvider["generate"]>[0],
-    _ctx: ProviderContext,
+    ctx: ProviderContext,
   ): ReturnType<VideoProvider["generate"]> {
     if (!req.image && (!req.refs || req.refs.length === 0)) {
       throw new ProviderError("BAD_INPUT", "Meta Muse video request needs either an image or a prompt + refs");
     }
 
+    const referenceImages: { image_url: string }[] = [];
+    if (req.image) {
+      referenceImages.push({ image_url: `data:application/octet-stream;base64,${req.image.toString("base64")}` });
+    }
+    for (const ref of req.refs ?? []) {
+      referenceImages.push({ image_url: `data:${ref.mime};base64,${ref.data.toString("base64")}` });
+    }
+
+    // `negative_prompt`, `steps`, and `seed` are all rejected as unknown
+    // parameters by the live API -- never sent. `ratio` defaults to 16:9
+    // only when the caller didn't supply `req.aspectRatio` (every current
+    // caller does, via `IMAGE_ASPECT_RATIO_BY_LAYOUT[project.layout]`).
     const input: Record<string, unknown> = {
       model: this.model,
       prompt: req.prompt,
-      negative_prompt: req.negativePrompt,
-      duration_seconds: req.durationSec,
-      steps: req.steps ?? 4,
-      seed: req.seed,
+      duration: req.durationSec,
+      ratio: req.aspectRatio ?? "16:9",
+      reference_images: referenceImages,
     };
-    if (req.image) {
-      input.image = `data:application/octet-stream;base64,${req.image.toString("base64")}`;
-    } else {
-      input.reference_images = (req.refs ?? []).map((ref) => ({
-        label: ref.label,
-        kind: ref.kind,
-        data: `data:${ref.mime};base64,${ref.data.toString("base64")}`,
-      }));
-    }
 
     let result: MuseVideoResult;
     try {
-      result = await this.client.generate(input);
+      result = await this.client.generate(input, ctx.signal);
     } catch (err) {
       if (err instanceof ProviderError) throw err;
+      if (ctx.signal.aborted) throw new ProviderError("CANCELLED", "Meta Muse video request was cancelled");
       throw new ProviderError("PROVIDER_UNAVAILABLE", "Meta Muse video request failed");
     }
 
@@ -179,7 +221,7 @@ export class MuseVideoProvider implements VideoProvider {
 
     return {
       video: result.video,
-      seed: result.seed ?? req.seed,
+      seed: req.seed,
       meta: { model: this.model, mode: req.image ? "animate" : "direct" },
     };
   }

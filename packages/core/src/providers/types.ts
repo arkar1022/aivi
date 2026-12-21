@@ -57,6 +57,13 @@ export interface VideoProvider {
       refs?: { label: string; mime: string; data: Buffer; kind?: "character" | "object" }[];
       steps?: number;
       seed?: number;
+      // Optional: the project's target aspect ratio (mirrors
+      // `ImageProvider.generate`'s `aspectRatio`). Every other
+      // `VideoProvider` derives aspect from `req.image` itself and ignores
+      // this; Meta Muse's `MUSE_DIRECT` path has no image to derive it
+      // from, so it needs this explicitly (confirmed live: Muse's `/videos`
+      // endpoint requires a `ratio` request parameter).
+      aspectRatio?: "16:9" | "9:16" | "1:1";
     },
     ctx: ProviderContext,
   ): Promise<{ video: Buffer; seed?: number; meta: Record<string, unknown>; costUsd?: number }>;

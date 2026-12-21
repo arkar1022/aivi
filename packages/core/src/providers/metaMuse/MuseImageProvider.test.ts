@@ -32,38 +32,38 @@ describe("MuseImageProvider", () => {
       aspectRatio: "9:16" as const,
     };
 
-    it("sends prompt/model/size and attaches refs as data-URI strings via the image argument", async () => {
-      const generate = vi.fn().mockResolvedValue({ image: Buffer.from("image-bytes"), seed: 7 });
-      const provider = new MuseImageProvider({ apiKey: "unused", model: "muse-image", client: { generate } });
+    it("sends prompt/model/size and attaches refs as image_url data-URIs under images, never seed", async () => {
+      const generate = vi.fn().mockResolvedValue({ image: Buffer.from("image-bytes") });
+      const provider = new MuseImageProvider({ apiKey: "unused", model: "muse-image-2.0", client: { generate } });
 
       const result = await provider.generate({ ...req, seed: 42 }, ctx);
 
       expect(generate).toHaveBeenCalledTimes(1);
       const input = generate.mock.calls[0]![0] as Record<string, unknown>;
       expect(input).toMatchObject({
-        model: "muse-image",
+        model: "muse-image-2.0",
         prompt: req.prompt,
         size: "1024x1536",
-        seed: 42,
       });
-      const image = input.image as string[];
-      expect(image).toHaveLength(2);
-      expect(image[0]).toBe(`data:image/png;base64,${req.refs[0]!.data.toString("base64")}`);
-      expect(image[1]).toBe(`data:image/png;base64,${req.refs[1]!.data.toString("base64")}`);
+      expect(input.seed).toBeUndefined();
+      const images = input.images as { image_url: string }[];
+      expect(images).toHaveLength(2);
+      expect(images[0]!.image_url).toBe(`data:image/png;base64,${req.refs[0]!.data.toString("base64")}`);
+      expect(images[1]!.image_url).toBe(`data:image/png;base64,${req.refs[1]!.data.toString("base64")}`);
 
       expect(result.image).toEqual(Buffer.from("image-bytes"));
       expect(result.mime).toBe("image/png");
-      expect(result.meta).toMatchObject({ model: "muse-image", seed: 7 });
+      expect(result.meta).toMatchObject({ model: "muse-image-2.0", seed: 42 });
     });
   });
 
   describe("with no reference images", () => {
-    it("sends an empty image array and maps aspectRatio to size for 16:9 and 1:1", async () => {
+    it("omits the images field entirely (routing realClient to /images/generations) and maps aspectRatio to size", async () => {
       const generate = vi.fn().mockResolvedValue({ image: Buffer.from("image-bytes") });
       const provider = new MuseImageProvider({ apiKey: "unused", client: { generate } });
 
       await provider.generate({ prompt: "character sheet prompt", refs: [], aspectRatio: "16:9" }, ctx);
-      expect((generate.mock.calls[0]![0] as Record<string, unknown>).image).toEqual([]);
+      expect((generate.mock.calls[0]![0] as Record<string, unknown>).images).toBeUndefined();
       expect((generate.mock.calls[0]![0] as Record<string, unknown>).size).toBe("1536x1024");
 
       await provider.generate({ prompt: "character sheet prompt", refs: [], aspectRatio: "1:1" }, ctx);
@@ -71,7 +71,7 @@ describe("MuseImageProvider", () => {
     });
   });
 
-  it("falls back to req.seed in the result when the client returns no seed", async () => {
+  it("echoes req.seed in the result meta, since the API never returns one", async () => {
     const generate = vi.fn().mockResolvedValue({ image: Buffer.from("i") });
     const provider = new MuseImageProvider({ apiKey: "unused", client: { generate } });
 

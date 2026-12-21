@@ -3,7 +3,7 @@ import { z } from "zod";
 import { S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
 import type { CameraMove, ProviderContext } from "@storyreel/core";
-import { PROVIDER_CLIP_MAX_SEC, ProviderError, VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER, renderKenBurns, probeVideo } from "@storyreel/core";
+import { PROVIDER_CLIP_MAX_SEC, ProviderError, VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER, IMAGE_ASPECT_RATIO_BY_LAYOUT, renderKenBurns, probeVideo } from "@storyreel/core";
 // Deep subpath import, not the package root -- same precedent as
 // sceneImage.ts's own `runWithProviders` import (not yet re-exported from
 // `@storyreel/core`'s package root; adding that export is outside this
@@ -409,10 +409,11 @@ export async function processVideoClip(
             sleep: deps.sleep,
             call: (provider) => {
               usedProviderId = provider.id;
+              const aspectRatio = IMAGE_ASPECT_RATIO_BY_LAYOUT[project.layout];
               return provider.generate(
                 isMuseDirect
-                  ? { prompt, negativePrompt, durationSec: subClip.durationSec, refs: museRefs, steps: DEFAULT_STEPS }
-                  : { image: imageBytes, prompt, negativePrompt, durationSec: subClip.durationSec, steps: DEFAULT_STEPS },
+                  ? { prompt, negativePrompt, durationSec: subClip.durationSec, refs: museRefs, steps: DEFAULT_STEPS, aspectRatio }
+                  : { image: imageBytes, prompt, negativePrompt, durationSec: subClip.durationSec, steps: DEFAULT_STEPS, aspectRatio },
                 providerContext(),
               );
             },

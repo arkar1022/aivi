@@ -12,28 +12,33 @@ import { ProviderError } from "../ProviderError";
 export interface MuseImageResult {
   image: Buffer;
   mime?: string;
-  seed?: number;
 }
 
 export interface MuseImageClient {
   generate(input: Record<string, unknown>, signal: AbortSignal): Promise<MuseImageResult>;
 }
 
-// Assuming: the spec's Constraints confirm Meta's Model API base
-// (`api.meta.ai/v1`) and the image endpoint path (`/images/edits`,
-// OpenAI-Images-API-compatible, reference images via the `image` argument),
-// but not the exact body encoding (multipart vs JSON data-URIs) -- following
-// `MuseVideoProvider.ts`'s same-package precedent of a JSON body with
-// `data:<mime>;base64,...` image strings, since that is the one other Muse
-// adapter already built against this same account · Risk: the real endpoint
-// expects multipart/form-data instead, so `realClient` below 422s on first
-// real use · Verify by: reading the account's own Model API reference for
-// Muse Image before the first real (non-mocked) call, and fixing only
-// `realClient`'s body encoding here -- the `ImageProvider` interface
-// contract and `MuseImageClient` seam stay as planned.
+// Verified 2026-12-21 against the live API with the account's real
+// credential (meta-muse-provider plan, Follow-up spike -- not the
+// originally-assumed shape):
+// - the model id is `muse-image-2.0`, not `muse-image`
+// - with reference images: `POST /images/edits`, JSON body with
+//   `images: [{ image_url: "data:<mime>;base64,..." }, ...]` -- NOT a flat
+//   `image: [...]` array of data-URI strings, which the live server
+//   rejects with "`image` is only supported for multipart/form-data... for
+//   JSON requests, use `images` with items containing `image_url` or
+//   `file_id`."
+// - with no reference images: `/images/edits` 400s on an empty `images`
+//   array ("must be >= 1"); the text-to-image call must go to
+//   `POST /images/generations` instead, with no `images` field at all
+// - `seed` is not an accepted request parameter on either endpoint
+//   (`unknown parameter \`seed\``) -- never send it
+// - the response is `{ data: [{ b64_json }], output_format, ... }`; there
+//   is no response `seed` field on either endpoint
 const DEFAULT_API_BASE = "https://api.meta.ai/v1";
-const DEFAULT_MODEL = "muse-image";
+const DEFAULT_MODEL = "muse-image-2.0";
 const EDIT_PATH = "/images/edits";
+const GENERATE_PATH = "/images/generations";
 
 /**
  * Maps a non-2xx fetch `Response` to this project's normalised
@@ -67,15 +72,19 @@ function outputSize(aspectRatio: "16:9" | "9:16" | "1:1"): "1536x1024" | "1024x1
  * Builds the real `MuseImageClient`, constructed fresh per call from
  * `apiKey`/`apiBase` only. `apiKey` lives only in this closure's
  * `Authorization` header -- it is never stored on the returned object,
- * logged, or placed in a thrown error. The response shape (an
- * OpenAI-Images-API-style `data: [{ url } | { b64_json }]` envelope) is
- * decoded into a plain `Buffer` so the adapter never reasons about Meta's
- * raw envelope -- mirrors `MuseVideoProvider.ts`'s `realClient`.
+ * logged, or placed in a thrown error. Dispatches to `/images/edits` when
+ * `input.images` is present (reference images supplied) and
+ * `/images/generations` otherwise (confirmed live: an empty `images` array
+ * on `/images/edits` 400s). The response -- confirmed live, both endpoints
+ * -- is `{ data: [{ b64_json }], output_format, ... }`, decoded into a
+ * plain `Buffer` + mime so the adapter never reasons about Meta's raw
+ * envelope.
  */
 function realClient(apiKey: string, apiBase: string): MuseImageClient {
   return {
     async generate(input, signal) {
-      const res = await fetch(`${apiBase}${EDIT_PATH}`, {
+      const path = Array.isArray(input.images) ? EDIT_PATH : GENERATE_PATH;
+      const res = await fetch(`${apiBase}${path}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -87,7 +96,7 @@ function realClient(apiKey: string, apiBase: string): MuseImageClient {
       if (!res.ok) {
         throw classifyHttpError(res.status);
       }
-      const body = (await res.json()) as { data?: { url?: string; b64_json?: string }[]; seed?: number };
+      const body = (await res.json()) as { data?: { url?: string; b64_json?: string }[]; output_format?: string };
       const entry = body.data?.[0];
       if (!entry) {
         throw new ProviderError("OUTPUT_INVALID", "Meta Muse image response contained no output");
@@ -104,7 +113,7 @@ function realClient(apiKey: string, apiBase: string): MuseImageClient {
       } else {
         throw new ProviderError("OUTPUT_INVALID", "Meta Muse image response contained no image URL or data");
       }
-      return { image, seed: body.seed };
+      return { image, mime: body.output_format ? `image/${body.output_format}` : undefined };
     },
   };
 }
@@ -115,12 +124,10 @@ function realClient(apiKey: string, apiBase: string): MuseImageClient {
  * (bypassing the cloudflare/openai fallback ladder entirely -- a user
  * choice per the spec's Non-goals, not folded into that ladder).
  *
- * `generate()` calls `POST /images/edits` (OpenAI-Images-API-compatible)
- * with `req.refs` passed as the `image` argument (each ref encoded as a
- * `data:<mime>;base64,...` string, labelled the same way
- * `MuseVideoProvider.ts`'s direct-from-prompt path labels its own
- * `reference_images`) and `req.prompt` as the edit instruction. With no
- * refs, `image` is an empty array -- the bare prompt-only form.
+ * `generate()` calls `POST /images/edits` when `req.refs` is non-empty
+ * (each ref encoded as `{ image_url: "data:<mime>;base64,..." }` under
+ * `images`) or `POST /images/generations` when there are no refs at all --
+ * confirmed live against the real API (see `realClient` above).
  *
  * `apiKey` is passed only to the constructor and never stored, logged, or
  * placed in a thrown error -- same discipline as `MuseVideoProvider`.
@@ -147,9 +154,17 @@ export class MuseImageProvider implements ImageProvider {
       model: this.model,
       prompt: req.prompt,
       size: outputSize(req.aspectRatio),
-      seed: req.seed,
-      image: req.refs.map((ref) => `data:${ref.mime};base64,${ref.data.toString("base64")}`),
     };
+    // `seed` is not an accepted parameter on either endpoint (confirmed
+    // live: "unknown parameter `seed`") -- never sent in the request.
+    // An empty `images` array 400s on /images/edits ("must be >= 1"), so
+    // the field is omitted entirely when there are no refs, which is what
+    // routes `realClient` to /images/generations instead.
+    if (req.refs.length > 0) {
+      input.images = req.refs.map((ref) => ({
+        image_url: `data:${ref.mime};base64,${ref.data.toString("base64")}`,
+      }));
+    }
 
     let result: MuseImageResult;
     try {
@@ -167,7 +182,7 @@ export class MuseImageProvider implements ImageProvider {
     return {
       image: result.image,
       mime: result.mime ?? "image/png",
-      meta: { model: this.model, seed: result.seed ?? req.seed },
+      meta: { model: this.model, seed: req.seed },
     };
   }
 }
