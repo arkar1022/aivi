@@ -9,6 +9,13 @@ import { RedisPublisher } from "../lib/redisPubSub";
 import { createS3Client, putObject, s3Bucket } from "../lib/s3";
 import { videoClipPayloadSchema, processVideoClip } from "./videoClip";
 
+// Pass-through wrapper so the fallback test can read the options the
+// processor hands `renderKenBurns` (the real render still runs).
+vi.mock("@storyreel/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@storyreel/core")>();
+  return { ...actual, renderKenBurns: vi.fn(actual.renderKenBurns) };
+});
+
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 
 // Local dev values matching infra/docker-compose.yml's `minio` service --
@@ -186,6 +193,9 @@ describe("processVideoClip", () => {
 
   it("falls back to Ken Burns when every provider in the ladder is exhausted, re-probed duration matches the scene", async () => {
     const { sceneId, subClipId } = await seedSceneWithProcessedImage(1);
+    // The sub-clip's own camera differs from the scene's legacy column, so
+    // the fallback must follow the sub-clip.
+    await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { camera: "tilt_down" } });
     const jobId = randomUUID();
     await prisma.job.create({
       data: {
@@ -218,6 +228,10 @@ describe("processVideoClip", () => {
       expect(result.skipped).toBe(false);
       expect(result.source).toBe("FALLBACK");
       expect(result.assetId).toBeDefined();
+      expect(vi.mocked(renderKenBurns).mock.calls.at(-1)?.[1]).toMatchObject({
+        durationSec: SCENE_DURATION_SEC,
+        camera: "tilt_down",
+      });
 
       const asset = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
       expect(asset.kind).toBe("CLIP");

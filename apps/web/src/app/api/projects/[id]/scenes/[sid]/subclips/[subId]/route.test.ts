@@ -70,9 +70,15 @@ describe("scene subclip routes", () => {
 
   it("requires ownership and the scene/subclip pair", async () => {
     mockAuth.mockResolvedValueOnce(null as never);
-    expect((await PATCH(request("/", { camera: "close" }, "PATCH"), params())).status).toBe(401);
-    expect((await PATCH(request("/", { camera: "close" }, "PATCH"), params(otherSubId))).status).toBe(404);
+    expect((await PATCH(request("/", { camera: "pan_left" }, "PATCH"), params())).status).toBe(401);
+    expect((await PATCH(request("/", { camera: "pan_left" }, "PATCH"), params(otherSubId))).status).toBe(404);
     expect((await selectClip(request("/", { assetId: "x" }), params(sharedId, otherProjectId))).status).toBe(404);
+  });
+
+  it("rejects a camera outside the camera-move enum", async () => {
+    const res = await PATCH(request("/", { camera: "wide" }, "PATCH"), params());
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("VALIDATION_ERROR");
   });
 
   it("stales only the edited subclip and clears the EDL", async () => {

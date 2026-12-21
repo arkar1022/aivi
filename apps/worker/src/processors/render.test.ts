@@ -377,6 +377,23 @@ describe("rebuildSubtitlesFromScenes", () => {
     ]);
   });
 
+  it("v4 EDL: a scene skipped at assembly gets no cue and does not shift later scenes", () => {
+    const video = [
+      clip("v-scene-1-1", 0, 4, { group: "scene-1" }),
+      clip("v-scene-3-1", 4, 3, { group: "scene-3" }),
+      clip("v-scene-3-2", 7, 2, { group: "scene-3" }),
+    ];
+    const cues = rebuildSubtitlesFromScenes(video, [
+      { index: 1, voiceover: "Scene one." },
+      { index: 2, voiceover: "Scene two." },
+      { index: 3, voiceover: "Scene three." },
+    ]);
+    expect(cues).toEqual([
+      { id: "s-scene-1", start: 0, end: 4, text: "Scene one.", style: "default" },
+      { id: "s-scene-3", start: 4, end: 9, text: "Scene three.", style: "default" },
+    ]);
+  });
+
   it("v3 EDL (no group): every video entry is its own scene, 1:1 by order", () => {
     const video = [clip("v1", 0, 2), clip("v2", 2, 3, { speed: 0.5 }), clip("v3", 8, 1)];
     const cues = rebuildSubtitlesFromScenes(video, [

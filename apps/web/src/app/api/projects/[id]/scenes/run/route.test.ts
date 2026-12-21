@@ -201,4 +201,33 @@ describe("POST /api/projects/:id/scenes/run", () => {
     expect((await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: ids[0] } })).clipStatus).toBe("SUCCEEDED");
     expect((await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: ids[2] } })).clipStatus).toBe("SUCCEEDED");
   });
+
+  it("fallbackOnly with zero fallback subclips queues nothing and keeps the saved EDL", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    await prisma.job.updateMany({ where: { projectId: { in: projectIds }, status: { in: ["QUEUED", "RUNNING"] } }, data: { status: "SUCCEEDED" } });
+    const projectId = await createProjectWithScene(null);
+    const savedEdl = { version: 4, marker: "user-timeline" };
+    await prisma.project.update({ where: { id: projectId }, data: { edl: savedEdl } });
+    const scene = await prisma.scene.findFirstOrThrow({ where: { projectId } });
+    const subClipId = randomUUID();
+    await prisma.sceneSubClip.create({ data: {
+      id: subClipId, sceneId: scene.id, order: 1, durationSec: 5,
+      motionPrompt: "pan", camera: "pan_left", imageSource: "SCENE_IMAGE", clipStatus: "SUCCEEDED",
+    } });
+    const assetId = randomUUID();
+    await prisma.asset.create({ data: {
+      id: assetId, projectId, sceneId: scene.id, subClipId, kind: "CLIP",
+      source: "GENERATED", storageKey: `clip-${assetId}.mp4`, mime: "video/mp4",
+      inputHash: randomUUID(), params: {}, version: 1,
+    } });
+    await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { selectedClipId: assetId } });
+
+    const res = await runRoute(makeRequest(projectId, { stages: ["clip"], force: true, fallbackOnly: true }), {
+      params: Promise.resolve({ id: projectId }),
+    });
+    expect(res.status).toBe(202);
+    expect((await res.json()).queuedCount).toBe(0);
+    expect(await prisma.job.count({ where: { projectId, type: "VIDEO_CLIP" } })).toBe(0);
+    expect((await prisma.project.findUniqueOrThrow({ where: { id: projectId } })).edl).toEqual(savedEdl);
+  });
 });

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
-import type { ProviderContext } from "@storyreel/core";
+import type { CameraMove, ProviderContext } from "@storyreel/core";
 import { PROVIDER_CLIP_MAX_SEC, ProviderError, VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER, renderKenBurns, probeVideo } from "@storyreel/core";
 // Deep subpath import, not the package root -- same precedent as
 // sceneImage.ts's own `runWithProviders` import (not yet re-exported from
@@ -187,7 +187,7 @@ export async function processVideoClip(
       // Same completion-shaped skip as sceneImage.ts's CHARACTER_NOT_LOCKED
       // path -- without this, Job.status would stay "RUNNING" forever.
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
-      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId });
+      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId, subClipId });
       return { deduped: false, skipped: true };
     }
 
@@ -196,7 +196,7 @@ export async function processVideoClip(
       await safeAppendJobEvent(prisma, { jobId, level: "warn", message: missingImageMessage });
       await prisma.sceneSubClip.update({ where: { id: subClipId }, data: { clipStatus: "PENDING" } });
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
-      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId });
+      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SKIPPED", sceneId, subClipId });
       return { deduped: false, skipped: true };
     }
 
@@ -240,7 +240,7 @@ export async function processVideoClip(
         },
       });
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
-      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SUCCEEDED", sceneId });
+      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SUCCEEDED", sceneId, subClipId });
       return { assetId: existingAsset.id, deduped: true, skipped: false, source: existingAsset.source as "GENERATED" | "FALLBACK" };
     }
 
@@ -314,7 +314,12 @@ export async function processVideoClip(
               message: "VIDEO_PROVIDERS_EXHAUSTED",
               data: { errorCode: err.code, retryAt: retryAt?.toISOString() ?? null },
             });
-            const video = await renderKenBurns(imageBytes, { durationSec: subClip.durationSec, width, height });
+            const video = await renderKenBurns(imageBytes, {
+              durationSec: subClip.durationSec,
+              width,
+              height,
+              camera: subClip.camera as CameraMove,
+            });
             return { video, source: "FALLBACK", meta: {}, providerId: "ken_burns", ...(retryAt ? { retryAt } : {}) };
           }
           throw err;
@@ -414,7 +419,7 @@ export async function processVideoClip(
       data: { assetId: clipAsset.id, source: attempt.source, provider: usedProvider },
     });
     await updateJobStatus(prisma, { jobId, status: "SUCCEEDED", provider: usedProvider, credentialId: usedCredentialId });
-    await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SUCCEEDED", sceneId });
+    await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "SUCCEEDED", sceneId, subClipId });
 
     return {
       assetId: clipAsset.id,
@@ -443,7 +448,7 @@ export async function processVideoClip(
     }
 
     try {
-      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "FAILED", sceneId, errorCode, errorMessage, retryAfterSec });
+      await publisher.publishJobProgress({ projectId, type: "VIDEO_CLIP", status: "FAILED", sceneId, subClipId, errorCode, errorMessage, retryAfterSec });
     } catch (publishErr) {
       logger.error({ jobId, projectId, sceneId, err: publishErr }, "FAILED progress publish failed");
     }

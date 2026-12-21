@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { cameraMoveSchema } from "@storyreel/core";
 import { Prisma, prisma } from "@storyreel/db";
 import { auth } from "../../../../../../../../auth";
 import { requireProjectOwner } from "../../../../../../../../lib/requireProjectAccess";
 
 const bodySchema = z.object({
   motionPrompt: z.string().min(1).optional(),
-  camera: z.string().min(1).optional(),
+  camera: cameraMoveSchema.optional(),
   imagePrompt: z.string().min(1).optional(),
 }).strict();
 

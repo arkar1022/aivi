@@ -652,6 +652,18 @@ describe("processZip", () => {
         imageFile: "scenes/001/image-2.png",
       },
     ]);
+
+    // Motion and camera come from each sub-clip, never the deprecated Scene columns.
+    const prompts = JSON.parse(entriesC.get(`${dir}/prompts.json`)!.toString("utf-8"));
+    expect(prompts).not.toHaveProperty("motionPrompt");
+    expect(prompts).not.toHaveProperty("camera");
+    expect(prompts.subClips).toEqual([
+      { order: 1, motionPrompt: "m1", camera: "pan_left", imageSource: "SCENE_IMAGE" },
+      { order: 2, motionPrompt: "m2", camera: "push_in", imageSource: "FRESH" },
+    ]);
+    const scriptEn = entriesC.get(`${prefix}/story/script_en_prompts.txt`)!.toString("utf-8");
+    expect(scriptEn).toContain("Sub-clip 1: m1 (pan_left)\nSub-clip 2: m2 (push_in)\n");
+    expect(scriptEn).not.toContain("Motion:");
   });
 
   // M8 Hardening fix-track-end finding 3: zip.ts must pass errorCode to

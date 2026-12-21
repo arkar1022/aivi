@@ -15,12 +15,14 @@ import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess"
  * another project 404s the same as an unowned project would.
  *
  * Per ARCHITECTURE.md §5's staleness rule, narration edits stale and
- * deselect audio; image prompt edits stale image + clip; motion/camera edits
- * stale clips. Existing asset rows remain as reusable takes, while the EDL
- * is cleared so export cannot silently use media that no longer matches.
+ * deselect audio; image prompt edits stale image + shared-image clips.
+ * Motion/camera live on sub-clips and are edited via
+ * `subclips/[subId]/route.ts`. Existing asset rows remain as reusable takes,
+ * while the EDL is cleared so export cannot silently use media that no
+ * longer matches.
  */
 const patchBodySchema = sceneSchema
-  .pick({ voiceover: true, imagePrompt: true, motionPrompt: true, camera: true, onScreenText: true })
+  .pick({ voiceover: true, imagePrompt: true, onScreenText: true })
   .partial();
 
 export async function PATCH(
@@ -45,14 +47,12 @@ export async function PATCH(
 
   const current = await prisma.scene.findFirst({
     where: { id: sceneId, projectId },
-    select: { voiceover: true, imagePrompt: true, motionPrompt: true, camera: true },
+    select: { voiceover: true, imagePrompt: true },
   });
   if (!current) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
 
   const voiceChanged = parsed.data.voiceover !== undefined && parsed.data.voiceover !== current.voiceover;
   const imageChanged = parsed.data.imagePrompt !== undefined && parsed.data.imagePrompt !== current.imagePrompt;
-  const motionChanged = (parsed.data.motionPrompt !== undefined && parsed.data.motionPrompt !== current.motionPrompt) ||
-    (parsed.data.camera !== undefined && parsed.data.camera !== current.camera);
 
   try {
     const scene = await prisma.$transaction(async (tx) => {
@@ -62,7 +62,6 @@ export async function PATCH(
           ...parsed.data,
           ...(voiceChanged ? { audioStatus: "STALE", selectedAudioId: null } : {}),
           ...(imageChanged ? { imageStatus: "STALE", selectedImageId: null, clipStatus: "STALE", selectedClipId: null } : {}),
-          ...(motionChanged && !imageChanged ? { clipStatus: "STALE", selectedClipId: null } : {}),
         },
       });
       if (imageChanged) {
@@ -71,7 +70,7 @@ export async function PATCH(
           data: { clipStatus: "STALE", selectedClipId: null },
         });
       }
-      if (voiceChanged || imageChanged || motionChanged) {
+      if (voiceChanged || imageChanged) {
         await tx.project.update({ where: { id: projectId }, data: { edl: Prisma.DbNull } });
       }
       return updated;

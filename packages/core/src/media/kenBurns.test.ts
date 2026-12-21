@@ -57,6 +57,11 @@ describe("renderKenBurns", () => {
     expect(new Set(all).size).toBe(all.length);
   });
 
+  it("falls back to the push-in expression for an unrecognized camera string", () => {
+    const f = (camera: CameraMove) => buildKenBurnsFilter({ durationSec: 2, width: 128, height: 96, camera });
+    expect(f("wide" as CameraMove)).toBe(f("slow_push_in"));
+  });
+
   it("slow_pull_out renders a first frame more zoomed-in than the last", async () => {
     // White centre square on black: zoomed in → the square fills more of the frame.
     const square = await sharp({

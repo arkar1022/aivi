@@ -117,7 +117,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       .filter((subClip) => subClip.selectedClipId && fallbackAssetIds.has(subClip.selectedClipId))
       .map((subClip) => subClip.id)));
   }
-  if (force) {
+  // A fallbackOnly run that finds no fallback sub-clips queues nothing, so it
+  // must not wipe the user's saved timeline.
+  if (force && (!parsed.data.fallbackOnly || (fallbackIds && fallbackIds.size > 0))) {
     await prisma.project.update({ where: { id: projectId }, data: { edl: Prisma.DbNull } });
   }
   const sceneImageQueue = stages.includes("image") ? getSceneImageQueue() : undefined;

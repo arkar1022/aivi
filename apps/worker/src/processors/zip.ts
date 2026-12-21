@@ -191,7 +191,8 @@ function parseSceneSrt(content: string): { start: number; end: number; text: str
  * (no such field exists on `Project.story`, see `storyPlan.ts`): the former
  * is every `Scene.voiceover` concatenated in `index` order, one
  * scene-numbered block per scene; the latter is every scene's
- * `imagePrompt`+`motionPrompt` concatenated the same way (both written in
+ * `imagePrompt` plus one line per sub-clip's `motionPrompt`/`camera`,
+ * concatenated the same way (both written in
  * English per this project's established seeded-scene convention).
  *
  * `subtitles/full.srt`/`full.ass` prefer `Project.edl`'s `subtitle` track
@@ -296,7 +297,10 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
     const scriptEnPrompts = scenes
       .map(
         (s) =>
-          `--- Scene ${sceneDirName(s.index)} ---\nImage: ${s.imagePrompt}\nMotion: ${s.motionPrompt}\n`,
+          `--- Scene ${sceneDirName(s.index)} ---\nImage: ${s.imagePrompt}\n` +
+          s.subClips
+            .map((subClip) => `Sub-clip ${subClip.order}: ${subClip.motionPrompt} (${subClip.camera})\n`)
+            .join(""),
       )
       .join("\n");
     append("story/script_en_prompts.txt", scriptEnPrompts);
@@ -418,9 +422,13 @@ export async function processZip(payload: ZipPayload, deps: ZipDeps): Promise<Pr
         JSON.stringify(
           {
             imagePrompt: scene.imagePrompt,
-            motionPrompt: scene.motionPrompt,
-            camera: scene.camera,
             voiceover: scene.voiceover,
+            subClips: scene.subClips.map((subClip) => ({
+              order: subClip.order,
+              motionPrompt: subClip.motionPrompt,
+              camera: subClip.camera,
+              imageSource: subClip.imageSource,
+            })),
           },
           null,
           2,

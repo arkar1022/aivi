@@ -53,6 +53,9 @@ export function buildKenBurnsFilter(opts: KenBurnsOptions): string {
     case "slow_push_in":
     case "static":
     case "orbit_slight":
+    // SceneSubClip.camera is a free DB string, so a legacy or bad value can
+    // reach here despite the type; fall back to the safest move, a push-in.
+    default:
       return `zoompan=z='min(zoom+${step},1.1)':${tail}`;
   }
 }

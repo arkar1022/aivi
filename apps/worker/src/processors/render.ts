@@ -39,23 +39,31 @@ export interface ProcessRenderResult {
  * subtitle track. Video entries are folded into per-scene windows by `group`:
  * a v4 EDL emits one entry per sub-clip, contiguous and sharing
  * `group: "scene-<index>"`; a v3 EDL has no `group`, so each entry is its own
- * window (1:1 with scenes, by order). Windows line up with `scenes` (index asc).
+ * window (1:1 with scenes, by order).
+ *
+ * A scene claims the window whose `group` is its own `scene-<index>`, so a
+ * scene that assembly skipped (no group in `video`) gets no cue and cannot
+ * shift later scenes. Scenes with no grouped window are paired by order with
+ * the ungrouped windows -- for a v3 EDL that is today's positional pairing.
  */
 export function rebuildSubtitlesFromScenes(
   video: EdlVideoClip[],
   scenes: { index: number; voiceover: string | null }[],
 ): EdlSubtitleCue[] {
-  const windows: { start: number; totalDurationSec: number }[] = [];
+  const windows: { group: string | undefined; start: number; totalDurationSec: number }[] = [];
   let previousGroup: string | undefined;
   for (const [i, entry] of video.entries()) {
     if (i === 0 || entry.group === undefined || entry.group !== previousGroup) {
-      windows.push({ start: entry.start, totalDurationSec: 0 });
+      windows.push({ group: entry.group, start: entry.start, totalDurationSec: 0 });
     }
     previousGroup = entry.group;
     windows[windows.length - 1]!.totalDurationSec += (entry.out - entry.in) / entry.speed + (entry.freezeTailSec ?? 0);
   }
-  return scenes.flatMap((scene, i) => {
-    const window = windows[i];
+  const ungrouped = windows.filter((w) => w.group === undefined);
+  let nextUngrouped = 0;
+  return scenes.flatMap((scene) => {
+    const window =
+      windows.find((w) => w.group === `scene-${scene.index}`) ?? ungrouped[nextUngrouped++];
     if (!window || !scene.voiceover?.trim()) return [];
     return [
       {

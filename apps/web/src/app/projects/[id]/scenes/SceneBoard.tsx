@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { scriptStyleSchema } from "@storyreel/core/src/schemas/scriptStyle";
 import type { ScriptStyleId } from "@storyreel/core/src/schemas/scriptStyle";
+// Deep path like the imports above: the package root pulls in node-only modules.
+import { rollupClipStatus } from "@storyreel/core/src/pipeline/sceneTiming";
 import { describeApiError, describeProviderFailure, type ApiErrorDetails } from "../../../../lib/userFacingErrors";
 import { ScriptStylePicker } from "../../../ScriptStylePicker";
 
@@ -983,7 +985,7 @@ export function SceneBoard({ projectId, initialStatus, initialScenes, allCharact
                       <span className="scene-sidenav-dots">
                         <span className={`status-dot ${statusDotClass(scene.imageStatus)}`} title={`Image: ${scene.imageStatus ?? "PENDING"}`} />
                         <span className={`status-dot ${statusDotClass(scene.audioStatus)}`} title={`Voiceover: ${scene.audioStatus ?? "PENDING"}`} />
-                        <span className={`status-dot ${statusDotClass(scene.subClips?.every((subClip) => subClip.clipStatus === "SUCCEEDED") ? "SUCCEEDED" : scene.subClips?.some((subClip) => subClip.clipStatus === "FAILED") ? "FAILED" : "PENDING")}`} title={`Motion clips: ${scene.subClips?.filter((subClip) => subClip.clipStatus === "SUCCEEDED").length ?? 0}/${scene.subClips?.length ?? 0}`} />
+                        <span className={`status-dot ${statusDotClass(rollupClipStatus(scene.subClips ?? []))}`} title={`Motion clips: ${scene.subClips?.filter((subClip) => subClip.clipStatus === "SUCCEEDED").length ?? 0}/${scene.subClips?.length ?? 0}`} />
                       </span>
                     </a>
                   </li>
@@ -1365,7 +1367,7 @@ function SceneCardItem({
       <div className="scene-stage-grid">
         <StageStatus label="Illustration" status={scene.imageStatus} waiting={retrying || uploading} />
         <StageStatus label="Burmese voiceover" status={scene.audioStatus} waiting={audioGenerating || audioRetrying || audioUploading} />
-        <StageStatus label="Motion clips" status={scene.subClips?.every((subClip) => subClip.clipStatus === "SUCCEEDED") ? "SUCCEEDED" : scene.subClips?.some((subClip) => subClip.clipStatus === "FAILED") ? "FAILED" : "PENDING"} />
+        <StageStatus label="Motion clips" status={rollupClipStatus(scene.subClips ?? [])} />
       </div>
       {scene.imageStatus === "FAILED" && scene.imageErrorMessage && (
         <StageError stage="image" code={scene.imageErrorCode} message={scene.imageErrorMessage} retryAfterSec={scene.imageRetryAfterSec ?? undefined} />
@@ -1596,7 +1598,7 @@ function SubClipPanel({ projectId, scene, subClip, onError, onRateLimitCountdown
   return (
     <li className="scene-card">
       <header className="scene-card-header">
-        <div><p className="eyebrow">Clip {subClip.order + 1}</p><h4>{subClip.durationSec} seconds · {subClip.camera.replaceAll("_", " ")}</h4></div>
+        <div><p className="eyebrow">Clip {subClip.order}</p><h4>{subClip.durationSec} seconds · {subClip.camera.replaceAll("_", " ")}</h4></div>
         <span className="status-pill">{subClip.imageSource === "FRESH" ? "Fresh image" : "Scene image"}</span>
         {selectedClip?.source === "FALLBACK" && <span className="status-pill status-warning">Ken Burns fallback</span>}
       </header>
@@ -1615,7 +1617,7 @@ function SubClipPanel({ projectId, scene, subClip, onError, onRateLimitCountdown
           {imageTakes.length === 0 && <p className="scene-empty-media">No fresh image yet.</p>}
           <ul className="scene-media">{imageTakes.map((take) => <li className="scene-take" key={take.id}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="scene-thumb" src={`/api/projects/${projectId}/assets/${take.id}`} alt={`Clip ${subClip.order + 1} image take ${take.version}`} />
+            <img className="scene-thumb" src={`/api/projects/${projectId}/assets/${take.id}`} alt={`Clip ${subClip.order} image take ${take.version}`} />
             {take.id === imageId ? <span>Selected</span> : <button className="button button-secondary button-small" type="button" disabled={busy !== null} onClick={() => void submit(`image-${take.id}`, `${base}/image/select`, { assetId: take.id })}>Use this image</button>}
           </li>)}</ul>
           <div className="scene-action-row">
