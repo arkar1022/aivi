@@ -138,10 +138,11 @@ ${
     ? `
 MIXED VOICE-OVER: under the "Mixed narration & dialogue" style, rule 3's "one
 coherent narration" means one coherent story through-line carried across both
-narration and dialogue lines. A dialogue line is still exactly one complete
-spoken sentence and follows rule 3's Burmese ending and "။" requirements. It
-is written in that character's own voice and may use that character's natural
-register, while staying courteous. The speaker must be a slug from
+narration and dialogue lines. A dialogue line follows rule 3's own sizing for
+that scene's duration (one sentence for a short scene, two or three forming
+one continuous passage for a longer one) and rule 3's Burmese ending and "။"
+requirements. It is written in that character's own voice and may use that
+character's natural register, while staying courteous. The speaker must be a slug from
 known_character_slugs and is normally listed in that scene's characters. Most
 scenes stay narration, and the opening and final scenes are narration. With no
 known characters, every scene is narration. Unlike interview, which
