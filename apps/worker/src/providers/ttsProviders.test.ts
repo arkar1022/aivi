@@ -115,6 +115,79 @@ describe("getTTSProviders", () => {
     credentialIds.splice(credentialIds.indexOf(credId), 1);
   });
 
+  it("MOCK_PROVIDERS=false with a seeded meta_muse credential and ttsEngine='muse' returns [wrapped-muse, edge] (Muse first), and the wrapped provider's synthesize() acquires/releases a lease", async () => {
+    process.env.MOCK_PROVIDERS = "false";
+
+    const credId = randomUUID();
+    credentialIds.push(credId);
+    await prisma.providerCredential.create({
+      data: {
+        id: credId,
+        provider: "meta_muse",
+        label: "test-muse",
+        secretEnc: encrypt("fake-muse-key", MASTER_KEY),
+        enabled: true,
+        status: "HEALTHY",
+        maxConcurrency: 1,
+        priority: 10,
+      },
+    });
+
+    const scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    schedulers.push(scheduler);
+    const fake = fakeTTSProvider();
+
+    const providers = await getTTSProviders(
+      prisma,
+      {
+        scheduler,
+        masterKey: MASTER_KEY,
+        createMuseProvider: () => fake,
+      },
+      "muse",
+    );
+
+    expect(providers).toHaveLength(2);
+    expect(providers[1]).toBeInstanceOf(EdgeTTSProvider);
+
+    const before = await scheduler.liveInFlight(credId);
+    expect(before).toBe(0);
+
+    // Assert the lease is live *during* synthesize() (race-free: the fake
+    // provider's own synthesize() checks inFlight before returning), then
+    // confirm it is released afterward -- without a real Muse/network call.
+    const duringFake: TTSProvider = {
+      id: "fake-muse-during-check",
+      async synthesize(req) {
+        const during = await scheduler.liveInFlight(credId);
+        expect(during).toBe(1);
+        return { audio: Buffer.from("fake"), durationSec: 1, words: [{ text: req.text, start: 0, end: 1 }] };
+      },
+    };
+    const providersForDuringCheck = await getTTSProviders(
+      prisma,
+      {
+        scheduler,
+        masterKey: MASTER_KEY,
+        createMuseProvider: () => duringFake,
+      },
+      "muse",
+    );
+
+    await providersForDuringCheck[0]!.synthesize(
+      { text: "hello", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" },
+      ctx,
+    );
+
+    const after = await scheduler.liveInFlight(credId);
+    expect(after).toBe(0);
+
+    // This credential is scoped to this test only; remove it so the next
+    // test's "no azure_tts credentials" assertion isn't polluted by it.
+    await prisma.providerCredential.delete({ where: { id: credId } });
+    credentialIds.splice(credentialIds.indexOf(credId), 1);
+  });
+
   it("MOCK_PROVIDERS=false with no azure_tts credentials returns only edge (no Azure entries)", async () => {
     process.env.MOCK_PROVIDERS = "false";
 

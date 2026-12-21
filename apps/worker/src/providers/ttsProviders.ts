@@ -53,47 +53,49 @@ function candidateFromRow(row: DbProviderCredential): CandidateCredential {
 }
 
 /**
- * Wraps one `azure_tts` `ProviderCredential` row into a `TTSProvider`.
- * `synthesize()`: acquire a lease for this credential only (scheduler's
- * capacity/cooldown/quota filtering and circuit breaker apply), decrypt
- * `secretEnc` for the duration of the call only, run the real call, then
- * release with the outcome the breaker expects.
+ * Wraps one `ProviderCredential` row into a `TTSProvider`, generic over the
+ * provider key (`azure_tts` / `meta_muse`) and how to construct the real
+ * provider instance. `synthesize()`: acquire a lease for this credential
+ * only (scheduler's capacity/cooldown/quota filtering and circuit breaker
+ * apply), decrypt `secretEnc` for the duration of the call only, run the
+ * real call, then release with the outcome the breaker expects.
  *
  * The decrypted secret lives only in this function's local `apiKey`
- * variable: passed to `AzureTTSProvider`'s constructor (which itself never
- * logs or re-exposes it) and nowhere else -- never logged, never put on
+ * variable: passed to the constructed provider (which itself never logs or
+ * re-exposes it) and nowhere else -- never logged, never put on
  * `DecryptedCredential.secret` in a form this wrapper logs or returns.
  */
-function wrapCredential(
+function wrapScheduledCredential(
   row: DbProviderCredential,
   deps: {
+    providerKey: string;
+    idPrefix: string;
     scheduler: CredentialScheduler;
     masterKey: string;
     jobType: TTSJobType;
-    createProvider: NonNullable<TTSProviderDeps["createProvider"]>;
+    createProvider: (apiKey: string) => TTSProvider;
   },
 ): TTSProvider {
   const candidate = candidateFromRow(row);
-  const region = (row.meta as { region?: string } | null)?.region;
 
   return {
-    id: `azure:${row.id}`,
+    id: `${deps.idPrefix}:${row.id}`,
     async synthesize(
       req: Parameters<TTSProvider["synthesize"]>[0],
       ctx: ProviderContext,
     ): ReturnType<TTSProvider["synthesize"]> {
-      const lease = await deps.scheduler.acquire("azure_tts", deps.jobType, [candidate]);
+      const lease = await deps.scheduler.acquire(deps.providerKey, deps.jobType, [candidate]);
       if (!lease) {
         // WAITING_CREDENTIAL: no candidate currently has capacity. Surfaced as
         // PROVIDER_UNAVAILABLE so `runWithProviders` falls back to the next
         // provider in the array (edge-tts, per §8.3's ladder).
-        throw new ProviderError("PROVIDER_UNAVAILABLE", "No azure_tts credential currently has capacity");
+        throw new ProviderError("PROVIDER_UNAVAILABLE", `No ${deps.providerKey} credential currently has capacity`);
       }
 
       let outcome: AcquireOutcome = "FAILURE";
       try {
         const apiKey = decrypt(row.secretEnc, deps.masterKey);
-        const provider = deps.createProvider({ apiKey, region });
+        const provider = deps.createProvider(apiKey);
         const decryptedCredential: DecryptedCredential = {
           id: row.id,
           provider: row.provider,
@@ -122,63 +124,25 @@ function wrapCredential(
 }
 
 /**
- * Wraps one `meta_muse` `ProviderCredential` row into a `TTSProvider`. Same
- * lease/decrypt/release shape as `wrapCredential` above (one shared
- * `meta_muse` row, per spec §4, also used by the image/video sectors) --
- * the decrypted secret lives only in this function's local `apiKey`
- * variable, passed to `MuseVoiceProvider`'s constructor and nowhere else.
+ * Resolves the `masterKey`/`scheduler`/`jobType` trio `getTTSProviders`'
+ * `azure_tts` and `muse` branches both need before they can wrap any
+ * credential row: `deps`' own override first, else `process.env`/the
+ * shared `CredentialScheduler.fromUrl` default. Throws the same
+ * MASTER_KEY-missing message shape both branches used to throw inline,
+ * parameterized by the provider key named in the message.
  */
-function wrapMuseCredential(
-  row: DbProviderCredential,
-  deps: {
-    scheduler: CredentialScheduler;
-    masterKey: string;
-    jobType: TTSJobType;
-    createMuseProvider: NonNullable<TTSProviderDeps["createMuseProvider"]>;
-  },
-): TTSProvider {
-  const candidate = candidateFromRow(row);
+function resolveSchedulerDefaults(
+  deps: TTSProviderDeps,
+  providerKey: string,
+): { masterKey: string; scheduler: CredentialScheduler; jobType: TTSJobType } {
+  const masterKey = deps.masterKey ?? process.env.MASTER_KEY;
+  if (!masterKey) {
+    throw new Error(`MASTER_KEY is required to decrypt ${providerKey} provider credentials when MOCK_PROVIDERS is not true`);
+  }
 
-  return {
-    id: `muse:${row.id}`,
-    async synthesize(
-      req: Parameters<TTSProvider["synthesize"]>[0],
-      ctx: ProviderContext,
-    ): ReturnType<TTSProvider["synthesize"]> {
-      const lease = await deps.scheduler.acquire("meta_muse", deps.jobType, [candidate]);
-      if (!lease) {
-        throw new ProviderError("PROVIDER_UNAVAILABLE", "No meta_muse credential currently has capacity");
-      }
-
-      let outcome: AcquireOutcome = "FAILURE";
-      try {
-        const apiKey = decrypt(row.secretEnc, deps.masterKey);
-        const provider = deps.createMuseProvider({ apiKey });
-        const decryptedCredential: DecryptedCredential = {
-          id: row.id,
-          provider: row.provider,
-          label: row.label,
-          enabled: row.enabled,
-          status: row.status,
-          maxConcurrency: row.maxConcurrency,
-          inFlight: row.inFlight,
-          usedToday: row.usedToday,
-          priority: row.priority,
-          secret: apiKey,
-        };
-        const result = await provider.synthesize(req, { ...ctx, credential: decryptedCredential });
-        outcome = "SUCCESS";
-        return result;
-      } catch (err) {
-        if (err instanceof ProviderError && err.code === "AUTH_INVALID") outcome = "AUTH_INVALID";
-        else if (err instanceof ProviderError && err.code === "QUOTA_EXHAUSTED") outcome = "QUOTA_EXHAUSTED";
-        else outcome = "FAILURE";
-        throw err;
-      } finally {
-        await deps.scheduler.release(lease, outcome);
-      }
-    },
-  };
+  const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
+  const jobType = deps.jobType ?? "TTS";
+  return { masterKey, scheduler, jobType };
 }
 
 /**
@@ -224,17 +188,18 @@ export async function getTTSProviders(
     });
     if (museRows.length === 0) return [new EdgeTTSProvider()];
 
-    const museMasterKey = deps.masterKey ?? process.env.MASTER_KEY;
-    if (!museMasterKey) {
-      throw new Error("MASTER_KEY is required to decrypt meta_muse provider credentials when MOCK_PROVIDERS is not true");
-    }
-
-    const museScheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
-    const museJobType = deps.jobType ?? "TTS";
+    const { masterKey: museMasterKey, scheduler: museScheduler, jobType: museJobType } = resolveSchedulerDefaults(deps, "meta_muse");
     const createMuseProvider = deps.createMuseProvider ?? ((opts) => new MuseVoiceProvider(opts));
 
     const museProviders = museRows.map((row) =>
-      wrapMuseCredential(row, { scheduler: museScheduler, masterKey: museMasterKey, jobType: museJobType, createMuseProvider }),
+      wrapScheduledCredential(row, {
+        providerKey: "meta_muse",
+        idPrefix: "muse",
+        scheduler: museScheduler,
+        masterKey: museMasterKey,
+        jobType: museJobType,
+        createProvider: (apiKey) => createMuseProvider({ apiKey }),
+      }),
     );
     return [...museProviders, new EdgeTTSProvider()];
   }
@@ -255,15 +220,19 @@ export async function getTTSProviders(
   // Azure credentials when there are Azure rows to use.
   if (rows.length === 0) return [new EdgeTTSProvider()];
 
-  const masterKey = deps.masterKey ?? process.env.MASTER_KEY;
-  if (!masterKey) {
-    throw new Error("MASTER_KEY is required to decrypt azure_tts provider credentials when MOCK_PROVIDERS is not true");
-  }
-
-  const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
-  const jobType = deps.jobType ?? "TTS";
+  const { masterKey, scheduler, jobType } = resolveSchedulerDefaults(deps, "azure_tts");
   const createProvider = deps.createProvider ?? ((opts) => new AzureTTSProvider(opts));
+  const region = (row: DbProviderCredential) => (row.meta as { region?: string } | null)?.region;
 
-  const azureProviders = rows.map((row) => wrapCredential(row, { scheduler, masterKey, jobType, createProvider }));
+  const azureProviders = rows.map((row) =>
+    wrapScheduledCredential(row, {
+      providerKey: "azure_tts",
+      idPrefix: "azure",
+      scheduler,
+      masterKey,
+      jobType,
+      createProvider: (apiKey) => createProvider({ apiKey, region: region(row) }),
+    }),
+  );
   return [...azureProviders, new EdgeTTSProvider()];
 }

@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ffmpeg from "fluent-ffmpeg";
+import { WebSocket } from "ws";
 import type { ProviderContext, TTSProvider } from "../types";
 import { ProviderError } from "../ProviderError";
 
@@ -54,7 +55,7 @@ export interface MuseVoiceClient {
  *   `response.done` (terminal success), `error`/`safety_violation` (terminal
  *   failure).
  */
-function realClient(apiKey: string): MuseVoiceClient {
+function realClient(apiKey: string, log: ProviderContext["log"]): MuseVoiceClient {
   return {
     speak(instructionText) {
       return new Promise<MuseVoiceResult>((resolve, reject) => {
@@ -153,7 +154,7 @@ function realClient(apiKey: string): MuseVoiceClient {
           if (type === "safety_violation") {
             settle(() => {
               ws.close();
-              reject(new ProviderError("BAD_INPUT", "Muse voice rejected the request as a safety violation"));
+              reject(new ProviderError("SAFETY_BLOCKED", "Muse voice rejected the request as a safety violation"));
             });
             return;
           }
@@ -163,17 +164,30 @@ function realClient(apiKey: string): MuseVoiceClient {
               ws.close();
               const detail = JSON.stringify(evt.message ?? evt);
               const lower = detail.toLowerCase();
-              if (lower.includes("unauthorized") || lower.includes("invalid") && lower.includes("token") || lower.includes("401") || lower.includes("403")) {
+              log.error("Muse voice session returned an error", { detail });
+              if (
+                lower.includes("unauthorized") ||
+                (lower.includes("invalid") && lower.includes("token")) ||
+                lower.includes("401") ||
+                lower.includes("403")
+              ) {
                 reject(new ProviderError("AUTH_INVALID", "Muse voice request was rejected (invalid credential)"));
               } else {
-                reject(new ProviderError("PROVIDER_UNAVAILABLE", `Muse voice session returned an error: ${detail}`));
+                reject(new ProviderError("PROVIDER_UNAVAILABLE", "Muse voice session returned an error"));
               }
             });
           }
         });
 
         ws.addEventListener("error", () => {
-          settle(() => reject(new ProviderError("PROVIDER_UNAVAILABLE", "Muse voice WebSocket connection failed")));
+          settle(() => {
+            try {
+              ws.close();
+            } catch {
+              // best-effort close; the rejection below is what matters
+            }
+            reject(new ProviderError("PROVIDER_UNAVAILABLE", "Muse voice WebSocket connection failed"));
+          });
         });
 
         ws.addEventListener("close", (ev) => {
@@ -267,24 +281,31 @@ async function wavToMp3(wav: Buffer): Promise<Buffer> {
  */
 export class MuseVoiceProvider implements TTSProvider {
   id = "muse";
-  private client: MuseVoiceClient;
+  private apiKey: string;
+  private injectedClient?: MuseVoiceClient;
 
   constructor(opts: { apiKey: string; client?: MuseVoiceClient }) {
-    this.client = opts.client ?? realClient(opts.apiKey);
+    this.apiKey = opts.apiKey;
+    this.injectedClient = opts.client;
   }
 
   async synthesize(
     req: Parameters<TTSProvider["synthesize"]>[0],
-    _ctx: ProviderContext,
+    ctx: ProviderContext,
   ): ReturnType<TTSProvider["synthesize"]> {
     // Verified working phrasing from Task 2's spike -- the project's own
     // use case is Burmese voiceover narration, so "in Burmese" is kept
     // verbatim rather than generalized to an unverified wording.
     const instructionText = `Say exactly this, word for word, in Burmese, with no additions: "${req.text}"`;
+    // Built lazily (not in the constructor) so the real client can carry
+    // this call's own `ctx.log` -- only `realClient()` ever opens a real
+    // socket; `MuseVoiceProvider.test.ts` always injects `opts.client`, so
+    // this branch never runs under test.
+    const client = this.injectedClient ?? realClient(this.apiKey, ctx.log);
 
     let result: MuseVoiceResult;
     try {
-      result = await this.client.speak(instructionText);
+      result = await client.speak(instructionText);
     } catch (err) {
       if (err instanceof ProviderError) throw err;
       throw new ProviderError("PROVIDER_UNAVAILABLE", "Muse voice request failed");
