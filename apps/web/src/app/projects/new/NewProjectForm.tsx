@@ -51,6 +51,8 @@ interface AdvancedFields {
   speechRate: string;
   budgetCapUsd: string;
   ttsEngine: string;
+  imageProvider: string;
+  motionProvider: string;
 }
 
 const initialRequired: RequiredFields = {
@@ -72,6 +74,8 @@ const initialAdvanced: AdvancedFields = {
   speechRate: "",
   budgetCapUsd: "",
   ttsEngine: "edge",
+  imageProvider: "auto",
+  motionProvider: "auto",
 };
 
 export function NewProjectForm() {
@@ -120,6 +124,8 @@ export function NewProjectForm() {
       body.speechRate = Number(advanced.speechRate || "0");
       if (advanced.budgetCapUsd) body.budgetCapUsd = Number(advanced.budgetCapUsd);
       if (advanced.ttsEngine) body.ttsEngine = advanced.ttsEngine;
+      if (advanced.imageProvider) body.imageProvider = advanced.imageProvider;
+      if (advanced.motionProvider) body.motionProvider = advanced.motionProvider;
 
       const res = await fetch("/api/projects", {
         method: "POST",
@@ -388,6 +394,22 @@ export function NewProjectForm() {
               <option value="myanmar_tts" disabled={fields.language !== "my-MM"}>
                 MyanmarTTS (Burmese-specific, free, small daily quota — falls back to edge-tts automatically)
               </option>
+              <option value="muse">Muse (Meta Muse realtime voice)</option>
+            </select>
+          </label>
+          <label className="field">
+            Image provider
+            <select value={advanced.imageProvider} onChange={(e) => updateAdvanced("imageProvider", e.target.value)}>
+              <option value="auto">Auto (default)</option>
+              <option value="openai">OpenAI</option>
+              <option value="muse">Muse (Meta Muse)</option>
+            </select>
+          </label>
+          <label className="field">
+            Motion provider
+            <select value={advanced.motionProvider} onChange={(e) => updateAdvanced("motionProvider", e.target.value)}>
+              <option value="auto">Auto (default)</option>
+              <option value="muse">Muse (Meta Muse)</option>
             </select>
           </label>
           <label className="field">

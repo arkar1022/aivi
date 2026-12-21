@@ -148,7 +148,7 @@ interface SceneCard {
     durationSec: number;
     motionPrompt: string;
     camera: string;
-    imageSource: "SCENE_IMAGE" | "FRESH";
+    imageSource: "SCENE_IMAGE" | "FRESH" | "MUSE_DIRECT";
     imagePrompt: string | null;
     imageStatus: string | null;
     selectedImageId: string | null;
