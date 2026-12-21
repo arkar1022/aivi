@@ -84,6 +84,13 @@ export function buildFilterComplex(
   if (videoClips.length === 0) {
     throw new ProviderError("BAD_INPUT", "EDL has no video clips to render");
   }
+  // Each clip is scaled/padded to the EDL frame BEFORE concat, not after:
+  // `concat` requires every input to already share one resolution, and
+  // provider clips don't all share the same one -- Muse-direct output size
+  // differs from the scene-image/Ken-Burns fallback's own tier size (e.g.
+  // a mix of 1280x720 and 832x480 within one render), which previously
+  // made `concat` fail outright before the single post-concat scale ever
+  // ran. Scaling per-clip first means concat always sees uniform input.
   const vLabels: string[] = [];
   videoClips.forEach((clip, i) => {
     const idx = requireAssetIndex(clip.assetId, clip.id, "video");
@@ -91,21 +98,13 @@ export function buildFilterComplex(
     if (clip.freezeTailSec) {
       chain += `,tpad=stop_mode=clone:stop_duration=${clip.freezeTailSec}`;
     }
+    chain += `,scale=${edl.width}:${edl.height}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${edl.width}:${edl.height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`;
     chain += `[v${i}]`;
     parts.push(chain);
     vLabels.push(`[v${i}]`);
   });
-  parts.push(`${vLabels.join("")}concat=n=${vLabels.length}:v=1:a=0[vout]`);
-  let videoLabel = "[vout]";
-
-  // Subtitle PNGs are rendered in EDL coordinates. Provider clips often have
-  // smaller dimensions (e.g. 480x832 for a 720x1280 portrait EDL), so fit the
-  // composed video to the EDL frame before overlaying text or captions can be
-  // placed outside the main video and silently cropped away.
-  parts.push(
-    `${videoLabel}scale=${edl.width}:${edl.height}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${edl.width}:${edl.height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[vframe]`,
-  );
-  videoLabel = "[vframe]";
+  parts.push(`${vLabels.join("")}concat=n=${vLabels.length}:v=1:a=0[vframe]`);
+  let videoLabel = "[vframe]";
 
   // 2. Voice: per-clip gain (`volume`) + start-time `adelay`, then `amix`
   // into one `[voice]` stream. Assuming: `adelay=delays=X:all=1` (a single
