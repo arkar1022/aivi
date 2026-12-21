@@ -7,14 +7,14 @@
 ---
 
 ## Status
-0/7 done · 1 running
-- Task 1 — Schema + credential migration: running (rolepod-builder, since 13:14)
-- Task 2 — Muse Realtime Voice spike: waits on 1
-- Task 3 — Image adapter (MuseImageProvider): waits on 1
-- Task 4 — Voice adapter (MuseVoiceProvider): waits on 2
-- Task 5 — Motion adapter (MuseVideoProvider, image-skip capable): waits on 1
-- Task 6 — Pipeline skip-image branch: waits on 1, 5
-- Task 7 — Project-creation form UI: waits on 1
+6/7 done · 1 running
+- Task 1 — Schema + credential migration: done (`793b75c`)
+- Task 2 — Muse Realtime Voice spike: done (`no-commit`)
+- Task 3 — Image adapter (MuseImageProvider): done (`f7f9422`)
+- Task 4 — Voice adapter (MuseVoiceProvider): done (`c1c427c`, fix round `11c4557`) — Track B review closed (round 2: APPROVED)
+- Task 5 — Motion adapter (MuseVideoProvider, image-skip capable): done (`1bb3372`)
+- Task 6 — Pipeline skip-image branch: done (`2ef420f`)
+- Task 7 — Project-creation form UI: running (rolepod-builder, since 14:07)
 
 ## Source spec
 /Users/arkar/Documents/AIViWork/StoryReel/docs/rolepod/specs/meta-muse-provider-2026-12-21.md
@@ -25,16 +25,16 @@
 - **Delivers:** `Project.motionProvider` field, `SubClipImageSource.MUSE_DIRECT` enum value, `imageProvider`/`ttsEngine` zod schemas accepting `"muse"`, and the Muse key moved from the stray `OPENROUTER_API_KEY` env var into an encrypted `meta_muse` `ProviderCredential` row.
 - **Blocked by:** none
 - **Track:** A
-- [ ] **Files:** `packages/db/prisma/schema.prisma`, `packages/db/prisma/migrations/**`, `packages/core/src/schemas/project.ts`, `apps/web/src/lib/credentialSeed.ts`, `apps/web/src/app/admin/credentials/CredentialsManager.tsx`, `apps/worker/.env`
+- [x] **Files:** `packages/db/prisma/schema.prisma`, `packages/db/prisma/migrations/**`, `packages/core/src/schemas/project.ts`, `apps/web/src/lib/credentialSeed.ts`, `apps/web/src/app/admin/credentials/CredentialsManager.tsx`, `apps/worker/.env`
 - **Read first:** `packages/db/prisma/schema.prisma` (`Project`, `SceneSubClip`, `ProviderCredential` models), `apps/web/src/lib/credentialSeed.ts` (`ENV_CREDENTIAL_SOURCES` pattern), `packages/core/src/schemas/project.ts`
-- [ ] **Change:**
-  - [ ] add `motionProvider String @default("auto")` to `Project` in `schema.prisma`, migrate
-  - [ ] add `MUSE_DIRECT` to the `SubClipImageSource` enum in `schema.prisma`, migrate
-  - [ ] update `packages/core/src/schemas/project.ts`: `ttsEngine: z.enum(["edge", "myanmar_tts", "muse"])`, `imageProvider: z.enum(["auto", "openai", "muse"])`, add `motionProvider: z.enum(["auto", "muse"]).default("auto")`
-  - [ ] add `{ envVar: "META_MUSE_API_KEY", provider: "meta_muse" }` to `ENV_CREDENTIAL_SOURCES` in `credentialSeed.ts`
-  - [ ] rename `apps/worker/.env`'s `OPENROUTER_API_KEY` line to `META_MUSE_API_KEY` (same value — it was stored under the wrong name before the platform was identified as Meta's, not OpenRouter)
-  - [ ] add `["meta_muse", "Meta Muse"]` to the `PROVIDERS` list in `CredentialsManager.tsx` so the admin page shows a readable label
-- [ ] **Test / evidence:** extend `apps/web/src/app/api/admin/credentials/admin-credentials.test.ts`'s existing seed-from-env pattern with a `meta_muse` case; a `packages/core/src/schemas/project.test.ts`-style parse test asserting `imageProvider: "muse"`, `ttsEngine: "muse"`, `motionProvider: "muse"` all parse
+- [x] **Change:**
+  - [x] add `motionProvider String @default("auto")` to `Project` in `schema.prisma`, migrate
+  - [x] add `MUSE_DIRECT` to the `SubClipImageSource` enum in `schema.prisma`, migrate
+  - [x] update `packages/core/src/schemas/project.ts`: `ttsEngine: z.enum(["edge", "myanmar_tts", "muse"])`, `imageProvider: z.enum(["auto", "openai", "muse"])`, add `motionProvider: z.enum(["auto", "muse"]).default("auto")`
+  - [x] add `{ envVar: "META_MUSE_API_KEY", provider: "meta_muse" }` to `ENV_CREDENTIAL_SOURCES` in `credentialSeed.ts`
+  - [x] rename `apps/worker/.env`'s `OPENROUTER_API_KEY` line to `META_MUSE_API_KEY` (same value — it was stored under the wrong name before the platform was identified as Meta's, not OpenRouter)
+  - [x] add `["meta_muse", "Meta Muse"]` to the `PROVIDERS` list in `CredentialsManager.tsx` so the admin page shows a readable label
+- [x] **Test / evidence:** extend `apps/web/src/app/api/admin/credentials/admin-credentials.test.ts`'s existing seed-from-env pattern with a `meta_muse` case; a `packages/core/src/schemas/project.test.ts`-style parse test asserting `imageProvider: "muse"`, `ttsEngine: "muse"`, `motionProvider: "muse"` all parse
 - **Command:** `cd packages/db && pnpm exec prisma migrate dev --name add_meta_muse && cd ../../packages/core && pnpm vitest run src/schemas/project.test.ts && cd ../../apps/web && pnpm vitest run src/app/api/admin/credentials/admin-credentials.test.ts`
 - **Owner:** rolepod-builder
 
@@ -45,13 +45,13 @@
 - **Delivers:** a written finding — can a fixed Burmese script be submitted to Meta's Muse Realtime Voice WebSocket API and produce usable spoken-Burmese audio at all — gating whether Task 4 builds a real adapter or the voice option gets pulled from the picker.
 - **Blocked by:** Task 1 (cross-track edge enters at track B's first task only; the spike itself only needs `META_MUSE_API_KEY`, which Task 1 renames into place)
 - **Track:** B
-- [ ] **Files:** a throwaway script under the worker's scratch area (not committed product code); no product file changes
+- [x] **Files:** a throwaway script under the worker's scratch area (not committed product code); no product file changes
 - **Read first:** the spec's Open questions section (`docs/rolepod/specs/meta-muse-provider-2026-12-21.md`), Meta's own Model API reference pages reachable from the user's logged-in `dev.meta.ai` account (Voice section) for the actual WebSocket/session protocol
-- [ ] **Change:**
-  - [ ] open a Muse Realtime Voice session using `META_MUSE_API_KEY` (read directly from env for this spike — it does not need Task 1's credential row)
-  - [ ] drive it with one fixed Burmese narration script (reuse a real `voiceover` string already generated in this project's story) and capture the resulting audio
-  - [ ] record: was it text-drivable with no live human turn, and is the resulting Burmese audio intelligible/usable
-- [ ] **Test / evidence:** manual — a saved audio sample plus a written yes/no finding in the task receipt; no automated test (exploratory spike, not product code)
+- [x] **Change:**
+  - [x] open a Muse Realtime Voice session using `META_MUSE_API_KEY` (read directly from env for this spike — it does not need Task 1's credential row)
+  - [x] drive it with one fixed Burmese narration script (reuse a real `voiceover` string already generated in this project's story) and capture the resulting audio
+  - [x] record: was it text-drivable with no live human turn, and is the resulting Burmese audio intelligible/usable
+- [x] **Test / evidence:** manual — a saved audio sample plus a written yes/no finding in the task receipt; no automated test (exploratory spike, not product code)
 - **Command:** `node --env-file=apps/worker/.env <spike-script-path>` (path fixed by the owner when written)
 - **Owner:** rolepod-builder
 
@@ -62,12 +62,12 @@
 - **Delivers:** scene/character image generation via Meta's Muse Image model when `project.imageProvider === "muse"`.
 - **Blocked by:** Task 1 (needs the `meta_muse` credential row and the `"muse"` schema value)
 - **Track:** A
-- [ ] **Files:** `packages/core/src/providers/metaMuse/MuseImageProvider.ts` (new), `packages/core/src/providers/metaMuse/MuseImageProvider.test.ts` (new), `apps/worker/src/providers/imageProviders.ts`, `packages/core/src/index.ts` (export)
+- [x] **Files:** `packages/core/src/providers/metaMuse/MuseImageProvider.ts` (new), `packages/core/src/providers/metaMuse/MuseImageProvider.test.ts` (new), `apps/worker/src/providers/imageProviders.ts`, `packages/core/src/index.ts` (export)
 - **Read first:** `packages/core/src/providers/gemini/GeminiImageProvider.ts` (reference-image adapter pattern to copy), `apps/worker/src/providers/imageProviders.ts` (how `project.imageProvider` already selects a provider), `packages/core/src/providers/types.ts:25-37` (`ImageProvider` interface)
-- [ ] **Change:**
-  - [ ] implement `MuseImageProvider` against `POST api.meta.ai/v1/images/edits` (confirmed OpenAI-Images-API-compatible, reference images via the `image` argument), matching the `ImageProvider` interface's existing `{ prompt, refs, aspectRatio, size, seed }` request shape
-  - [ ] wire it into `getImageProviders` in `imageProviders.ts` so `project.imageProvider === "muse"` dispatches to it directly (no fallback ladder — a user choice, per spec Non-goals)
-- [ ] **Test / evidence:** unit test against a fake HTTP client proving request shape (reference images attached) and response mapping, same seam as `GeminiImageProvider.test.ts`
+- [x] **Change:**
+  - [x] implement `MuseImageProvider` against `POST api.meta.ai/v1/images/edits` (confirmed OpenAI-Images-API-compatible, reference images via the `image` argument), matching the `ImageProvider` interface's existing `{ prompt, refs, aspectRatio, size, seed }` request shape
+  - [x] wire it into `getImageProviders` in `imageProviders.ts` so `project.imageProvider === "muse"` dispatches to it directly (no fallback ladder — a user choice, per spec Non-goals)
+- [x] **Test / evidence:** unit test against a fake HTTP client proving request shape (reference images attached) and response mapping, same seam as `GeminiImageProvider.test.ts`
 - **Command:** `cd packages/core && pnpm vitest run src/providers/metaMuse/MuseImageProvider.test.ts && cd ../../apps/worker && pnpm vitest run src/providers/imageProviders.test.ts`
 - **Owner:** rolepod-builder
 
@@ -77,12 +77,12 @@
 - **Delivers:** Burmese narration audio via Muse when `project.ttsEngine === "muse"` — only if Task 2's spike found it viable; otherwise, the `"muse"` option is removed from the voice picker instead.
 - **Blocked by:** Task 2
 - **Track:** B
-- [ ] **Files:** `packages/core/src/providers/metaMuse/MuseVoiceProvider.ts` (new, only if spike succeeded), `packages/core/src/providers/metaMuse/MuseVoiceProvider.test.ts` (new), `apps/worker/src/providers/ttsProviders.ts`
+- [x] **Files:** `packages/core/src/providers/metaMuse/MuseVoiceProvider.ts` (new, only if spike succeeded), `packages/core/src/providers/metaMuse/MuseVoiceProvider.test.ts` (new), `apps/worker/src/providers/ttsProviders.ts`
 - **Read first:** Task 2's receipt (the spike's findings and captured protocol details), `packages/core/src/providers/edge/EdgeTTSProvider.ts` or equivalent existing adapter for the `TTSProvider` interface shape, `packages/core/src/providers/types.ts:63-69`
-- [ ] **Change:**
-  - [ ] if Task 2 found Muse voice viable: implement `MuseVoiceProvider` against whatever session protocol the spike confirmed, matching `TTSProvider`'s `{ text, voice, ratePercent, format } -> { audio, durationSec, words }` shape; wire into `getTTSProviders` in `ttsProviders.ts` for `project.ttsEngine === "muse"`
-  - [ ] if Task 2 found it non-viable: remove `"muse"` from the `ttsEngine` zod enum added in Task 1 and from the form's voice-provider picker (Task 7), and record why under Follow-ups
-- [ ] **Test / evidence:** unit test against a fake client proving request/response mapping (viable path), or a one-line removal diff (non-viable path)
+- [x] **Change:**
+  - [x] if Task 2 found Muse voice viable: implement `MuseVoiceProvider` against whatever session protocol the spike confirmed, matching `TTSProvider`'s `{ text, voice, ratePercent, format } -> { audio, durationSec, words }` shape; wire into `getTTSProviders` in `ttsProviders.ts` for `project.ttsEngine === "muse"`
+  - [x] if Task 2 found it non-viable: remove `"muse"` from the `ttsEngine` zod enum added in Task 1 and from the form's voice-provider picker (Task 7), and record why under Follow-ups
+- [x] **Test / evidence:** unit test against a fake client proving request/response mapping (viable path), or a one-line removal diff (non-viable path)
 - **Command:** `cd packages/core && pnpm vitest run src/providers/metaMuse/MuseVoiceProvider.test.ts` (viable path) or `cd packages/core && pnpm vitest run src/schemas/project.test.ts` (non-viable path, confirming `"muse"` no longer parses for `ttsEngine`)
 - **Owner:** rolepod-builder
 
@@ -92,13 +92,13 @@
 - **Delivers:** a `VideoProvider`-conforming adapter that can generate a clip either from an existing scene image (normal path) or directly from a prompt + reference images with no image input (Muse-motion path).
 - **Blocked by:** Task 1
 - **Track:** A
-- [ ] **Files:** `packages/core/src/providers/metaMuse/MuseVideoProvider.ts` (new), `packages/core/src/providers/metaMuse/MuseVideoProvider.test.ts` (new), `packages/core/src/providers/types.ts` (extend `VideoProvider.generate`'s request), `apps/worker/src/providers/videoProviders.ts`
+- [x] **Files:** `packages/core/src/providers/metaMuse/MuseVideoProvider.ts` (new), `packages/core/src/providers/metaMuse/MuseVideoProvider.test.ts` (new), `packages/core/src/providers/types.ts` (extend `VideoProvider.generate`'s request), `apps/worker/src/providers/videoProviders.ts`
 - **Read first:** `packages/core/src/providers/types.ts:39-61` (`VideoProvider` interface), `packages/core/src/providers/fal/FalVideoProvider.ts` (existing adapter pattern), `apps/worker/src/providers/videoProviders.ts` (`getVideoProviders` dispatch)
-- [ ] **Change:**
-  - [ ] extend `VideoProvider.generate`'s request type: `image` becomes optional, add `refs?: { label: string; mime: string; data: Buffer; kind?: "character" | "object" }[]` (mirrors `ImageProvider.generate`'s existing `refs` shape) — every other provider's `generate` keeps requiring `image` in practice since only Muse is ever called without one
-  - [ ] implement `MuseVideoProvider` against Meta's Muse Video 2 model (`muse-video-2.0`); when `req.image` is present, animate it; when absent, generate directly from `req.prompt` + `req.refs` + `req.durationSec`
-  - [ ] wire into `getVideoProviders` in `videoProviders.ts` so `project.motionProvider === "muse"` dispatches to it (bypassing the existing fal/replicate/hf_space fallback ladder, a user choice, per spec Non-goals)
-- [ ] **Test / evidence:** unit test proving both call shapes (with image, without image+refs) against a fake client
+- [x] **Change:**
+  - [x] extend `VideoProvider.generate`'s request type: `image` becomes optional, add `refs?: { label: string; mime: string; data: Buffer; kind?: "character" | "object" }[]` (mirrors `ImageProvider.generate`'s existing `refs` shape) — every other provider's `generate` keeps requiring `image` in practice since only Muse is ever called without one
+  - [x] implement `MuseVideoProvider` against Meta's Muse Video 2 model (`muse-video-2.0`); when `req.image` is present, animate it; when absent, generate directly from `req.prompt` + `req.refs` + `req.durationSec`
+  - [x] wire into `getVideoProviders` in `videoProviders.ts` so `project.motionProvider === "muse"` dispatches to it (bypassing the existing fal/replicate/hf_space fallback ladder, a user choice, per spec Non-goals)
+- [x] **Test / evidence:** unit test proving both call shapes (with image, without image+refs) against a fake client
 - **Command:** `cd packages/core && pnpm vitest run src/providers/metaMuse/MuseVideoProvider.test.ts && cd ../../apps/worker && pnpm vitest run src/providers/videoProviders.test.ts`
 - **Owner:** rolepod-builder
 
@@ -108,13 +108,13 @@
 - **Delivers:** when `project.motionProvider === "muse"`, sub-clips are created with `imageSource: "MUSE_DIRECT"` (never `SCENE_IMAGE`/`FRESH`), capped at 5s each via the existing sub-clip-splitting mechanism, and `VIDEO_CLIP` jobs for those sub-clips call `MuseVideoProvider` with no image — reusing the scene's `imagePrompt` text and locked character/object reference images instead.
 - **Blocked by:** Task 1, Task 5
 - **Track:** A
-- [ ] **Files:** `apps/worker/src/processors/sceneScript.ts`, `apps/worker/src/processors/videoClip.ts`
+- [x] **Files:** `apps/worker/src/processors/sceneScript.ts`, `apps/worker/src/processors/videoClip.ts`, `apps/worker/src/processors/backfillSubClips.test.ts` (Also touched)
 - **Read first:** `apps/worker/src/processors/sceneScript.ts:660-690` (sub-clip `imageSource` mapping — the exact point to override for Muse motion, and where the per-sub-clip duration ceiling is enforced against `SCENE_MAX_SEC`), `apps/worker/src/processors/videoClip.ts` (how a sub-clip's selected image asset is currently loaded before calling a `VideoProvider`), `apps/web/src/app/api/projects/[id]/scenes/run/route.ts:133-187` (confirmed: its `imageSource === "SCENE_IMAGE"`/`!== "FRESH"` filters already skip enqueuing any `SCENE_IMAGE` job for a `MUSE_DIRECT` sub-clip with no changes needed to this file)
-- [ ] **Change:**
-  - [ ] in `sceneScript.ts`'s sub-clip creation (around line 678), when `project.motionProvider === "muse"`: force `imageSource: "MUSE_DIRECT"` for every sub-clip regardless of what the director LLM output, keep `imagePrompt` populated from the sub-clip's (or scene's) image prompt text as informational input for the video call, leave `imageStatus`/`selectedImageId` null
-  - [ ] pass a per-provider sub-clip duration ceiling into the prompt/schema build (5s when `motionProvider === "muse"`, existing value otherwise) so the director's planned sub-clip lengths already fit before the existing splitting mechanism runs
-  - [ ] in `videoClip.ts`, when `subClip.imageSource === "MUSE_DIRECT"`: skip loading a selected image asset, call `MuseVideoProvider.generate` with `image: undefined`, `refs` built from the project's locked character/object reference images (same ref-gathering already used for `SCENE_IMAGE` calls), `prompt: subClip.imagePrompt ?? scene.imagePrompt`, `durationSec: subClip.durationSec`
-- [ ] **Test / evidence:** extend `backfillSubClips.test.ts`'s existing EDL-total-duration-match pattern with a Muse-motion scene whose sub-clips are all `MUSE_DIRECT` and ≤5s each, asserting (a) total duration matches the scene, (b) zero `Asset` rows of `kind: SCENE_IMAGE`/`SCENE_IMAGE_PROCESSED` exist for that scene
+- [x] **Change:**
+  - [x] in `sceneScript.ts`'s sub-clip creation (around line 678), when `project.motionProvider === "muse"`: force `imageSource: "MUSE_DIRECT"` for every sub-clip regardless of what the director LLM output, keep `imagePrompt` populated from the sub-clip's (or scene's) image prompt text as informational input for the video call, leave `imageStatus`/`selectedImageId` null
+  - [x] pass a per-provider sub-clip duration ceiling into the prompt/schema build (5s when `motionProvider === "muse"`, existing value otherwise) so the director's planned sub-clip lengths already fit before the existing splitting mechanism runs
+  - [x] in `videoClip.ts`, when `subClip.imageSource === "MUSE_DIRECT"`: skip loading a selected image asset, call `MuseVideoProvider.generate` with `image: undefined`, `refs` built from the project's locked character/object reference images (same ref-gathering already used for `SCENE_IMAGE` calls), `prompt: subClip.imagePrompt ?? scene.imagePrompt`, `durationSec: subClip.durationSec`
+- [x] **Test / evidence:** extend `backfillSubClips.test.ts`'s existing EDL-total-duration-match pattern with a Muse-motion scene whose sub-clips are all `MUSE_DIRECT` and ≤5s each, asserting (a) total duration matches the scene, (b) zero `Asset` rows of `kind: SCENE_IMAGE`/`SCENE_IMAGE_PROCESSED` exist for that scene
 - **Command:** `cd apps/worker && pnpm vitest run src/processors/backfillSubClips.test.ts src/processors/videoClip.test.ts src/processors/sceneScript.ts`
 - **Owner:** rolepod-builder
 
@@ -175,5 +175,23 @@ Task 2 (the voice spike) is exploratory, not a failing-Command loop: "failure" t
 ## Changes during build
 - Plan base: `844095591d490ce27160fb54ad0c6c4bd8105c85` on branch `director-ai-expansion` (which already carried 117 pre-existing uncommitted files from earlier sessions — untouched by this plan's tasks). `ticket.sh` creates its own track branches (`meta-muse-provider/a-core`, `meta-muse-provider/b-voice`) from this base; an earlier manual `meta-muse-provider` branch was deleted (no commits on it) to avoid a ref-name collision with the track branches.
 
+- Task 1 (`793b75c`): COMPLETED (after Lead reconciliation of stale worktree base) — receipt: docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-01.md gate: no record -> docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-01.md
+
+- Task 2 (`no-commit`): COMPLETED — Muse Realtime Voice is text-drivable, Burmese transcript verbatim-accurate; viable, Task 4 proceeds. No code diff (exploratory spike). Receipt: docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-02.md gate: no record -> docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-02.md
+
+- Task 5 (`1bb3372`): COMPLETED, verified — MuseVideoProvider built with image-skip capability, wired into getVideoProviders. Receipt: docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-05.md gate: no record -> docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-05.md
+
+- Task 4 (`c1c427c`): COMPLETED, verified — real MuseVoiceProvider built (viable path), wired into getTTSProviders. Receipt: docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-04.md gate: no record -> docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-04.md
+
+- Task 6 (`2ef420f`): done gate: no record -> docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-06.md
+
+- Task 3 (`f7f9422`): COMPLETED, verified — MuseImageProvider built against Muse Image's edits endpoint, wired into getImageProviders for imageProvider === "muse". Owner self-flagged the missing dispatch test (same gap Track B was rejected for) and closed it before integration in a follow-up pass to the same owner. Receipt: docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-03.md
+
+- Track B track-end review (spec + standards lenses, `convening-code-review`): round 1 REJECTED — spec lens 1 MAJOR (missing `ttsProviders.test.ts` muse-dispatch assertion) + 1 MINOR (`safety_violation` wrong error code); standards lens 2 MAJOR (unguarded global `WebSocket` under the repo's Node ≥20 floor; duplicated lease/decrypt/release + scheduler-default logic) + 3 MINOR. Reports: `.rolepod/evidence/review/meta-muse-provider-trackB-spec.md`, `.rolepod/evidence/review/meta-muse-provider-trackB-standards.md`. One consolidated fix dispatched to the same owner, landed as `11c4557`. Round 2 (fresh reviewer, delta-only): APPROVED — all 7 findings ADDRESSED, both suites green, no new break. Report: `.rolepod/evidence/review/meta-muse-provider-B-r2.md`. Track B review closed.
+
 ## Follow-ups
-(none yet)
+- Task 2's spike (`docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-02.md`) confirmed Muse Realtime Voice is text-drivable and the server's transcript matched the Burmese input verbatim, but perceptual audio intelligibility was never human-verified (no audio-playback tool in the sandbox) — someone should listen to the saved sample before trusting the voice sector in production. Spec: Open questions (voice viability).
+- Meta's own Model API docs show the wrong event shape for Realtime Voice (`item.type: "message"`); the live server actually requires `type: "instruction"` — Task 4 should confirm this against the real API rather than trusting the docs, and flag it to Meta if still wrong.
+- Task 6's `videoClip.ts` `gatherLockedRefs()` duplicates `sceneImage.ts`'s locked-character/object ref-gathering logic rather than sharing a helper — `sceneImage.ts` exports none and was outside Task 6's Files. A future refactor should extract one shared helper into `@storyreel/core` if a third caller needs it.
+- Task 6: a `MUSE_DIRECT` sub-clip has no Ken Burns fallback when Muse's own provider ladder is exhausted (no source image to pan/zoom) — the job fails outright instead. Acceptable since Muse is an explicit user choice, but worth a product decision on whether a Muse outage needs its own "no video" UX.
+- Task 3's `MuseImageProvider` assumes Muse's `/images/edits` request body is JSON with `data:` URI strings for reference images (not multipart/form-data) — same open gap already flagged in `MuseVideoProvider.ts`. Verify against the account's own Model API reference before the first non-mocked call.
