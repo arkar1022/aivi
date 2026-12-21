@@ -4,6 +4,7 @@ import {
   CredentialScheduler,
   EdgeTTSProvider,
   MockTTSProvider,
+  MuseVoiceProvider,
   MyanmarTTSProvider,
   ProviderError,
   decrypt,
@@ -31,6 +32,9 @@ export interface TTSProviderDeps {
   /** Test seam: swap in a fake `TTSProvider` instead of constructing the real
    * `MyanmarTTSProvider` (and never touching `@gradio/client` or the network). */
   createMyanmarProvider?: () => TTSProvider;
+  /** Test seam: swap in a fake `TTSProvider` instead of constructing the real
+   * `MuseVoiceProvider` (and never touching the Muse Realtime Voice WebSocket or the network). */
+  createMuseProvider?: (opts: { apiKey: string }) => TTSProvider;
 }
 
 function candidateFromRow(row: DbProviderCredential): CandidateCredential {
@@ -118,6 +122,66 @@ function wrapCredential(
 }
 
 /**
+ * Wraps one `meta_muse` `ProviderCredential` row into a `TTSProvider`. Same
+ * lease/decrypt/release shape as `wrapCredential` above (one shared
+ * `meta_muse` row, per spec §4, also used by the image/video sectors) --
+ * the decrypted secret lives only in this function's local `apiKey`
+ * variable, passed to `MuseVoiceProvider`'s constructor and nowhere else.
+ */
+function wrapMuseCredential(
+  row: DbProviderCredential,
+  deps: {
+    scheduler: CredentialScheduler;
+    masterKey: string;
+    jobType: TTSJobType;
+    createMuseProvider: NonNullable<TTSProviderDeps["createMuseProvider"]>;
+  },
+): TTSProvider {
+  const candidate = candidateFromRow(row);
+
+  return {
+    id: `muse:${row.id}`,
+    async synthesize(
+      req: Parameters<TTSProvider["synthesize"]>[0],
+      ctx: ProviderContext,
+    ): ReturnType<TTSProvider["synthesize"]> {
+      const lease = await deps.scheduler.acquire("meta_muse", deps.jobType, [candidate]);
+      if (!lease) {
+        throw new ProviderError("PROVIDER_UNAVAILABLE", "No meta_muse credential currently has capacity");
+      }
+
+      let outcome: AcquireOutcome = "FAILURE";
+      try {
+        const apiKey = decrypt(row.secretEnc, deps.masterKey);
+        const provider = deps.createMuseProvider({ apiKey });
+        const decryptedCredential: DecryptedCredential = {
+          id: row.id,
+          provider: row.provider,
+          label: row.label,
+          enabled: row.enabled,
+          status: row.status,
+          maxConcurrency: row.maxConcurrency,
+          inFlight: row.inFlight,
+          usedToday: row.usedToday,
+          priority: row.priority,
+          secret: apiKey,
+        };
+        const result = await provider.synthesize(req, { ...ctx, credential: decryptedCredential });
+        outcome = "SUCCESS";
+        return result;
+      } catch (err) {
+        if (err instanceof ProviderError && err.code === "AUTH_INVALID") outcome = "AUTH_INVALID";
+        else if (err instanceof ProviderError && err.code === "QUOTA_EXHAUSTED") outcome = "QUOTA_EXHAUSTED";
+        else outcome = "FAILURE";
+        throw err;
+      } finally {
+        await deps.scheduler.release(lease, outcome);
+      }
+    },
+  };
+}
+
+/**
  * `MOCK_PROVIDERS=true` -- the gate M1/M2/M3 already use -- returns exactly
  * one fixture `MockTTSProvider` and never queries the database or touches a
  * real credential (no code path below this check runs). Otherwise, queries
@@ -146,6 +210,33 @@ export async function getTTSProviders(
   if (ttsEngine === "myanmar_tts") {
     const createMyanmarProvider = deps.createMyanmarProvider ?? (() => new MyanmarTTSProvider());
     return [createMyanmarProvider(), new EdgeTTSProvider()];
+  }
+
+  // Project-level choice: Muse Realtime Voice (Task 2's spike confirmed
+  // text-drivable), ahead of edge-tts, with edge-tts kept as this
+  // provider's own fallback on any real failure -- same shape as
+  // myanmar_tts above, sharing the one `meta_muse` ProviderCredential row
+  // (spec §4) rather than a dedicated credential.
+  if (ttsEngine === "muse") {
+    const museRows = await prisma.providerCredential.findMany({
+      where: { provider: "meta_muse", enabled: true },
+      orderBy: { priority: "asc" },
+    });
+    if (museRows.length === 0) return [new EdgeTTSProvider()];
+
+    const museMasterKey = deps.masterKey ?? process.env.MASTER_KEY;
+    if (!museMasterKey) {
+      throw new Error("MASTER_KEY is required to decrypt meta_muse provider credentials when MOCK_PROVIDERS is not true");
+    }
+
+    const museScheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
+    const museJobType = deps.jobType ?? "TTS";
+    const createMuseProvider = deps.createMuseProvider ?? ((opts) => new MuseVoiceProvider(opts));
+
+    const museProviders = museRows.map((row) =>
+      wrapMuseCredential(row, { scheduler: museScheduler, masterKey: museMasterKey, jobType: museJobType, createMuseProvider }),
+    );
+    return [...museProviders, new EdgeTTSProvider()];
   }
 
   // Explicit free/local-development mode. Edge TTS needs no credential,

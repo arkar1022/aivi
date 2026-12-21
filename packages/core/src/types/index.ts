@@ -57,6 +57,12 @@ export type { AzureSpeechClient } from "../providers/azure/AzureTTSProvider";
 export { EdgeTTSProvider } from "../providers/edge/EdgeTTSProvider";
 export type { EdgeSpeechClient } from "../providers/edge/EdgeTTSProvider";
 
+// Task 4 (meta-muse-provider plan, track B): Muse Realtime Voice adapter --
+// see `ttsProviders.ts` for how `Project.ttsEngine === "muse"` picks this
+// over edge-tts/myanmar_tts.
+export { MuseVoiceProvider } from "../providers/metaMuse/MuseVoiceProvider";
+export type { MuseVoiceClient, MuseVoiceResult } from "../providers/metaMuse/MuseVoiceProvider";
+
 // Task 1 (M5 Video): real VideoProvider adapters -- fal (first rung of
 // §8.3's video fallback ladder), Replicate (second rung) and the HF Space
 // pool (third rung, via @gradio/client) -- plus apps/worker's dispatcher
