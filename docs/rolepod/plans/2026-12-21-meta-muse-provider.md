@@ -7,14 +7,16 @@
 ---
 
 ## Status
-6/7 done · 1 running
+7/7 done · 0 running
 - Task 1 — Schema + credential migration: done (`793b75c`)
 - Task 2 — Muse Realtime Voice spike: done (`no-commit`)
 - Task 3 — Image adapter (MuseImageProvider): done (`f7f9422`)
-- Task 4 — Voice adapter (MuseVoiceProvider): done (`c1c427c`, fix round `11c4557`) — Track B review closed (round 2: APPROVED)
+- Task 4 — Voice adapter (MuseVoiceProvider): done (`c1c427c`)
 - Task 5 — Motion adapter (MuseVideoProvider, image-skip capable): done (`1bb3372`)
 - Task 6 — Pipeline skip-image branch: done (`2ef420f`)
-- Task 7 — Project-creation form UI: running (rolepod-builder, since 14:07)
+- Task 7 — Project-creation form UI: done (`2b54377`, fix round `15ebc5e`)
+
+Both tracks' review rounds are closed (Track B: round 2 APPROVED; Track A: round 2 APPROVED — see `## Changes during build` for detail). Track B merged into `director-ai-expansion`. Track A pending merge.
 
 ## Source spec
 /Users/arkar/Documents/AIViWork/StoryReel/docs/rolepod/specs/meta-muse-provider-2026-12-21.md
@@ -124,13 +126,13 @@
 - **Delivers:** `"Muse"` appears as a selectable option in the project-creation form's image-provider, voice-provider, and (new) motion-provider controls.
 - **Blocked by:** Task 1
 - **Track:** A
-- [ ] **Files:** `apps/web/src/app/projects/new/NewProjectForm.tsx`
+- [x] **Files:** `apps/web/src/app/projects/new/NewProjectForm.tsx`
 - **Read first:** `apps/web/src/app/projects/new/NewProjectForm.tsx` (existing `imageProvider`/`ttsEngine` select controls to copy the pattern from)
-- [ ] **Change:**
-  - [ ] add `"muse"` as an option in the existing image-provider and voice/TTS-engine selects
-  - [ ] add a new motion-provider select (`"auto"` / `"muse"`), following the same control pattern
-  - [ ] if Task 4 found Muse voice non-viable, this task's voice-provider select omits `"muse"` instead
-- [ ] **Test / evidence:** Playwright smoke pass at Ship covering the three selects render and submit correctly (per the user's standing instruction to use Playwright, not the Chrome extension, for this feature's browser verification) — not a per-task browser test
+- [x] **Change:**
+  - [x] add `"muse"` as an option in the existing image-provider and voice/TTS-engine selects
+  - [x] add a new motion-provider select (`"auto"` / `"muse"`), following the same control pattern
+  - [x] if Task 4 found Muse voice non-viable, this task's voice-provider select omits `"muse"` instead
+- [x] **Test / evidence:** Playwright smoke pass at Ship covering the three selects render and submit correctly (per the user's standing instruction to use Playwright, not the Chrome extension, for this feature's browser verification) — not a per-task browser test
 - **Command:** `cd apps/web && pnpm exec tsc -p tsconfig.json --noEmit`
 - **Owner:** rolepod-builder
 
@@ -188,6 +190,12 @@ Task 2 (the voice spike) is exploratory, not a failing-Command loop: "failure" t
 - Task 3 (`f7f9422`): COMPLETED, verified — MuseImageProvider built against Muse Image's edits endpoint, wired into getImageProviders for imageProvider === "muse". Owner self-flagged the missing dispatch test (same gap Track B was rejected for) and closed it before integration in a follow-up pass to the same owner. Receipt: docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-03.md
 
 - Track B track-end review (spec + standards lenses, `convening-code-review`): round 1 REJECTED — spec lens 1 MAJOR (missing `ttsProviders.test.ts` muse-dispatch assertion) + 1 MINOR (`safety_violation` wrong error code); standards lens 2 MAJOR (unguarded global `WebSocket` under the repo's Node ≥20 floor; duplicated lease/decrypt/release + scheduler-default logic) + 3 MINOR. Reports: `.rolepod/evidence/review/meta-muse-provider-trackB-spec.md`, `.rolepod/evidence/review/meta-muse-provider-trackB-standards.md`. One consolidated fix dispatched to the same owner, landed as `11c4557`. Round 2 (fresh reviewer, delta-only): APPROVED — all 7 findings ADDRESSED, both suites green, no new break. Report: `.rolepod/evidence/review/meta-muse-provider-B-r2.md`. Track B review closed.
+
+- Task 7 (`2b54377`): done gate: no record -> docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-07.md
+
+- Track A track-end review (size-split per task — 5 code tasks, 27 files/2492 lines over the convening-code-review split threshold — one spec + one standards lens per task, 10 reviewers total): Task 1 APPROVED×2 (0 findings). Task 5: spec APPROVED, standards APPROVED-WITH-NITS (1 MAJOR — untested/unenforced prompt-only validation branch in `MuseVideoProvider`; 1 MINOR — misleading HTTP-500 fallback message). Task 6: spec REJECTED (2 MAJOR — Muse `generate()` call dropped `motionPrompt`/camera against spec §2's wording; zero direct test coverage of the new `MUSE_DIRECT` branch in `videoClip.ts`), standards APPROVED-WITH-NITS (1 MAJOR — `gatherLockedRefs()` duplicates `sceneImage.ts`, parked as the already-tracked Follow-up below; 1 MINOR — bare magic number). Task 3: spec APPROVED, standards REJECTED (1 MAJOR — `ctx.signal` never wired into `MuseImageProvider`'s `fetch`, so job cancellation couldn't stop an in-flight request, violating ARCHITECTURE.md §8.2's CANCELLED contract). Task 7: spec APPROVED (1 Follow-up — same `SceneBoard.tsx` gap below), standards REJECTED (1 MAJOR — every `imageSource` binary check in `SceneBoard.tsx` silently mishandled `MUSE_DIRECT`; 1 MINOR — missing voice-option scope note, not acted on). Reports: `.rolepod/evidence/review/meta-muse-provider-A-task{01,03,05,06,07}-{spec,standards}.md`. One consolidated fix dispatched (`15ebc5e`) covering all open MAJORs/MINORs above. While reviewing that fix's own decision brief, the Lead independently caught and fixed one more real blocker the builder had surfaced but left out of scope per its brief: `SceneBoard.tsx`'s "Generate clip" button and its hint were gated on `imageStatus !== "SUCCEEDED"`, which is permanently true for `MUSE_DIRECT` (no image step ever completes) — this would have made Muse-motion clip generation impossible from the UI. Round 2 (fresh reviewer, delta-only, all 7 items including the Lead's own fix): APPROVED, 0 findings, no new break, all suites green. Report: `.rolepod/evidence/review/meta-muse-provider-A-r2.md`. Track A review closed.
+
+- Spec correction: `meta-muse-provider-2026-12-21.md`'s Constraints section said the Muse key was stored under the stray `OPENROUTER_API_KEY` and should be removed once migrated — Task 1's spec-lens reviewer flagged this premise as wrong (`OPENROUTER_API_KEY` is a separate, real, user-provided credential, untouched throughout; the Muse key was under its own `META_MUSE_API_KEY` line from the start of the build). Corrected in the spec file directly.
 
 ## Follow-ups
 - Task 2's spike (`docs/rolepod/tasks/2026-12-21-meta-muse-provider/task-02.md`) confirmed Muse Realtime Voice is text-drivable and the server's transcript matched the Burmese input verbatim, but perceptual audio intelligibility was never human-verified (no audio-playback tool in the sandbox) — someone should listen to the saved sample before trusting the voice sector in production. Spec: Open questions (voice viability).
