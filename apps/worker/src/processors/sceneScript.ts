@@ -8,6 +8,7 @@ import { countBurmeseSyllables, vo_unit_name } from "@storyreel/core/src/text/bu
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
+import { normalizeSceneBatch } from "./normalizeSceneBatch";
 
 /**
  * Real SCENE_SCRIPT payload (AGENT_PROMPTS.md §3 / ARCHITECTURE.md §4.3).
@@ -524,14 +525,14 @@ export async function processSceneScript(
         languageCode: project.language,
         scriptStyle: project.tone,
       });
-      const batch = await callWithRepair(
+      const batch = await callWithRepair<SceneBatch>(
         llm,
         {
           system,
           input,
           schemaName: "scene_batch",
           schema: sceneBatchJsonSchema,
-          zod: schema,
+          zod: z.preprocess((value) => normalizeSceneBatch(value, project.language), schema) as unknown as typeof schema,
         },
         providerContext(),
         {
