@@ -182,10 +182,12 @@ export class MuseVideoProvider implements VideoProvider {
     req: Parameters<VideoProvider["generate"]>[0],
     ctx: ProviderContext,
   ): ReturnType<VideoProvider["generate"]> {
-    if (!req.image && (!req.refs || req.refs.length === 0)) {
-      throw new ProviderError("BAD_INPUT", "Meta Muse video request needs either an image or a prompt + refs");
-    }
-
+    // Verified live 2026-12-21 (meta-muse-provider plan, Follow-up): Muse
+    // can generate from a bare prompt with no image and no reference_images
+    // at all -- a real call with only `{ model, prompt }` succeeded. The
+    // prior guard here rejecting that case was never checked against the
+    // live API and blocked exactly this (a no-character scene with nothing
+    // to reference); removed.
     const referenceImages: { image_url: string }[] = [];
     if (req.image) {
       referenceImages.push({ image_url: `data:application/octet-stream;base64,${req.image.toString("base64")}` });
@@ -198,13 +200,18 @@ export class MuseVideoProvider implements VideoProvider {
     // parameters by the live API -- never sent. `ratio` defaults to 16:9
     // only when the caller didn't supply `req.aspectRatio` (every current
     // caller does, via `IMAGE_ASPECT_RATIO_BY_LAYOUT[project.layout]`).
+    // `reference_images` is omitted entirely when empty, rather than sent
+    // as `[]` -- unverified, and the image endpoint's own empty-array case
+    // is a confirmed 400, so the safer verified shape is "absent".
     const input: Record<string, unknown> = {
       model: this.model,
       prompt: req.prompt,
       duration: req.durationSec,
       ratio: req.aspectRatio ?? "16:9",
-      reference_images: referenceImages,
     };
+    if (referenceImages.length > 0) {
+      input.reference_images = referenceImages;
+    }
 
     let result: MuseVideoResult;
     try {

@@ -113,34 +113,30 @@ describe("MuseVideoProvider", () => {
       expect(result.meta).toMatchObject({ mode: "direct" });
     });
 
-    it("throws BAD_INPUT when both image and refs are missing", async () => {
-      const generate = vi.fn();
+    it("sends the request with no reference_images field when both image and refs are absent (verified live: Muse accepts a bare prompt)", async () => {
+      const generate = vi.fn().mockResolvedValue({ video: Buffer.from("video-bytes") });
       const provider = new MuseVideoProvider({ apiKey: "unused", client: { generate } });
 
-      await expect(
-        provider.generate({ prompt: "", negativePrompt: "n", durationSec: 5 }, ctx),
-      ).rejects.toMatchObject({ code: "BAD_INPUT" });
-      expect(generate).not.toHaveBeenCalled();
+      const result = await provider.generate(
+        { prompt: "a quiet alley at dusk, no characters", negativePrompt: "n", durationSec: 5, aspectRatio: "9:16" },
+        ctx,
+      );
+
+      expect(generate).toHaveBeenCalledTimes(1);
+      const input = generate.mock.calls[0]![0] as Record<string, unknown>;
+      expect(input.reference_images).toBeUndefined();
+      expect(input.image).toBeUndefined();
+      expect(result.video).toEqual(Buffer.from("video-bytes"));
+      expect(result.meta).toMatchObject({ mode: "direct" });
     });
 
-    it("throws BAD_INPUT when a prompt is supplied but both image and refs are absent", async () => {
-      const generate = vi.fn();
+    it("also omits reference_images when refs is an empty array and image is absent", async () => {
+      const generate = vi.fn().mockResolvedValue({ video: Buffer.from("v") });
       const provider = new MuseVideoProvider({ apiKey: "unused", client: { generate } });
 
-      await expect(
-        provider.generate({ prompt: "a lantern floating over a river at dusk", negativePrompt: "n", durationSec: 5 }, ctx),
-      ).rejects.toMatchObject({ code: "BAD_INPUT" });
-      expect(generate).not.toHaveBeenCalled();
-    });
+      await provider.generate({ prompt: "a lantern floating over a river at dusk", negativePrompt: "n", durationSec: 5, refs: [] }, ctx);
 
-    it("throws BAD_INPUT when refs is an empty array and image is absent", async () => {
-      const generate = vi.fn();
-      const provider = new MuseVideoProvider({ apiKey: "unused", client: { generate } });
-
-      await expect(
-        provider.generate({ prompt: "a lantern floating over a river at dusk", negativePrompt: "n", durationSec: 5, refs: [] }, ctx),
-      ).rejects.toMatchObject({ code: "BAD_INPUT" });
-      expect(generate).not.toHaveBeenCalled();
+      expect((generate.mock.calls[0]![0] as Record<string, unknown>).reference_images).toBeUndefined();
     });
   });
 
