@@ -51,6 +51,14 @@ describe("buildAzureSsml", () => {
     expect(ssml).toContain("say &quot;hi&quot; &amp; &lt;bye&gt;");
   });
 
+  it("renders normalizeBurmeseText's pause markers as real SSML <break> tags, not literal escaped text", () => {
+    const ssml = buildAzureSsml("my-MM-NilarNeural", "ဟုတ်ကဲ့[[pause:long]] ဟုတ်ကဲ့[[pause:short]]", 0);
+    expect(ssml).toContain('<break time="500ms"/>');
+    expect(ssml).toContain('<break time="250ms"/>');
+    expect(ssml).not.toContain("[[pause:");
+    expect(ssml).not.toContain("&lt;break");
+  });
+
   it("renders a negative ratePercent without a leading +", () => {
     const ssml = buildAzureSsml("en-US-AriaNeural", "slow down", -10);
     expect(ssml).toContain('rate="-10%"');

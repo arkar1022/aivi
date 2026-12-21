@@ -66,14 +66,26 @@ export const SCRIPT_STYLE_PRESETS = [
 export type ScriptStyleId = (typeof SCRIPT_STYLE_PRESETS)[number]["id"];
 export const scriptStyleSchema = z.enum(SCRIPT_STYLE_PRESETS.map((style) => style.id) as [ScriptStyleId, ...ScriptStyleId[]]);
 
+// Projects created before this prompt rollout retain their original narration
+// behavior when a scene script is regenerated. No project rows are rewritten.
+export const STORYTELLING_V2_ROLLOUT_AT = "2026-12-21T05:14:50.000Z";
+
+export function usesStorytellingV2(createdAt: Date | string): boolean {
+  const timestamp = new Date(createdAt).getTime();
+  return Number.isFinite(timestamp) && timestamp >= Date.parse(STORYTELLING_V2_ROLLOUT_AT);
+}
+
 export function getScriptStyle(styleId: string | null | undefined) {
   return SCRIPT_STYLE_PRESETS.find((style) => style.id === styleId) ?? SCRIPT_STYLE_PRESETS[2];
 }
 
 /** This exact mode block is shown to users and appended to the scene writer prompt. */
-export function buildScriptStylePromptSnapshot(styleId: string | null | undefined, languageCode = "my-MM"): string {
+export function buildScriptStylePromptSnapshot(styleId: string | null | undefined, languageCode = "my-MM", storytellingV2 = true): string {
   const style = getScriptStyle(styleId);
-  const burmeseRegister = languageCode === "my-MM"
+  const humanStorytelling = storytellingV2 && style.id === "storytelling" && languageCode === "my-MM";
+  const burmeseRegister = humanStorytelling
+    ? `\n\nBURMESE SPOKEN STORYTELLING REGISTER\nWrite as a human Burmese storyteller telling this particular story aloud, with warmth, rhythm, and a consistent narrator voice. Let each sentence ending follow its meaning: a plain event can end in “တယ်။”, a changed state in “ပြီ။”, an intended or expected action in “မယ်။”, a negative in “ဘူး။”, and an earned conversational emphasis may end in “တာပေါ့။” or another idiomatic form. These are examples, not a list to cycle through or a quota to meet. Use “ပါတယ်။” only when the moment genuinely calls for a respectful or polite register; do not use it as the default ending. Vary sentence shape, openings, and endings through the story without forcing variation. Keep every line a complete spoken thought ending in “။”, and keep the final scene's resolution specific to the events and characters rather than adding a stock moral or sign-off. Use connectors only when they express a real relationship; never leave a line unfinished on one.`
+    : languageCode === "my-MM"
     ? `\n\nBURMESE SPOKEN REGISTER\nUse courteous, natural spoken Burmese. Prefer polite sentence endings such as “ပါတယ်။” where they fit; vary endings naturally and do not mechanically append “ပါတယ်” to every line. Avoid a bare informal “တယ်” ending in polite narration. Use connectors such as “နဲ့”, “ပြီးတော့”, “ဒါကြောင့်”, “ဒါပေမယ့်”, or “အပြင်” when they clarify a real relationship between ideas. Do not omit a connector that is needed for the meaning, and do not force one just to link scenes. Never leave a sentence unfinished on a connector.`
     : "";
   return `NARRATION STYLE: ${style.label}\n${style.instructions}${burmeseRegister}`;

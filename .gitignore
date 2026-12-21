@@ -11,3 +11,4 @@ packages/db/src/generated/
 .next/
 next-env.d.ts
 apps/web/AGENTS.md
+artifacts/

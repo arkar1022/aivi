@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
 import { checkBudget } from "../../../../../../lib/budget";
-import { checkConcurrentPipelines } from "../../../../../../lib/rateLimit";
+import { CONCURRENT_PIPELINE_RETRY_AFTER_SECONDS, getConcurrentPipelineStatus } from "../../../../../../lib/rateLimit";
 import { getCharacterImageQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
@@ -66,9 +66,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // Task 1's budget gate above (this task's own ordering choice: budget
   // first since an over-budget project should never also need a rate-limit
   // check; concurrent-pipelines second; consistent across all four routes).
-  const withinConcurrencyLimit = await checkConcurrentPipelines(prisma, access.project.userId);
-  if (!withinConcurrencyLimit) {
-    return NextResponse.json({ error: "RATE_LIMITED", reason: "concurrent_pipelines" }, { status: 429 });
+  const concurrency = await getConcurrentPipelineStatus(prisma, access.project.userId);
+  if (!concurrency.allowed) {
+    return NextResponse.json({
+      error: "RATE_LIMITED", reason: "concurrent_pipelines", ...concurrency,
+      retryAfterSeconds: CONCURRENT_PIPELINE_RETRY_AFTER_SECONDS,
+      message: `StoryReel's generation limit is ${concurrency.limit} active projects. ${concurrency.activePipelines} currently have generation work in progress. This is an app concurrency limit, not an image-credit limit.`,
+    }, { status: 429 });
   }
 
   const characters = await prisma.character.findMany({
@@ -84,29 +88,34 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const jobs = await Promise.all(
     characters.map(async (character) => {
+      let retryFailedJob = false;
       if (!force) {
         const idempotencyKey = createHash("sha256").update(`CHARACTER_IMAGE:${character.id}`).digest("hex");
 
         const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
-        if (existing) {
+        if (existing && existing.status !== "FAILED" && existing.status !== "CANCELLED") {
           return existing;
         }
 
-        const jobId = randomUUID();
-        const job = await prisma.job.create({
-          data: {
-            id: jobId,
-            projectId,
-            type: "CHARACTER_IMAGE",
-            status: "QUEUED",
-            maxAttempts: 4,
-            idempotencyKey,
-          },
-        });
+        retryFailedJob = existing !== null;
 
-        await queue.add("character-image-job", { jobId, projectId, characterId: character.id });
+        if (!retryFailedJob) {
+          const jobId = randomUUID();
+          const job = await prisma.job.create({
+            data: {
+              id: jobId,
+              projectId,
+              type: "CHARACTER_IMAGE",
+              status: "QUEUED",
+              maxAttempts: 4,
+              idempotencyKey,
+            },
+          });
 
-        return job;
+          await queue.add("character-image-job", { jobId, projectId, characterId: character.id });
+
+          return job;
+        }
       }
 
       const idempotencyKey = createHash("sha256")
@@ -129,7 +138,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         jobId,
         projectId,
         characterId: character.id,
-        forceRegenerate: true,
+        forceRegenerate: force || retryFailedJob,
       });
 
       return job;

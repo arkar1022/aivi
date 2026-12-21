@@ -11,6 +11,7 @@ const defaultStyle: EdlSubtitleStyle = {
   size: 42,
   color: "#FFFFFF",
   outline: 3,
+  outlineColor: "#000000",
   position: "bottom",
 };
 
@@ -116,5 +117,24 @@ describe("renderSubtitleOverlayPng", () => {
 
     expect(topCount).toBeGreaterThan(50);
     expect(topCount).toBeGreaterThan(bottomCount);
+  });
+
+  it("uses the configured fill color and outline color in rendered subtitle pixels", async () => {
+    const style: EdlSubtitleStyle = { ...defaultStyle, color: "#FFFFFF", outlineColor: "#FF0000" };
+    const png = await renderSubtitleOverlayPng(makeCue("မင်္ဂလာပါ"), style, WIDTH, HEIGHT);
+    const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
+    let whiteFillPixels = 0;
+    let redOutlinePixels = 0;
+    for (let i = 0; i < data.length; i += info.channels) {
+      const red = data[i] ?? 0;
+      const green = data[i + 1] ?? 0;
+      const blue = data[i + 2] ?? 0;
+      const alpha = data[i + 3] ?? 0;
+      if (!alpha) continue;
+      if (red > 235 && green > 235 && blue > 235) whiteFillPixels++;
+      if (red > 180 && green < 80 && blue < 80) redOutlinePixels++;
+    }
+    expect(whiteFillPixels).toBeGreaterThan(20);
+    expect(redOutlinePixels).toBeGreaterThan(20);
   });
 });

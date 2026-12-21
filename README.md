@@ -8,11 +8,12 @@ rendered video with subtitles — in Burmese by default
 `/Users/arkar/Documents/AIViWork/Instructions/references/ARCHITECTURE.md`
 for the full design.
 
-This repository is currently at **Milestone 1 (Foundation)**: the
-monorepo scaffold, DB schema, auth, S3 uploads, BullMQ worker skeleton,
-SSE, provider interfaces + credential pool, and an admin credentials UI —
-all running end to end against **mock** providers. See `docs/STATUS.md`
-for the full what-works / what's-mocked / known-gaps breakdown.
+The pipeline uses real OpenAI story planning, scene scripting, image
+generation, and moderation when `MOCK_PROVIDERS=false`. Burmese voiceover
+uses Edge TTS unless Azure credentials are configured. Video generation
+uses the configured provider pool and falls back to pan/zoom clips if all
+video providers fail. `docs/STATUS.md` tracks current implementation and
+known gaps.
 
 ## Prerequisites
 
@@ -39,22 +40,37 @@ pnpm install
 
 # 3. Create your local env file(s) from the template
 cp .env.example .env
-# Fill in: MOCK_PROVIDERS=true, DATABASE_URL, REDIS_URL, MASTER_KEY (32-byte
+# Fill in: MOCK_PROVIDERS=false, DATABASE_URL, REDIS_URL=redis://localhost:6379/1, MASTER_KEY (32-byte
 # base64), AUTH_SECRET, AUTH_URL, S3_*. apps/web and apps/worker each load
 # their own .env relative to their own working directory, so copy the same
-# values into apps/web/.env and apps/worker/.env too.
+# values into apps/web/.env and apps/worker/.env too. For live images, set
+# OPENAI_API_KEY in both apps/web/.env and apps/worker/.env. The image key
+# seed command imports it into the encrypted provider pool; keep MASTER_KEY
+# the same in both files so the worker can decrypt it. OPENAI_MODEL defaults
+# to gpt-5.4-mini for general text work; Burmese scene scripts use the more
+# capable gpt-6.2-astra by default (override with OPENAI_SCENE_SCRIPT_MODEL).
+# Scene and character images default to gpt-image-2.5-flare at low quality.
 
-# 4. Seed a test admin user, a test normal user, and mock provider credentials
+# 4. Apply the DB schema, then seed local users and real provider credentials
+set -a
+. apps/web/.env
+set +a
+pnpm --filter @storyreel/db exec prisma db push
 pnpm run seed
 
-# 5. Run the apps (separate terminals)
+# 5. Run the apps (separate terminals). The worker needs its env loaded:
 pnpm --filter @storyreel/web dev
-pnpm --filter @storyreel/worker dev   # or, until apps/worker gets a dev
-                                       # script (see docs/STATUS.md "Known
-                                       # gaps"): cd apps/worker && npx tsx src/index.ts
+# In a second terminal:
+cd apps/worker
+set -a
+. ./.env
+set +a
+pnpm dev
 
-# 6. Prove the whole M1 slice runs end to end on mocks
-pnpm run smoke:m1
+# 6. Visit http://localhost:3000/api/auth/signin and sign in with
+#    user@storyreel.dev (the local dev credential form asks for email only).
+#    Then open http://localhost:3000/projects/new. Story and scene generation
+#    use OpenAI; TTS uses Edge.
 ```
 
 `pnpm run smoke:m1` signs in as the seeded test user through the real

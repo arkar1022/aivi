@@ -66,13 +66,29 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ error: "NO_EDL" }, { status: 400 });
     }
 
-    const idempotencyKey = createHash("sha256")
-      .update(`RENDER:${projectId}:${JSON.stringify(project.edl)}:${JSON.stringify(options ?? {})}`)
+    // Bump the render revision when baked-in output semantics change so old
+    // completed MP4 jobs cannot mask fixes (such as subtitle burn-in).
+    const renderRequestKey = createHash("sha256")
+      .update(`RENDER:subtitle-burn-v3:${projectId}:${JSON.stringify(project.edl)}:${JSON.stringify(options ?? {})}`)
       .digest("hex");
 
+    let idempotencyKey = renderRequestKey;
     const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
-    if (existing) {
-      return NextResponse.json({ jobId: existing.id });
+    if (existing?.status === "QUEUED" || existing?.status === "RUNNING") {
+      return NextResponse.json({ jobId: existing.id, status: existing.status });
+    }
+    if (existing?.status === "SUCCEEDED") {
+      const renderedAsset = await prisma.asset.findFirst({
+        where: { projectId, kind: "RENDER", inputHash: existing.id },
+        select: { id: true },
+      });
+      if (renderedAsset) {
+        return NextResponse.json({ jobId: existing.id, status: "SUCCEEDED", assetId: renderedAsset.id });
+      }
+      idempotencyKey = `${renderRequestKey}:retry:${randomUUID()}`;
+    } else if (existing) {
+      // A failed render can be retried without requiring the user to edit the EDL.
+      idempotencyKey = `${renderRequestKey}:retry:${randomUUID()}`;
     }
 
     const jobId = randomUUID();
@@ -90,7 +106,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const renderQueue = getRenderQueue();
     await renderQueue.add("render-job", { jobId, projectId, options });
 
-    return NextResponse.json({ jobId });
+    return NextResponse.json({ jobId, status: "QUEUED" });
   }
 
   // type === "zip" (Task 4): no EDL requirement -- a ZIP reflects "whatever

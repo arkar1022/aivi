@@ -19,10 +19,8 @@ import { useRouter } from "next/navigation";
  *   contract `references/route.ts` and this task's `upload/route.ts` use),
  *   presigns via `POST .../upload`, then `PUT`s the file straight to the
  *   returned URL.
- * - No board-read API route is in this task's Files allowed, so after any
- *   mutation (or an SSE `CHARACTER_IMAGE` `SUCCEEDED`/`FAILED` message)
- *   this calls `router.refresh()`: the server component re-runs its own
- *   scoped Prisma queries and this component re-renders with fresh props.
+ * - The board refreshes its server-rendered takes after a completed image
+ *   job, lock, upload, or matching SSE message.
  */
 interface CharacterTake {
   id: string;
@@ -83,6 +81,9 @@ interface CharacterBoardProps {
   initialCharacters: CharacterBoardCharacter[];
   initialObjects: ObjectBoardObject[];
 }
+
+type CharacterJobStatus = "QUEUED" | "RUNNING" | "WAITING_CREDENTIAL" | "SUCCEEDED" | "FAILED" | "CANCELLED";
+type CharacterJob = { id: string; status: CharacterJobStatus };
 
 export function CharacterBoard({ projectId, initialCharacters, initialObjects }: CharacterBoardProps) {
   const router = useRouter();
@@ -167,20 +168,73 @@ function CharacterCard({
   onError: (message: string | null) => void;
 }) {
   const router = useRouter();
-  const [generating, setGenerating] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [job, setJob] = useState<CharacterJob | null>(null);
+  const [generationFailed, setGenerationFailed] = useState(false);
+  const [generationRequestError, setGenerationRequestError] = useState<string | null>(null);
+  const [statusCheckFailed, setStatusCheckFailed] = useState(false);
   const [locking, setLocking] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const jobStorageKey = `storyreel:character-job:${projectId}:${character.id}`;
+  const generating = submitting || job !== null;
+
+  // Keep the job visible after a reload; its ID is scoped to this card.
+  useEffect(() => {
+    const savedJobId = window.localStorage.getItem(jobStorageKey);
+    if (savedJobId) setJob({ id: savedJobId, status: "QUEUED" });
+  }, [jobStorageKey]);
+
+  useEffect(() => {
+    if (!job) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    async function checkStatus() {
+      try {
+        const res = await fetch(`/api/projects/${projectId}/characters/jobs/${job!.id}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`Status request failed: ${res.status}`);
+        const latest = (await res.json()) as CharacterJob;
+        if (stopped) return;
+        setStatusCheckFailed(false);
+        if (latest.status === "SUCCEEDED" || latest.status === "FAILED" || latest.status === "CANCELLED") {
+          window.localStorage.removeItem(jobStorageKey);
+          setJob(null);
+          if (latest.status === "SUCCEEDED") {
+            setGenerationFailed(false);
+            router.refresh();
+          } else {
+            setGenerationFailed(true);
+          }
+          return;
+        }
+        setJob((current) => current?.id === latest.id ? latest : current);
+      } catch {
+        // A transient network error does not mean the image job stopped.
+        if (!stopped) setStatusCheckFailed(true);
+      }
+      if (!stopped) timer = setTimeout(checkStatus, 2500);
+    }
+
+    void checkStatus();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [job?.id, projectId, jobStorageKey, router]);
 
   async function handleGenerate() {
     onError(null);
-    setGenerating(true);
+    setGenerationFailed(false);
+    setGenerationRequestError(null);
+    setStatusCheckFailed(false);
+    setSubmitting(true);
     try {
       // "Regenerate" (an existing take already exists) always forces a new
       // version; plain "Generate" (no assets yet) keeps the existing-Job
       // reuse behavior, per fix-track-end finding 4c.
       const body =
-        character.assets.length > 0 ? { ids: [character.id], force: true } : { ids: [character.id] };
+        character.assets.length > 0 || generationFailed ? { ids: [character.id], force: true } : { ids: [character.id] };
       const res = await fetch(`/api/projects/${projectId}/characters/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -188,13 +242,27 @@ function CharacterCard({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
-        onError(data?.error ?? `Request failed: ${res.status}`);
+        setGenerationRequestError(data?.message ?? data?.error ?? `Request failed: ${res.status}`);
         return;
       }
+      const data = (await res.json()) as { jobs?: CharacterJob[] };
+      const nextJob = data.jobs?.[0];
+      if (!nextJob) {
+        setGenerationRequestError(`No image job was started for ${character.name}.`);
+        return;
+      }
+      if (nextJob.status === "SUCCEEDED") {
+        router.refresh();
+      } else if (nextJob.status === "FAILED" || nextJob.status === "CANCELLED") {
+        setGenerationFailed(true);
+      } else {
+        window.localStorage.setItem(jobStorageKey, nextJob.id);
+        setJob(nextJob);
+      }
     } catch {
-      onError("Network error — please try again.");
+      setGenerationRequestError("Network error — please try again.");
     } finally {
-      setGenerating(false);
+      setSubmitting(false);
     }
   }
 
@@ -276,9 +344,18 @@ function CharacterCard({
   return (
     <li>
       <h2>{character.name}</h2>
-      <button type="button" onClick={handleGenerate} disabled={generating}>
-        {generating ? "Generating…" : character.assets.length > 0 ? "Regenerate" : "Generate"}
+      <button type="button" onClick={handleGenerate} disabled={generating} aria-busy={generating}>
+        {submitting ? "Starting…" : job?.status === "QUEUED" ? "Queued…" : job ? "Generating…" : generationFailed ? "Retry generation" : character.assets.length > 0 ? "Regenerate" : "Generate"}
       </button>
+      {generating && (
+        <div className="character-generation-status" role="status" aria-live="polite">
+          <progress aria-label={`Image generation progress for ${character.name}`} />
+          <span> {submitting ? `Starting ${character.name}…` : job?.status === "QUEUED" ? `${character.name} is queued for image generation…` : job?.status === "WAITING_CREDENTIAL" ? `${character.name} is waiting for an image provider…` : `Generating an image for ${character.name}…`}</span>
+        </div>
+      )}
+      {statusCheckFailed && <p role="alert">Could not check progress for {character.name}. Retrying…</p>}
+      {generationRequestError && <p role="alert">{generationRequestError}</p>}
+      {generationFailed && <p role="alert">Image generation failed for {character.name}. Try again.</p>}
 
       <ul>
         {character.assets.map((asset) => {

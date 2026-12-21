@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma, prisma } from "@storyreel/db";
 import { assembleEdl } from "@storyreel/core";
 import type { Scene, Asset } from "@storyreel/core";
+import type { EdlSceneInput } from "@storyreel/core/src/pipeline/assembleEdl";
 import { auth } from "../../../../../../auth";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
@@ -41,11 +42,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const project = access.project;
 
   const [sceneRows, assetRows] = await Promise.all([
-    prisma.scene.findMany({ where: { projectId } }),
+    prisma.scene.findMany({
+      where: { projectId },
+      include: { subClips: { select: { order: true, selectedClipId: true }, orderBy: { order: "asc" } } },
+    }),
     prisma.asset.findMany({ where: { projectId } }),
   ]);
 
-  const scenes: Scene[] = sceneRows.map((s) => ({
+  const scenes: EdlSceneInput[] = sceneRows.map((s) => ({
     ...s,
     act: s.act ?? 0,
     shotType: (s.shotType ?? "medium") as Scene["shotType"],

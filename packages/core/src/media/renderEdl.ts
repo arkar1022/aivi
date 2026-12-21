@@ -5,7 +5,7 @@ import { join } from "node:path";
 import ffmpeg from "fluent-ffmpeg";
 import { ProviderError } from "../providers/ProviderError";
 import type { Edl, EdlSubtitleStyle } from "../schemas/edl";
-import { renderSubtitleOverlayPng } from "./subtitleOverlay";
+import { renderSubtitleOverlayPng, splitSubtitleWords, SUBTITLE_WORD_REVEAL_FRACTION } from "./subtitleOverlay";
 
 export interface RenderOptions {
   resolution?: { width: number; height: number };
@@ -22,7 +22,9 @@ const DEFAULT_SUBTITLE_STYLE: EdlSubtitleStyle = {
   size: 42,
   color: "#FFFFFF",
   outline: 3,
+  outlineColor: "#000000",
   position: "bottom",
+  animation: "none",
 };
 
 interface BuildFilterComplexOptions {
@@ -36,6 +38,8 @@ export interface FilterComplexResult {
   videoLabel: string;
   audioLabel: string;
 }
+
+interface SubtitleOverlayTiming { start: number; end: number; cueIndex: number; }
 
 // Pure, synchronous filtergraph builder -- no I/O, no ffmpeg execution.
 // Exported (test-only use in mind, per the brief) so the filter_complex
@@ -51,6 +55,7 @@ export function buildFilterComplex(
   assetInputIndex: Map<string, number>,
   subtitlePngIndices: number[],
   options: BuildFilterComplexOptions,
+  subtitleTimings?: SubtitleOverlayTiming[],
 ): FilterComplexResult {
   const parts: string[] = [];
 
@@ -93,6 +98,15 @@ export function buildFilterComplex(
   parts.push(`${vLabels.join("")}concat=n=${vLabels.length}:v=1:a=0[vout]`);
   let videoLabel = "[vout]";
 
+  // Subtitle PNGs are rendered in EDL coordinates. Provider clips often have
+  // smaller dimensions (e.g. 480x832 for a 720x1280 portrait EDL), so fit the
+  // composed video to the EDL frame before overlaying text or captions can be
+  // placed outside the main video and silently cropped away.
+  parts.push(
+    `${videoLabel}scale=${edl.width}:${edl.height}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${edl.width}:${edl.height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[vframe]`,
+  );
+  videoLabel = "[vframe]";
+
   // 2. Voice: per-clip gain (`volume`) + start-time `adelay`, then `amix`
   // into one `[voice]` stream. Assuming: `adelay=delays=X:all=1` (a single
   // delay value with `all=1`) rather than a `|`-joined per-channel list --
@@ -113,7 +127,12 @@ export function buildFilterComplex(
       parts.push(`[${idx}:a]volume=${gain},adelay=delays=${delayMs}:all=1[voice${i}]`);
       voiceLabels.push(`[voice${i}]`);
     });
-    parts.push(`${voiceLabels.join("")}amix=inputs=${voiceLabels.length}:duration=longest[voice]`);
+    // `normalize=0`: ffmpeg's `amix` defaults to `normalize=1`, which scales
+    // every input down by 1/inputs regardless of the gain already applied
+    // above -- silently halving (or worse) a track that was already set to
+    // the correct level, which is why rendered voice came out much quieter
+    // than its `gainDb` (commonly 0 dB, i.e. full volume) implied.
+    parts.push(`${voiceLabels.join("")}amix=inputs=${voiceLabels.length}:duration=longest:normalize=0[voice]`);
   }
 
   // 3. Music (skipped entirely when `includeMusic` is false or there's no
@@ -139,7 +158,7 @@ export function buildFilterComplex(
       parts.push(`[${idx}:a]volume=${gain},adelay=delays=${delayMs}:all=1[music${i}]`);
       musicLabels.push(`[music${i}]`);
     });
-    parts.push(`${musicLabels.join("")}amix=inputs=${musicLabels.length}:duration=longest[music]`);
+    parts.push(`${musicLabels.join("")}amix=inputs=${musicLabels.length}:duration=longest:normalize=0[music]`);
     const anyDuck = musicClips.some((clip) => clip.duckUnderVoice);
     if (anyDuck) {
       // `[voice]` is consumed twice below (once as the sidechain's trigger
@@ -150,9 +169,9 @@ export function buildFilterComplex(
       parts.push(
         `[music][voiceduck]sidechaincompress=threshold=0.05:ratio=8:attack=5:release=250[musicducked]`,
       );
-      parts.push(`[musicducked][voicemix]amix=inputs=2:duration=longest[aout]`);
+      parts.push(`[musicducked][voicemix]amix=inputs=2:duration=longest:normalize=0[aout]`);
     } else {
-      parts.push(`[music][voice]amix=inputs=2:duration=longest[aout]`);
+      parts.push(`[music][voice]amix=inputs=2:duration=longest:normalize=0[aout]`);
     }
     audioLabel = "[aout]";
   }
@@ -161,12 +180,12 @@ export function buildFilterComplex(
   // one `overlay` per pre-rendered PNG, time-gated via `enable=between(t,
   // start, end)`, onto the running video label.
   if (options.burnSubtitles && subtitlePngIndices.length > 0) {
-    const cues = edl.tracks.subtitle;
     subtitlePngIndices.forEach((pngIdx, i) => {
-      const cue = cues[i];
+      const timing = subtitleTimings?.[i];
+      const cue = edl.tracks.subtitle[timing?.cueIndex ?? i];
       const nextLabel = i === subtitlePngIndices.length - 1 ? "[vfinal]" : `[vsub${i}]`;
       parts.push(
-        `${videoLabel}[${pngIdx}:v]overlay=0:0:enable='between(t,${cue?.start},${cue?.end})'${nextLabel}`,
+        `${videoLabel}[${pngIdx}:v]overlay=0:0:enable='between(t,${timing?.start ?? cue?.start},${timing?.end ?? cue?.end})'${nextLabel}`,
       );
       videoLabel = nextLabel;
     });
@@ -222,14 +241,45 @@ export async function renderEdl(
 
     const subtitleCues = burnSubtitles ? edl.tracks.subtitle : [];
     const subtitlePngIndices: number[] = [];
-    for (const cue of subtitleCues) {
+    const subtitleTimings: SubtitleOverlayTiming[] = [];
+    for (const [cueIndex, cue] of subtitleCues.entries()) {
       const style = edl.subtitleStyles[cue.style] ?? DEFAULT_SUBTITLE_STYLE;
-      const png = await renderSubtitleOverlayPng(cue, style, edl.width, edl.height);
-      const index = inputFiles.length;
-      const filePath = join(dir, `subtitle-${index}.png`);
-      await writeFile(filePath, png);
-      inputFiles.push(filePath);
-      subtitlePngIndices.push(index);
+      const duration = Math.max(0.1, cue.end - cue.start);
+      const words = style.animation === "word_by_word" ? splitSubtitleWords(cue.text) : [];
+      const snapshots: Array<{ text: string; offsetY: number }> = words.length > 1
+        ? words.map((_, i) => ({ text: words.slice(0, i + 1).join(""), offsetY: 0 }))
+        : style.animation === "slide_in"
+          ? [36, 24, 12, 0].map((offsetY) => ({ text: cue.text, offsetY }))
+          : [{ text: cue.text, offsetY: 0 }];
+      for (let i = 0; i < snapshots.length; i++) {
+        const png = await renderSubtitleOverlayPng(cue, style, edl.width, edl.height, snapshots[i]!.text, snapshots[i]!.offsetY);
+        const index = inputFiles.length;
+        const filePath = join(dir, `subtitle-${index}.png`);
+        await writeFile(filePath, png);
+        inputFiles.push(filePath);
+        subtitlePngIndices.push(index);
+        if (style.animation === "slide_in") {
+          const introDuration = Math.min(0.48, duration);
+          const step = introDuration / (snapshots.length - 1);
+          subtitleTimings.push({
+            cueIndex,
+            start: cue.start + i * step,
+            end: i === snapshots.length - 1 ? cue.end : cue.start + (i + 1) * step,
+          });
+        } else {
+          const revealDuration = style.animation === "word_by_word"
+            ? duration * SUBTITLE_WORD_REVEAL_FRACTION
+            : duration;
+          const slice = revealDuration / snapshots.length;
+          subtitleTimings.push({
+            cueIndex,
+            start: cue.start + i * slice,
+            end: style.animation === "word_by_word" && i === snapshots.length - 1
+              ? cue.end
+              : cue.start + (i + 1) * slice,
+          });
+        }
+      }
     }
 
     const { filterComplex, videoLabel, audioLabel } = buildFilterComplex(
@@ -237,6 +287,7 @@ export async function renderEdl(
       assetInputIndex,
       subtitlePngIndices,
       { burnSubtitles, includeMusic, resolution: options?.resolution },
+      subtitleTimings,
     );
 
     const outputPath = join(dir, "output.mp4");

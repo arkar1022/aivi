@@ -3,13 +3,20 @@ import { z } from "zod";
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import type { PrismaClient } from "@storyreel/db";
 import type { ProviderContext } from "@storyreel/core";
-import { GEMINI_ASPECT_RATIO_BY_LAYOUT, ProviderError, normalizeToPng } from "@storyreel/core";
+import {
+  DEFAULT_OPENAI_IMAGE_MODEL,
+  DEFAULT_OPENAI_IMAGE_QUALITY,
+  IMAGE_ASPECT_RATIO_BY_LAYOUT,
+  ProviderError,
+  normalizeToPng,
+} from "@storyreel/core";
 // Deep subpath import, not the package root -- same precedent as
 // `sceneScript.ts`'s `@storyreel/core/src/text/burmeseSyllables`:
 // `runWithProviders` isn't re-exported from `@storyreel/core`'s package
 // root (`src/types/index.ts`) yet, and adding that export is outside this
 // task's Files allowed.
 import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
+import { findReusableImageAsset } from "../lib/crossProjectReuse";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 import { logger } from "../lib/logger";
 import { RedisPublisher } from "../lib/redisPubSub";
@@ -58,14 +65,13 @@ STYLE: ${styleBlock}`;
 }
 
 /**
- * The real (non-mock) model name `GeminiImageProvider`'s own `DEFAULT_MODEL`
- * uses (packages/core/src/providers/gemini/GeminiImageProvider.ts). Folded
+ * The configured OpenAI image model is folded
  * into `inputHash` per ARCHITECTURE.md §8.2 (`sha256(provider, model,
- * prompt, refs, params)`) even under `MOCK_PROVIDERS=true`, so a real run
- * later dedupes against the same hash the mock run already cached under --
- * never left out just because this milestone's tests run mocked.
+ * prompt, refs, params)`), including mocked runs, to keep cache identities
+ * aligned with the configured provider and generation settings.
  */
-const GEMINI_IMAGE_MODEL = "gemini-3.1-flash-image";
+const OPENAI_IMAGE_MODEL = process.env.OPENAI_IMAGE_MODEL ?? DEFAULT_OPENAI_IMAGE_MODEL;
+const OPENAI_IMAGE_QUALITY = process.env.OPENAI_IMAGE_QUALITY ?? DEFAULT_OPENAI_IMAGE_QUALITY;
 
 function providerContext(): ProviderContext {
   return {
@@ -143,7 +149,7 @@ export async function processCharacterImage(
         : [];
 
     const styleBlock = (project.story as { style_block?: string } | null)?.style_block ?? "";
-    const aspectRatio = GEMINI_ASPECT_RATIO_BY_LAYOUT[project.layout];
+    const aspectRatio = IMAGE_ASPECT_RATIO_BY_LAYOUT[project.layout];
     const prompt = buildCharacterPrompt(character.imagePrompt, styleBlock, referenceImages.length > 0);
 
     const sortedRefIds = [...character.referenceImageIds].sort();
@@ -153,7 +159,9 @@ export async function processCharacterImage(
     // processor's own internal dedupe/cache, never compared cross-system.
     // Verify by: none needed, it's self-consistent across both runs below.
     const inputHash = createHash("sha256")
-      .update(["gemini-image", GEMINI_IMAGE_MODEL, prompt, sortedRefIds.join(","), aspectRatio].join("|"))
+      .update(
+        ["openai-image", OPENAI_IMAGE_MODEL, OPENAI_IMAGE_QUALITY, prompt, sortedRefIds.join(","), aspectRatio].join("|"),
+      )
       .digest("hex");
 
     const existingAsset = forceRegenerate
@@ -175,19 +183,69 @@ export async function processCharacterImage(
       return { assetId: existingAsset.id, deduped: true };
     }
 
+    // Workflow upgrade: cross-project reuse (same user's own other
+    // projects only -- see crossProjectReuse.ts's own doc comment for why
+    // and for the "no bytes copied" design). Only safe for a pure
+    // text-to-image character sheet (no uploaded reference photos): with
+    // refs attached, identical prompt text could still describe a visually
+    // different character once those specific photos are factored in, so
+    // this is skipped whenever `referenceImages.length > 0`.
+    if (!forceRegenerate && referenceImages.length === 0) {
+      const reusable = await findReusableImageAsset(prisma, {
+        userId: project.userId,
+        kind: "CHARACTER_IMAGE",
+        prompt,
+        aspectRatio,
+      });
+      if (reusable) {
+        const lastAsset = await prisma.asset.findFirst({
+          where: { characterId, kind: "CHARACTER_IMAGE" },
+          orderBy: { version: "desc" },
+        });
+        const version = (lastAsset?.version ?? 0) + 1;
+        const reusedAsset = await prisma.asset.create({
+          data: {
+            id: randomUUID(),
+            projectId,
+            characterId,
+            kind: "CHARACTER_IMAGE",
+            source: "GENERATED",
+            provider: reusable.provider,
+            credentialId: reusable.credentialId,
+            storageKey: reusable.storageKey,
+            mime: reusable.mime,
+            width: reusable.width,
+            height: reusable.height,
+            inputHash,
+            params: { prompt, aspectRatio, refIds: sortedRefIds, reusedFromAssetId: reusable.sourceAssetId },
+            costUsd: 0,
+            version,
+          },
+        });
+        await safeAppendJobEvent(prisma, {
+          jobId,
+          level: "info",
+          message: "SUCCEEDED",
+          data: { assetId: reusedAsset.id, reusedFromAssetId: reusable.sourceAssetId, provider: reusable.provider },
+        });
+        await updateJobStatus(prisma, { jobId, status: "SUCCEEDED", provider: reusable.provider, credentialId: reusable.credentialId });
+        await publisher.publishJobProgress({ projectId, type: "CHARACTER_IMAGE", status: "SUCCEEDED" });
+        return { assetId: reusedAsset.id, deduped: true };
+      }
+    }
+
     const refs = await Promise.all(
       referenceImages.map(async (ref) => ({
         // §7.1's character-sheet refs are the character's OWN photos being
-        // matched -- no per-ref "Reference for X" label text applies (that
-        // line is §7.2's scene-image convention only); `label: ""` tells
-        // `GeminiImageProvider` to send the inlineData part alone.
+        // matched -- no per-ref label is needed for character-sheet refs;
+        // the prompt itself says to match attached reference photos.
         label: "",
         mime: "image/png",
         data: await fetchReferenceBytes(s3, ref.storageKey),
       })),
     );
 
-    const providers = await getImageProviders(prisma, { jobType: "CHARACTER_IMAGE" });
+    const providers = await getImageProviders(prisma, { jobType: "CHARACTER_IMAGE" }, project.imageProvider);
     let usedProviderId = "unknown";
     const result = await runWithProviders({
       jobKind: "image",
@@ -208,6 +266,11 @@ export async function processCharacterImage(
     });
     const version = (lastAsset?.version ?? 0) + 1;
 
+    // Bug fix: see sceneImage.ts's identical note -- `params.model` must
+    // reflect which provider actually ran (`result.meta`), not the
+    // module-level OpenAI constant, now that Cloudflare can win this race.
+    const { provider: usedProvider, credentialId: usedCredentialId } = parseProviderId(usedProviderId);
+
     const asset = await prisma.asset.create({
       data: {
         id: randomUUID(),
@@ -215,16 +278,17 @@ export async function processCharacterImage(
         characterId,
         kind: "CHARACTER_IMAGE",
         source: "GENERATED",
+        provider: usedProvider,
+        credentialId: usedCredentialId,
         storageKey,
         mime: "image/png",
         inputHash,
-        params: { model: GEMINI_IMAGE_MODEL, prompt, aspectRatio, refIds: sortedRefIds },
+        params: { ...result.meta, prompt, aspectRatio, refIds: sortedRefIds },
         costUsd: result.costUsd ?? null,
         version,
       },
     });
 
-    const { provider: usedProvider, credentialId: usedCredentialId } = parseProviderId(usedProviderId);
     await recordUsage(prisma, {
       projectId,
       credentialId: usedCredentialId,
@@ -234,25 +298,26 @@ export async function processCharacterImage(
       costUsd: result.costUsd ?? null,
     });
 
-    await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED", data: { assetId: asset.id } });
-    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
+    await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED", data: { assetId: asset.id, provider: usedProvider } });
+    await updateJobStatus(prisma, { jobId, status: "SUCCEEDED", provider: usedProvider, credentialId: usedCredentialId });
     await publisher.publishJobProgress({ projectId, type: "CHARACTER_IMAGE", status: "SUCCEEDED" });
 
     return { assetId: asset.id, deduped: false };
   } catch (err) {
     const errorCode = err instanceof ProviderError ? err.code : "UNKNOWN";
     const errorMessage = err instanceof Error ? err.message : String(err);
+    const retryAfterSec = err instanceof ProviderError ? err.retryAfterSec : undefined;
 
     await safeAppendJobEvent(prisma, {
       jobId,
       level: "error",
       message: "FAILED",
-      data: { errorCode },
+      data: { errorCode, errorMessage, retryAfterSec },
     });
     await updateJobStatus(prisma, { jobId, status: "FAILED", errorCode, errorMessage });
 
     try {
-      await publisher.publishJobProgress({ projectId, type: "CHARACTER_IMAGE", status: "FAILED" });
+      await publisher.publishJobProgress({ projectId, type: "CHARACTER_IMAGE", status: "FAILED", errorCode, errorMessage, retryAfterSec, provider: "OpenAI Images" });
     } catch (publishErr) {
       logger.error({ jobId, projectId, err: publishErr }, "FAILED progress publish failed");
     }

@@ -81,7 +81,7 @@ describe("normalizeBurmeseText - mixed Burmese/English VO lines", () => {
     const { normalized, wasZawgyi } = normalizeBurmeseText("ကျွန်တော် Zoom meeting တက်ရမယ်။");
 
     expect(wasZawgyi).toBe(false);
-    expect(normalized).toBe("ကျွန်တော် Zoom meeting တက်ရမယ်<pause:long>");
+    expect(normalized).toBe("ကျွန်တော် Zoom meeting တက်ရမယ်[[pause:long]]");
   });
 });
 
@@ -116,31 +116,36 @@ describe("normalizeBurmeseText - digit/number-word conversion", () => {
     );
 
     expect(normalized).toBe(
-      "နှစ် သုည နှစ် လေး ခုနှစ် ဇန်နဝါရီလ တစ် ရက်နေ့တွင် ကျပ် ငါး သုည သုည ကျသင့်မည်<pause:long>"
+      "နှစ် သုည နှစ် လေး ခုနှစ် ဇန်နဝါရီလ တစ် ရက်နေ့တွင် ကျပ် ငါး သုည သုည ကျသင့်မည်[[pause:long]]"
     );
   });
 });
 
 describe("normalizeBurmeseText - emoji stripping", () => {
+  // Bug fix: these two expected values predate `mapPauseMarkers` gaining a
+  // whitespace-collapse + trim pass (added alongside its own literal-
+  // "(pause)"-cue stripping, so removing a cue mid-sentence doesn't leave
+  // an awkward double space) -- a real, deliberate pipeline change, not a
+  // bug, that these two hardcoded strings were never updated to match.
   it("strips a simple emoji codepoint", () => {
-    expect(normalizeBurmeseText("မင်္ဂလာပါ 😀").normalized).toBe("မင်္ဂလာပါ ");
+    expect(normalizeBurmeseText("မင်္ဂလာပါ 😀").normalized).toBe("မင်္ဂလာပါ");
   });
 
   it("strips a ZWJ emoji sequence (family) with no residual joiner", () => {
     const { normalized } = normalizeBurmeseText("ပျော်ရွှင်ပါစေ 👨‍👩‍👧‍👦 ပါ");
-    expect(normalized).toBe("ပျော်ရွှင်ပါစေ  ပါ");
+    expect(normalized).toBe("ပျော်ရွှင်ပါစေ ပါ");
     expect(normalized).not.toMatch(/‍/u);
   });
 });
 
 describe("normalizeBurmeseText - pause-marker mapping", () => {
-  it("maps the sentence-final pause (။) to <pause:long>", () => {
-    expect(normalizeBurmeseText("ဟုတ်ကဲ့။").normalized).toBe("ဟုတ်ကဲ့<pause:long>");
+  it("maps the sentence-final pause (။) to [[pause:long]]", () => {
+    expect(normalizeBurmeseText("ဟုတ်ကဲ့။").normalized).toBe("ဟုတ်ကဲ့[[pause:long]]");
   });
 
-  it("maps the short pause (၊) to <pause:short>", () => {
+  it("maps the short pause (၊) to [[pause:short]]", () => {
     expect(normalizeBurmeseText("တစ်၊ နှစ်၊ သုံး။").normalized).toBe(
-      "တစ်<pause:short> နှစ်<pause:short> သုံး<pause:long>"
+      "တစ်[[pause:short]] နှစ်[[pause:short]] သုံး[[pause:long]]"
     );
   });
 });

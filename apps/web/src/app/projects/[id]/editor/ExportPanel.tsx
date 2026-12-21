@@ -29,15 +29,9 @@ import type { EditorAssetSummary } from "./types";
  * built directly from the SSE payload with no extra `GET /api/projects/:id`
  * refetch.
  *
- * `existingAssets` (the same `assets` list `EditorBoard`/`page.tsx` already
- * load) seeds a download link for a RENDER/ZIP asset from a prior export,
- * so a page reload doesn't lose the last export's download link. Assuming:
- * the prisma query backing `assets` has no `orderBy`/`createdAt` field to
- * pick the *newest* RENDER/ZIP asset if more than one exists -- this takes
- * the last one in array order (insertion order in practice). Risk: a
- * project with multiple past exports could show a stale link instead of the
- * newest. Verify by: adding `createdAt` to `page.tsx`'s asset `select` and
- * sorting here, if re-exporting repeatedly turns out to be common.
+ * `existingAssets` includes creation timestamps, so after a refresh the
+ * newest RENDER/ZIP asset is selected explicitly rather than relying on
+ * database result order.
  */
 
 export type ExportLayout = "LANDSCAPE" | "PORTRAIT" | "SQUARE";
@@ -78,6 +72,16 @@ function resolutionKey(r: Resolution): string {
   return `${r.width}x${r.height}`;
 }
 
+function newestAssetId(assets: EditorAssetSummary[], kind: "RENDER" | "ZIP"): string | null {
+  return assets
+    .filter((asset) => asset.kind === kind)
+    .reduce<EditorAssetSummary | null>((latest, asset) => {
+      if (!latest) return asset;
+      const timeDelta = (Date.parse(asset.createdAt ?? "") || 0) - (Date.parse(latest.createdAt ?? "") || 0);
+      return timeDelta > 0 || (timeDelta === 0 && asset.id.localeCompare(latest.id) > 0) ? asset : latest;
+    }, null)?.id ?? null;
+}
+
 export function ExportPanel({ projectId, layout, existingAssets, exportEvent }: ExportPanelProps) {
   const resolutions = RESOLUTIONS_BY_LAYOUT[layout] ?? RESOLUTIONS_BY_LAYOUT.LANDSCAPE;
   const [resolution, setResolution] = useState<Resolution>(resolutions[0] ?? { width: 1920, height: 1080 });
@@ -86,9 +90,20 @@ export function ExportPanel({ projectId, layout, existingAssets, exportEvent }: 
   const [pending, setPending] = useState<Record<ExportKind, string | null>>({ mp4: null, zip: null });
   const [error, setError] = useState<string | null>(null);
   const [downloadAssetId, setDownloadAssetId] = useState<Record<ExportKind, string | null>>({
-    mp4: existingAssets.filter((asset) => asset.kind === "RENDER").at(-1)?.id ?? null,
-    zip: existingAssets.filter((asset) => asset.kind === "ZIP").at(-1)?.id ?? null,
+    mp4: newestAssetId(existingAssets, "RENDER"),
+    zip: newestAssetId(existingAssets, "ZIP"),
   });
+
+  // Refresh selections when the server sends an updated asset list. Keep the
+  // current link if no matching asset exists in the refreshed props yet.
+  useEffect(() => {
+    const latestMp4 = newestAssetId(existingAssets, "RENDER");
+    const latestZip = newestAssetId(existingAssets, "ZIP");
+    setDownloadAssetId((current) => ({
+      mp4: latestMp4 ?? current.mp4,
+      zip: latestZip ?? current.zip,
+    }));
+  }, [existingAssets]);
 
   // A RENDER/ZIP SSE event arrived: clear this export's pending state and
   // either record the new download or surface the failure.
@@ -109,6 +124,9 @@ export function ExportPanel({ projectId, layout, existingAssets, exportEvent }: 
   async function startExport(kind: ExportKind) {
     setError(null);
     setPending((prev) => ({ ...prev, [kind]: "pending" }));
+    // Do not leave a previous MP4 link available while the user waits for a
+    // fresh render; that file may have been exported with different options.
+    setDownloadAssetId((prev) => ({ ...prev, [kind]: null }));
     try {
       const res = await fetch(`/api/projects/${projectId}/export`, {
         method: "POST",
@@ -128,8 +146,13 @@ export function ExportPanel({ projectId, layout, existingAssets, exportEvent }: 
         setPending((prev) => ({ ...prev, [kind]: null }));
         return;
       }
-      const data = (await res.json()) as { jobId: string };
-      setPending((prev) => ({ ...prev, [kind]: data.jobId }));
+      const data = (await res.json()) as { jobId: string; status?: string; assetId?: string };
+      if (data.status === "SUCCEEDED" && data.assetId) {
+        setDownloadAssetId((prev) => ({ ...prev, [kind]: data.assetId! }));
+        setPending((prev) => ({ ...prev, [kind]: null }));
+      } else {
+        setPending((prev) => ({ ...prev, [kind]: data.jobId }));
+      }
     } catch {
       setError("Network error — please try again.");
       setPending((prev) => ({ ...prev, [kind]: null }));
@@ -137,61 +160,59 @@ export function ExportPanel({ projectId, layout, existingAssets, exportEvent }: 
   }
 
   return (
-    <section>
-      <h2>Export</h2>
-      {error && <p role="alert">{error}</p>}
+    <section className="editor-export-panel">
+      <header className="editor-export-heading">
+        <div><span className="editor-section-kicker">FINISH</span><h2>Export your video</h2></div>
+        <p>Choose the final format and save your finished video or source files.</p>
+      </header>
+      {error && <p className="editor-export-error" role="alert">{error}</p>}
 
-      <label>
-        Resolution
-        <select
-          value={resolutionKey(resolution)}
-          onChange={(e) => {
-            const next = resolutions.find((r) => resolutionKey(r) === e.target.value);
-            if (next) setResolution(next);
-          }}
-        >
-          {resolutions.map((r) => (
-            <option key={resolutionKey(r)} value={resolutionKey(r)}>
-              {r.width}×{r.height}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      <label>
-        Burn subtitles
-        <input
-          type="checkbox"
-          checked={burnSubtitles}
-          onChange={(e) => setBurnSubtitles(e.target.checked)}
-        />
-      </label>
-
-      <label>
-        Include music
-        <input
-          type="checkbox"
-          checked={includeMusic}
-          onChange={(e) => setIncludeMusic(e.target.checked)}
-        />
-      </label>
-
-      <div>
-        <button type="button" onClick={() => startExport("mp4")} disabled={pending.mp4 != null}>
-          {pending.mp4 != null ? "Rendering…" : "Export MP4"}
-        </button>
-        {downloadAssetId.mp4 && (
-          <a href={`/api/projects/${projectId}/assets/${downloadAssetId.mp4}`}>Download MP4</a>
-        )}
+      <div className="editor-export-settings">
+        <label className="editor-export-resolution">
+          <span>Video resolution</span>
+          <select
+            value={resolutionKey(resolution)}
+            onChange={(e) => {
+              const next = resolutions.find((r) => resolutionKey(r) === e.target.value);
+              if (next) setResolution(next);
+            }}
+          >
+            {resolutions.map((r) => (
+              <option key={resolutionKey(r)} value={resolutionKey(r)}>{r.width} × {r.height}</option>
+            ))}
+          </select>
+        </label>
+        <label className="editor-export-toggle">
+          <input type="checkbox" checked={burnSubtitles} onChange={(e) => setBurnSubtitles(e.target.checked)} />
+          <span><strong>Burn subtitles into video</strong><small>Captions are permanently visible in the MP4.</small></span>
+        </label>
+        <label className="editor-export-toggle">
+          <input type="checkbox" checked={includeMusic} onChange={(e) => setIncludeMusic(e.target.checked)} />
+          <span><strong>Include background music</strong><small>Music will play under the narration.</small></span>
+        </label>
       </div>
 
-      <div>
-        <button type="button" onClick={() => startExport("zip")} disabled={pending.zip != null}>
-          {pending.zip != null ? "Zipping…" : "Export ZIP"}
-        </button>
-        {downloadAssetId.zip && (
-          <a href={`/api/projects/${projectId}/assets/${downloadAssetId.zip}`}>Download ZIP</a>
-        )}
+      <div className="editor-export-formats">
+        <article className="editor-export-format">
+          <div className="editor-export-format-icon" aria-hidden="true">▶</div>
+          <div className="editor-export-format-copy"><h3>Finished video</h3><p>MP4 video with your scenes, narration{burnSubtitles ? ", and burned-in subtitles" : ""}.</p></div>
+          <div className="editor-export-format-actions">
+            <button className="button button-primary" type="button" onClick={() => startExport("mp4")} disabled={pending.mp4 != null}>
+              {pending.mp4 != null ? "Rendering video…" : "Create MP4"}
+            </button>
+            {downloadAssetId.mp4 && <a className="editor-export-download" href={`/api/projects/${projectId}/assets/${downloadAssetId.mp4}`} download>Download MP4 ↓</a>}
+          </div>
+        </article>
+        <article className="editor-export-format">
+          <div className="editor-export-format-icon editor-export-zip-icon" aria-hidden="true">↓</div>
+          <div className="editor-export-format-copy"><h3>Project source files</h3><p>ZIP archive of the generated images, clips, narration, captions, and prompts.</p></div>
+          <div className="editor-export-format-actions">
+            <button className="button button-secondary" type="button" onClick={() => startExport("zip")} disabled={pending.zip != null}>
+              {pending.zip != null ? "Preparing ZIP…" : "Create ZIP"}
+            </button>
+            {downloadAssetId.zip && <a className="editor-export-download" href={`/api/projects/${projectId}/assets/${downloadAssetId.zip}`} download>Download ZIP ↓</a>}
+          </div>
+        </article>
       </div>
     </section>
   );

@@ -217,6 +217,31 @@ describe("renderEdl", () => {
     expect(nonBackgroundCount).toBeLessThan(5);
   }, 60_000);
 
+  it("burns the progressively revealed word-by-word caption into the MP4", async () => {
+    const edl = buildEdl();
+    edl.subtitleStyles.default = {
+      ...edl.subtitleStyles.default!,
+      animation: "word_by_word",
+    };
+    const out = await renderEdl(edl, resolveAsset);
+    const frame = await extractFramePng(out, 3.0);
+    const nonBackgroundCount = await countNonBackgroundPixelsInBottomBand(frame, [0, 0, 255]);
+    expect(nonBackgroundCount).toBeGreaterThan(20);
+  }, 60_000);
+
+  it("fits lower-resolution clips to the EDL frame before placing subtitles", async () => {
+    const edl = buildEdl();
+    edl.width = WIDTH * 2;
+    edl.height = HEIGHT * 2;
+    const out = await renderEdl(edl, resolveAsset, { resolution: { width: WIDTH * 2, height: HEIGHT * 2 } });
+    const frame = await extractFramePng(out, 3.0);
+    const meta = await sharp(frame).metadata();
+    expect(meta.width).toBe(WIDTH * 2);
+    expect(meta.height).toBe(HEIGHT * 2);
+    const nonBackgroundCount = await countNonBackgroundPixelsInBottomBand(frame, [0, 0, 255]);
+    expect(nonBackgroundCount).toBeGreaterThan(20);
+  }, 60_000);
+
   it("includeMusic: false changes the real rendered output (shorter/smaller than the with-music render)", async () => {
     const withMusic = await renderEdl(buildEdl(), resolveAsset);
     const withoutMusic = await renderEdl(buildEdl(), resolveAsset, { includeMusic: false });

@@ -24,7 +24,12 @@ const DEFAULT_BASE_BACKOFF_SEC: Record<RunWithProvidersJobKind, number> = {
 const BACKOFF_RETRY_CODES = new Set<ProviderError["code"]>(["RATE_LIMITED", "PROVIDER_UNAVAILABLE"]);
 
 /** Codes that move to the next provider/credential immediately, no retry on the same one. */
-const IMMEDIATE_FALLBACK_CODES = new Set<ProviderError["code"]>(["QUOTA_EXHAUSTED", "AUTH_INVALID", "CONTRACT_CHANGED"]);
+const IMMEDIATE_FALLBACK_CODES = new Set<ProviderError["code"]>([
+  "QUOTA_EXHAUSTED",
+  "AUTH_INVALID",
+  "CONTRACT_CHANGED",
+  "CREDENTIAL_UNAVAILABLE",
+]);
 
 /** Codes that stop the job outright: no retry, no fallback (§8.2 Retry? = No, and no "other cred" note). */
 const TERMINAL_CODES = new Set<ProviderError["code"]>(["SAFETY_BLOCKED", "BAD_INPUT", "CANCELLED", "BUDGET_EXCEEDED"]);
@@ -97,7 +102,9 @@ export async function runWithProviders<P, R>(opts: RunWithProvidersOpts<P, R>): 
 
         if (BACKOFF_RETRY_CODES.has(err.code)) {
           if (attempt + 1 >= maxAttempts) break; // exhausted this provider: fall back
-          await sleep(backoffMs(baseBackoffSec, attempt, jitter));
+          const scheduledBackoff = backoffMs(baseBackoffSec, attempt, jitter);
+          const providerDelay = err.retryAfterSec ? err.retryAfterSec * 1000 : 0;
+          await sleep(Math.max(scheduledBackoff, providerDelay));
           continue;
         }
 

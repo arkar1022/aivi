@@ -169,9 +169,11 @@ describe("POST /api/projects/:id/scenes/:sid/audio/select", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.scene.selectedAudioId).toBe(assetId);
+    expect(body.scene.audioStatus).toBe("SUCCEEDED");
 
     const row = await prisma.scene.findUnique({ where: { id: sceneId } });
     expect(row?.selectedAudioId).toBe(assetId);
+    expect(row?.audioStatus).toBe("SUCCEEDED");
   });
 
   it("returns 404 when assetId belongs to a different scene", async () => {

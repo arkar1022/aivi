@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { Redis } from "ioredis";
 import { prisma } from "@storyreel/db";
-import { CredentialScheduler, MockVideoProvider, encrypt, type VideoProvider } from "@storyreel/core";
+import { CredentialScheduler, MockVideoProvider, ProviderError, encrypt, type VideoProvider } from "@storyreel/core";
+import { runWithProviders } from "@storyreel/core/src/pipeline/runWithProviders";
 import { getVideoProviders } from "./videoProviders";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
@@ -166,6 +167,79 @@ describe("getVideoProviders", () => {
     // next test's "no credentials" assertion isn't polluted by it.
     await prisma.providerCredential.deleteMany({ where: { id: { in: [falId, replicateId, hfSpaceId] } } });
     credentialIds.length = 0;
+  });
+
+  it("uses five HF accounts concurrently and replaces an account immediately after authentication failure", async () => {
+    process.env.MOCK_PROVIDERS = "false";
+    const ids = Array.from({ length: 5 }, () => randomUUID());
+    credentialIds.push(...ids);
+    await prisma.providerCredential.createMany({
+      data: ids.map((id, index) => ({
+        id,
+        provider: "hf_space",
+        label: `test-hf-pool-${index + 1}`,
+        secretEnc: encrypt(`fake-hf-token-${index + 1}`, MASTER_KEY),
+        enabled: true,
+        status: "HEALTHY",
+        maxConcurrency: 1,
+        priority: index,
+        meta: { spaceId: "test/space" },
+      })),
+    });
+
+    const scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    schedulers.push(scheduler);
+    let entered = 0;
+    let releaseBatch!: () => void;
+    const allEntered = new Promise<void>((resolve) => {
+      releaseBatch = resolve;
+    });
+    const providers = await getVideoProviders(prisma, {
+      scheduler,
+      masterKey: MASTER_KEY,
+      createHfSpaceProvider: () => ({
+        id: "fake-hf-space-pool",
+        sizes: { landscape: { w: 1, h: 1 }, portrait: { w: 1, h: 1 }, square: { w: 1, h: 1 } },
+        async generate(req) {
+          entered += 1;
+          if (entered === ids.length) releaseBatch();
+          await allEntered;
+          return { video: Buffer.from("fake"), seed: req.seed, meta: {} };
+        },
+      }),
+    });
+    const ownProviders = providers.filter((provider) => ids.some((id) => provider.id === `hf_space:${id}`));
+    expect(ownProviders).toHaveLength(ids.length);
+
+    const parallelRuns = await Promise.all(ids.map(() => runWithProviders({
+      jobKind: "video",
+      providers: ownProviders,
+      call: (provider) => provider.generate(baseVideoReq, ctx),
+    })));
+    expect(parallelRuns).toHaveLength(ids.length);
+    expect(entered).toBe(ids.length);
+
+    const replacementPool = await getVideoProviders(prisma, {
+      scheduler,
+      masterKey: MASTER_KEY,
+      createHfSpaceProvider: ({ hfToken }) => ({
+        id: "fake-hf-space-replacement",
+        sizes: { landscape: { w: 1, h: 1 }, portrait: { w: 1, h: 1 }, square: { w: 1, h: 1 } },
+        async generate(req) {
+          if (hfToken.endsWith("1")) throw new ProviderError("AUTH_INVALID", "test account rejected");
+          return { video: Buffer.from("replacement"), seed: req.seed, meta: {} };
+        },
+      }),
+    });
+    const replacementProviders = replacementPool.filter((provider) => ids.some((id) => provider.id === `hf_space:${id}`));
+    const replacement = await runWithProviders({
+      jobKind: "video",
+      providers: replacementProviders,
+      call: (provider) => provider.generate(baseVideoReq, ctx),
+    });
+    expect(replacement.video.toString()).toBe("replacement");
+    const invalidId = ids[0]!;
+    expect((await prisma.providerCredential.findUniqueOrThrow({ where: { id: invalidId } })).status).toBe("INVALID");
   });
 
   it("MOCK_PROVIDERS=false with this test's own credentials removed returns only whatever pre-existing enabled fal/replicate/hf_space rows the DB already has (none created by this test)", async () => {

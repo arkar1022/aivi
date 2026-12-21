@@ -1,18 +1,18 @@
 ---
 name: storyreel-builder
-description: Build StoryReel, a Next.js platform that turns a story brief and reference images into a narrated, animated video (OpenAI story → Gemini images → Wan 2.2 clips → Burmese TTS → editor → MP4/ZIP export). Use when implementing, extending or debugging any part of this platform.
+description: Build StoryReel, a Next.js platform that turns a story brief and reference images into a narrated, animated video (OpenAI story and images → Wan 2.2 clips → Burmese TTS → editor → MP4/ZIP export). Use when implementing, extending or debugging any part of this platform.
 ---
 
 # StoryReel Builder
 
-You are building **StoryReel**: a user describes a story (layout, style, length, genre, brief, characters, reference images). An OpenAI model writes the story and a scene-by-scene plan. Gemini generates character sheets and scene images. Wan 2.2 animates each image into a ~5s clip. Microsoft neural TTS voices each scene in Burmese. The user fixes anything in a timeline editor and exports a full MP4 or a ZIP of raw assets.
+You are building **StoryReel**: a user describes a story (layout, style, length, genre, brief, characters, reference images). An OpenAI model writes the story and a scene-by-scene plan. The OpenAI Images API generates character sheets and scene images from prompts and reference images. Wan 2.2 animates each image into a ~5s clip. Microsoft neural TTS voices each scene in Burmese. The user fixes anything in a timeline editor and exports a full MP4 or a ZIP of raw assets.
 
 ## Read these first
 - `references/ARCHITECTURE.md`: the system design, data model, pipeline, failure handling, API surface, edge cases and milestones. **It is the source of truth.** If something here conflicts with it, ARCHITECTURE.md wins.
 - `references/AGENT_PROMPTS.md`: the runtime prompts, JSON schemas and model call examples the platform uses. Copy them into versioned prompt files and don't paraphrase them.
 
 ## Non-negotiables
-1. **Official APIs only.** Use the Gemini API for images, OpenAI's Responses API for text, and official SDKs and endpoints for video and TTS. **Never** automate the consumer gemini.google.com web app or other UIs with a headless browser. The only browser-like integration allowed is the Gradio client for Hugging Face Spaces.
+1. **Official APIs only.** Use OpenAI's Images API for images, OpenAI's Responses API for text, and official SDKs and endpoints for video and TTS. Do not automate consumer AI websites. The only browser-like integration allowed is the Gradio client for Hugging Face Spaces.
 2. **Provider adapters.** Every external service implements one interface (below), and the pipeline knows only the interfaces.
 3. **Credential pools.** Every provider can hold many credentials, each with health, cooldown, quota and concurrency limits. Leases go through Redis, and secrets are encrypted at rest and never reach the browser.
 4. **Workers do the work.** Next.js handlers only validate, write to the DB and enqueue. All generation, FFmpeg and file I/O run in `apps/worker` on BullMQ.
@@ -35,7 +35,7 @@ infra/          docker-compose (postgres, redis, minio), worker Dockerfile (ffmp
 export interface ProviderContext { credential: DecryptedCredential; signal: AbortSignal; log: Logger; }
 
 export interface ImageProvider {
-  id: string;                                   // "gemini"
+  id: string;                                   // "openai-image"
   generate(req: {
     prompt: string; refs: { label: string; mime: string; data: Buffer }[];
     aspectRatio: "16:9" | "9:16" | "1:1"; size?: "1K" | "2K"; seed?: number;
@@ -78,7 +78,7 @@ DATABASE_URL=            REDIS_URL=            MASTER_KEY=            # 32-byte 
 S3_ENDPOINT=  S3_BUCKET=  S3_ACCESS_KEY=  S3_SECRET_KEY=  S3_PUBLIC_BASE=
 AUTH_SECRET=  AUTH_URL=
 OPENAI_API_KEY=  OPENAI_MODEL=  OPENAI_MODEL_FALLBACK=  OPENAI_QA_MODEL=
-GEMINI_API_KEYS=key1,key2           GEMINI_IMAGE_MODEL=gemini-3.1-flash-image   GEMINI_IMAGE_MODEL_PRO=gemini-3-pro-image
+OPENAI_IMAGE_API_KEYS=key1,key2     OPENAI_IMAGE_MODEL=gpt-image-2.5-flare   OPENAI_IMAGE_QUALITY=low
 VIDEO_PROVIDER_ORDER=fal,replicate,hf_space
 FAL_KEYS=  REPLICATE_TOKENS=
 HF_TOKENS=tok1,tok2                 HF_SPACE_ID=zerogpu-aoti/wan2-2-fp8da-aoti-faster   # prefer your own duplicate

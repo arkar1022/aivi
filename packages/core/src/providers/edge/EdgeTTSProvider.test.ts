@@ -80,6 +80,24 @@ describe("EdgeTTSProvider", () => {
     expect(options).toEqual({ rate: "+12%" });
   });
 
+  it("renders pause markers as Burmese punctuation supported by Edge Read Aloud", async () => {
+    const toStream = vi.fn().mockReturnValue({
+      audioStream: readableFromChunks([Buffer.from("a")]),
+      metadataStream: null,
+    });
+    const provider = new EdgeTTSProvider({ client: fakeClient({ toStream }) });
+
+    await provider.synthesize(
+      { text: "ဟုတ်ကဲ့[[pause:long]] ဟုတ်ကဲ့[[pause:short]]", voice: "my-MM-NilarNeural", ratePercent: 0, format: "mp3" },
+      ctx,
+    );
+
+    const [input] = toStream.mock.calls[0]!;
+    expect(input).toContain("ဟုတ်ကဲ့။ ဟုတ်ကဲ့၊");
+    expect(input).not.toContain("[[pause:");
+    expect(input).not.toContain("<break");
+  });
+
   it("derives words from the metadata stream's WordBoundary events (ticks -> seconds)", async () => {
     const provider = new EdgeTTSProvider({
       client: fakeClient({
@@ -99,6 +117,37 @@ describe("EdgeTTSProvider", () => {
       { text: "world", start: 1, end: 1.5 },
     ]);
     expect(result.durationSec).toBe(1.5);
+  });
+
+  it("collects metadata while audio is still streaming so an early metadata close cannot hang synthesis", async () => {
+    let emittedAudio = false;
+    const audioStream = new Readable({
+      read() {
+        if (emittedAudio) return;
+        emittedAudio = true;
+        setTimeout(() => {
+          this.push(Buffer.from("audio"));
+          this.push(null);
+        }, 30);
+      },
+    });
+    let emittedMetadata = false;
+    const metadataStream = new Readable({
+      read() {
+        if (emittedMetadata) return;
+        emittedMetadata = true;
+        this.push(metadataMessage("WordBoundary", 0, 5_000_000, "hello"));
+        setTimeout(() => this.destroy(), 0);
+      },
+    });
+    const provider = new EdgeTTSProvider({
+      client: fakeClient({ toStream: vi.fn().mockReturnValue({ audioStream, metadataStream }) }),
+    });
+
+    const result = await provider.synthesize({ text: "hello", voice: "en-US-AriaNeural", ratePercent: 0, format: "mp3" }, ctx);
+
+    expect(result.audio).toEqual(Buffer.from("audio"));
+    expect(result.words).toEqual([{ text: "hello", start: 0, end: 0.5 }]);
   });
 
   it("ignores SentenceBoundary metadata entries when deriving words", async () => {

@@ -107,6 +107,19 @@ describe("POST /api/projects/:id/edl/assemble", () => {
       where: { id: sceneId },
       data: { selectedClipId: clipAssetId, selectedAudioId: audioAssetId },
     });
+    await prisma.sceneSubClip.create({
+      data: {
+        id: randomUUID(),
+        sceneId,
+        order: 1,
+        durationSec: 5,
+        motionPrompt: "A gentle pan",
+        camera: "pan_left",
+        imageSource: "SCENE_IMAGE",
+        clipStatus: "SUCCEEDED",
+        selectedClipId: clipAssetId,
+      },
+    });
   });
 
   afterAll(async () => {
@@ -151,6 +164,7 @@ describe("POST /api/projects/:id/edl/assemble", () => {
           act: 1,
           durationSec: 5,
           characterSlugs: [],
+          objectSlugs: [],
           setting: "A forest clearing",
           settingSlug: null,
           voiceover: "hello world",
@@ -168,6 +182,7 @@ describe("POST /api/projects/:id/edl/assemble", () => {
           selectedImageId: null,
           selectedClipId: clipAssetId,
           selectedAudioId: audioAssetId,
+          subClips: [{ order: 1, selectedClipId: clipAssetId }],
         },
       ],
       [
@@ -215,6 +230,8 @@ describe("POST /api/projects/:id/edl/assemble", () => {
     );
 
     expect(body.edl).toEqual(expected.edl);
+    expect(body.edl.tracks.video).toHaveLength(1);
+    expect(body.edl.tracks.voice).toHaveLength(1);
     expect(body.warnings).toEqual(expected.warnings);
     expect(body.version).toBe(before.version + 1);
 

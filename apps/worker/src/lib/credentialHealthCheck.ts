@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@storyreel/db";
 import type { DecryptedCredential, ProviderContext } from "@storyreel/core";
 import { getVideoProviders, type VideoProviderDeps } from "../providers/videoProviders";
+import { HF_VIDEO_QUOTA_MINIMUM_SECONDS } from "@storyreel/core";
 
 export interface CredentialHealthCheckDeps {
   /** Forwarded to `getVideoProviders` -- the test seam for injecting a fake
@@ -58,7 +59,7 @@ function rowIdFromWrapperId(id: string): string {
  *
  * Per `packages/core/src/providers/types.ts`, only `VideoProvider` declares
  * an optional `checkContract`, and only `HfSpaceVideoProvider` actually
- * implements it today (M5's own disclosed limitation) -- `GeminiImageProvider`
+ * implements it today (M5's own disclosed limitation) -- the OpenAI image provider
  * and `AzureTTSProvider` have no `checkContract` at all, and `fal`/
  * `replicate`'s own wrapped `checkContract` (`videoProviders.ts`'s
  * `wrapCredential` defines the method unconditionally, delegating to
@@ -96,9 +97,58 @@ export async function runHealthCheck(prisma: PrismaClient, deps: CredentialHealt
 
     try {
       await provider.checkContract(dummyContext());
+      const checkedAt = now();
+      // Hugging Face exposes a separate account-level ZeroGPU quota endpoint.
+      // `view_api()` only checks the Space contract; use the quota endpoint to
+      // recover exhausted accounts and provide a real reset time instead of
+      // leaving them permanently disabled or falsely marking them healthy.
+      let quota: Awaited<ReturnType<NonNullable<typeof provider.checkQuota>>> | null = null;
+      let quotaCheckError: string | null = null;
+      try {
+        quota = await provider.checkQuota?.() ?? null;
+      } catch (quotaErr) {
+        const status = quotaErr instanceof Error && quotaErr.message.match(/HTTP (\d{3})/)?.[1];
+        quotaCheckError = status === "401" || status === "403"
+          ? "HF_QUOTA_PERMISSION_REQUIRED"
+          : "HF_QUOTA_CHECK_UNAVAILABLE";
+      }
+      const exhaustedByGpu = quota !== null && quota.current < HF_VIDEO_QUOTA_MINIMUM_SECONDS;
+      const exhaustedByRuns = quota?.runs !== undefined && quota.runs.remaining <= 0;
+      const quotaExhausted = exhaustedByGpu || exhaustedByRuns;
+      const resetCandidates = [
+        exhaustedByGpu ? quota?.resetsAt : null,
+        exhaustedByRuns ? quota?.runs?.resetsAt : null,
+      ].filter((value): value is string => typeof value === "string").map((value) => new Date(value));
+      // Both quotas must be available, so if both are empty retry after the
+      // later reset. Otherwise use the reset for the exhausted dimension.
+      const quotaResetAt = resetCandidates.length > 0
+        ? new Date(Math.max(...resetCandidates.map((value) => value.getTime())))
+        : null;
+      const quotaStillExhausted = quota === null && row.status === "QUOTA_EXHAUSTED" &&
+        (row.quotaResetAt === null || row.quotaResetAt > checkedAt);
+      const quotaStatus = quotaExhausted || quotaStillExhausted;
+      const meta = row.meta && typeof row.meta === "object" && !Array.isArray(row.meta)
+        ? row.meta as Record<string, unknown>
+        : {};
       await prisma.providerCredential.update({
         where: { id: row.id },
-        data: { status: "HEALTHY", lastCheckedAt: now(), lastError: null },
+        data: {
+          status: quotaStatus ? "QUOTA_EXHAUSTED" : "HEALTHY",
+          quotaResetAt,
+          lastCheckedAt: checkedAt,
+          lastError: quotaStatus ? "QUOTA_EXHAUSTED" : quotaCheckError,
+          meta: {
+            ...meta,
+            hfZeroGpuQuota: quota ? {
+              base: quota.base,
+              current: quota.current,
+              resetsAt: quota.resetsAt,
+              runs: quota.runs ?? null,
+              checkedAt: checkedAt.toISOString(),
+            } : meta.hfZeroGpuQuota ?? null,
+            hfZeroGpuQuotaCheckError: quotaCheckError,
+          },
+        },
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

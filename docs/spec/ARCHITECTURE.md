@@ -9,8 +9,8 @@
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | **Images via the official Gemini API**, not a bot that logs into gemini.google.com | Driving the consumer Gemini web app with a headless browser breaks on every UI change, hits CAPTCHAs, and gets Google accounts flagged or banned (it is not an allowed way to use that service). The API does everything the "same chat" trick did: it takes up to 14 reference images per request (Gemini 3.1 Flash Image), supports multi-turn chat, and returns image bytes directly — nothing to "download". |
-| D2 | **Every external service sits behind a provider adapter** (`ImageProvider`, `VideoProvider`, `TTSProvider`, `LLMProvider`) | Lets you swap Gemini ↔ another image model, HF Space ↔ fal/Replicate, Edge TTS ↔ Azure without touching the pipeline. Also how fallback works. |
+| D1 | **Images via the official OpenAI Images API** | GPT-Image-2.5 Flare is the fast, affordable default for illustrated stills. The Images API accepts text and reference images and returns image bytes directly. |
+| D2 | **Every external service sits behind a provider adapter** (`ImageProvider`, `VideoProvider`, `TTSProvider`, `LLMProvider`) | Lets you swap OpenAI image models, HF Space ↔ fal/Replicate, Edge TTS ↔ Azure without touching the pipeline. Also how fallback works. |
 | D3 | **Credential pools with health tracking** for every provider | Multiple keys/accounts per provider, each with status, quota, cooldown, concurrency limit. The scheduler picks a healthy credential; failures move work to the next one. |
 | D4 | **Video: HF ZeroGPU Space for dev/low volume, paid Wan 2.2 API for production** | The free/PRO Space is someone else's demo: daily GPU quota, queues, can change or go down. fal / Replicate / WaveSpeed host the same Wan 2.2 i2v model for roughly $0.05 (480p) – $0.10 (720p) per 5-second clip, with no daily cap. Rotating many HF accounts to stretch free quota is against the spirit of HF's quota system and can get accounts restricted — supported technically (D3), but don't build the business on it. |
 | D5 | **TTS: Azure Speech (official) primary, edge-tts fallback** | Same Burmese voices (`my-MM-NilarNeural`, `my-MM-ThihaNeural`). Azure is the licensed route with a free tier of 0.5M characters/month and returns word-timing data for subtitles. edge-tts uses Microsoft's service unofficially and gets blocked/rate-limited from server IPs. Meta MMS-TTS (`facebook/mms-tts-mya`) is CC-BY-NC — non-commercial only. |
@@ -33,7 +33,7 @@
 | Storage | **S3-compatible** (Cloudflare R2 / S3) | Signed URLs; content-addressed keys |
 | Realtime | Server-Sent Events from Next.js, fed by Redis pub/sub | Live progress per scene |
 | LLM | OpenAI **Responses API** with Structured Outputs (`text.format: json_schema`) and `input_image` | Model id in env `OPENAI_MODEL` (use a current vision-capable model) |
-| Images | Gemini API, `@google/genai` SDK | Default model env `GEMINI_IMAGE_MODEL=gemini-3.1-flash-image`; Pro tier `gemini-3-pro-image` |
+| Images | OpenAI Images API, official `openai` SDK | Default model env `OPENAI_IMAGE_MODEL=gpt-image-2.5-flare`; default quality `OPENAI_IMAGE_QUALITY=low` |
 | Video | `@gradio/client` (HF Space) · `@fal-ai/client` · Replicate SDK | Adapter per provider |
 | TTS | `microsoft-cognitiveservices-speech-sdk` (Azure) · an edge-tts Node port (e.g. `msedge-tts`) | |
 | Editor preview | Remotion Player **or** a custom canvas/HTML5 timeline | Remotion is free for individuals/companies ≤3 people; 4+ people need a Company License (renders billed $0.01 each, $100/month minimum). Export uses FFmpeg either way, so no render license is needed if you only use FFmpeg. |
@@ -66,7 +66,7 @@
 │  Queues: story · character-image · scene-image · video · tts  │
 │          · fit-check · render · zip                           │
 │  Scheduler: picks healthy credential, enforces concurrency    │
-│  Providers: OpenAI · Gemini · HF Space/fal/Replicate ·        │
+│  Providers: OpenAI Images/Responses · HF Space/fal/Replicate · │
 │             Azure/edge-tts · FFmpeg                           │
 └──────────────┬────────────────────────────────────────────────┘
                │ put/get objects
@@ -117,9 +117,9 @@ SETUP ─► STORY_PLAN ─► [user edits/approves characters]
 - Validation: Zod parse; `characters.length ≤ 10`; outline scene ranges cover exactly 1..scene_count. On failure → one automatic "repair" call with the validation errors, then surface error to user.
 
 ### 4.2 CHARACTER_IMAGES (batch)
-- One Gemini request per character: character `image_prompt` + global style block + user reference images tagged to that character. Ask for a **clean character reference sheet** (full body, neutral pose, plain background) at the project aspect ratio or 1:1.
+- One OpenAI Images API request per character: character `image_prompt` + global style block + user reference images tagged to that character. Ask for a **clean character reference sheet** (full body, neutral pose, plain background) at the project aspect ratio or 1:1.
 - Run in parallel up to the credential pool's concurrency. Results stored as `Asset(kind=character_image)` with versions. Locked version = identity reference.
-- Optionally use the Gemini **Batch API** (50% cheaper, but asynchronous — minutes to hours) for non-interactive bulk jobs; default to the normal API for interactive flows.
+- Use the configured image quality and size to manage cost; the image provider records actual token usage when returned.
 
 ### 4.3 SCENE_SCRIPT (LLM call 2, chunked)
 - Generate scenes in chunks of `SCENE_CHUNK = 15` with the full outline + characters + previous chunk's last 2 scenes as context (keeps continuity, avoids huge outputs).
@@ -127,10 +127,9 @@ SETUP ─► STORY_PLAN ─► [user edits/approves characters]
 - Validation: count matches; durations sum ≈ target (±5%); every `characters[]` id exists; voice-over length within the budget (§6). Auto-repair once, else flag scenes.
 
 ### 4.4 SCENE_IMAGE
-- Gemini request = scene `image_prompt` + style block + **locked reference images of characters in the scene** (≤ model limit, 14 for 3.1 Flash Image; prioritise speaking characters) + optional setting reference + `aspectRatio` (16:9 / 9:16 / 1:1).
-- Optional "chat mode": a Gemini multi-turn chat per act that already contains the character sheets, then one turn per scene. Keeps style tight but is sequential; default is stateless parallel calls with refs attached.
+- OpenAI Images API edit request = scene `image_prompt` + style block + **locked reference images of characters in the scene** (up to 16; prioritise speaking characters) + optional setting reference + output size mapped from `aspectRatio` (16:9 / 9:16 / 1:1).
+- Each scene request includes its reference images directly. Character consistency instructions are included in the prompt, allowing scene images to generate in parallel.
 - Post-process: normalise to PNG, generate thumbnails, then **resize/crop to the video provider's input size** (§7) with smart center crop; keep the original.
-- for the Gemini you may need to write a bot as i gonna give the account credentials so that it can generate multi image at once or mulit chat at once...
 
 ### 4.5 VIDEO_CLIP
 - Input: processed scene image + `motion_prompt` + negative prompt + provider params (duration 5s, steps, seed).
@@ -261,8 +260,8 @@ model JobEvent { id String @id; jobId String; at DateTime @default(now()); level
 
 model ProviderCredential {
   id String @id
-  provider String           // openai, gemini, hf_space, fal, replicate, azure_tts, edge_tts
-  label String              // "HF account 3", "Gemini project B"
+  provider String           // openai, hf_space, fal, replicate, azure_tts, edge_tts
+  label String              // "HF account 3", "OpenAI key 2"
   secretEnc Bytes           // AES-256-GCM, key from env MASTER_KEY / KMS
   enabled Boolean @default(true)
   status CredStatus         // HEALTHY, COOLDOWN, QUOTA_EXHAUSTED, INVALID, DISABLED
@@ -309,7 +308,7 @@ character prompt/locked image → that character's scene images → their clips;
 
 ## 7. Media sizes & formats
 
-| Layout | Gemini aspectRatio | Wan input (HF Space 480p) | Wan input (720p providers) | Export |
+| Layout | OpenAI image size | Wan input (HF Space 480p) | Wan input (720p providers) | Export |
 |---|---|---|---|---|
 | Landscape | 16:9 | 832×480 | 1280×720 | 1920×1080 (upscaled) / 1280×720 |
 | Portrait | 9:16 | 480×832 | 720×1280 | 1080×1920 / 720×1280 |
@@ -336,20 +335,20 @@ acquire(provider, jobType):
 release(cred, outcome): decrement inFlight; update status from outcome
 ```
 - Leases expire automatically if a worker crashes.
-- **Per-credential circuit breaker**: 3 consecutive failures → `COOLDOWN` (exponential: 1m, 5m, 15m, 1h). Auth errors → `INVALID` (admin alert). Quota errors → `QUOTA_EXHAUSTED` until `quotaResetAt` (HF ZeroGPU: 24h after first use that day; Gemini: per-minute/per-day RPM/RPD from response headers or error).
+- **Per-credential circuit breaker**: 3 consecutive failures → `COOLDOWN` (exponential: 1m, 5m, 15m, 1h). Auth errors → `INVALID` (admin alert). Quota errors → `QUOTA_EXHAUSTED` until `quotaResetAt` (HF ZeroGPU: 24h after first use that day; OpenAI: limits from response headers or error).
 - **Health check** cron every 10 min: cheap ping per credential (list models / `view_api` for Spaces / TTS of one word). Updates `status`, `lastCheckedAt`.
 - **Admin UI**: table of credentials per provider — label, status chip, in-flight, used today, quota resets in, last error, priority, max concurrency; actions: add, edit, test now, enable/disable, delete. Secrets are write-only (never shown back).
-- Credentials can also be seeded from env at boot (`HF_TOKENS=tok1,tok2`, `GEMINI_API_KEYS=…`, `FAL_KEYS=…`) and are upserted into the table.
+- Credentials can also be seeded from env at boot (`HF_TOKENS=tok1,tok2`, `OPENAI_IMAGE_API_KEYS=…`, `FAL_KEYS=…`) and are upserted into the table.
 
 ### 8.2 Normalised error codes → action
 
 | Code | Examples | Retry? | Action |
 |---|---|---|---|
 | `RATE_LIMITED` | HTTP 429, "Too many requests" | Yes | Backoff with jitter; same or next credential |
-| `QUOTA_EXHAUSTED` | ZeroGPU "You have exceeded your GPU quota", Gemini RPD | Yes, other cred | Mark cred; move job to next credential/provider |
+| `QUOTA_EXHAUSTED` | ZeroGPU "You have exceeded your GPU quota", OpenAI quota limit | Yes, other cred | Mark cred; move job to next credential/provider |
 | `PROVIDER_UNAVAILABLE` | 5xx, Space "sleeping/paused/runtime error", timeouts, queue full | Yes | Backoff; after N, fall back to next provider |
 | `AUTH_INVALID` | 401/403, invalid token | No (for that cred) | Mark `INVALID`, alert admin, retry on other cred |
-| `SAFETY_BLOCKED` | Gemini finishReason SAFETY / no image returned, moderation | No | Scene → `BLOCKED`; show reason; offer "edit prompt" or "auto-rewrite (compliant)" (AGENT_PROMPTS §5) |
+| `SAFETY_BLOCKED` | OpenAI image safety refusal or moderation | No | Scene → `BLOCKED`; show reason; offer "edit prompt" or "auto-rewrite (compliant)" (AGENT_PROMPTS §5) |
 | `BAD_INPUT` | image too large, unsupported format, schema mismatch | No | Fix input automatically if possible (resize/convert), else surface |
 | `CONTRACT_CHANGED` | Space API signature changed | No | Disable that provider, alert admin; fall back |
 | `OUTPUT_INVALID` | LLM JSON invalid, empty video, 0-byte file, wrong duration | Yes ×1 | Repair/regenerate once, then fail |
@@ -363,8 +362,8 @@ release(cred, outcome): decrement inFlight; update status from outcome
 
 | Asset | 1st | 2nd | 3rd | Last resort |
 |---|---|---|---|---|
-| Character image | Gemini Flash Image | Gemini Pro Image (or other cred) | User uploads | Placeholder card (blocks scenes using that character until resolved) |
-| Scene image | Gemini (with refs) | Gemini retry w/ new seed / fewer refs | Auto-rewrite prompt (if blocked) | Manual upload |
+| Character image | OpenAI GPT-Image-2.5 Flare | Another OpenAI credential | User uploads | Placeholder card (blocks scenes using that character until resolved) |
+| Scene image | OpenAI Images API (with refs) | OpenAI retry with another credential | Auto-rewrite prompt (if blocked) | Manual upload |
 | Video clip | Primary paid provider | Secondary provider | HF Space pool | **Ken Burns** (FFmpeg zoompan + subtle parallax) or manual upload |
 | Audio | Azure TTS | edge-tts | Other voice | User uploads recorded audio |
 | Story/Scenes | OpenAI primary model | OpenAI fallback model (`OPENAI_MODEL_FALLBACK`) | — | User edits text manually |
@@ -467,12 +466,12 @@ GET    /api/admin/usage
 ## 13. Cost & time estimate (shown before generation)
 
 Per scene (5s), Dec 2026 list prices — keep in a `pricing` config table:
-- Scene image, Gemini 3.1 Flash Image at 1K: image output ≈ 1,120 tokens × $60/1M ≈ **$0.07** (+ small input cost for reference images). Batch API halves it.
+- Scene image, GPT-Image-2.5 Flare at low quality: budget roughly **$0.04** per image including references; character sheet roughly **$0.03**. Actual usage is recorded when the API returns token counts. Rates checked 2026-12-07; see OpenAI's image generation guide.
 - Video clip, Wan 2.2 i2v: **$0.05** (480p, fal turbo / Replicate fast) to **$0.10** (720p). HF Space: $0 marginal but quota-limited.
 - TTS: Azure free tier 0.5M chars/month, then pay-as-you-go (negligible per scene).
 - LLM: a few cents per project.
 
-Rough total: **≈ $1.5–2.5 per finished minute** (12 scenes) on paid APIs at 480p–720p, plus character images (≈ $0.07 each). Time: images ~10–30s each, clips ~30–90s each; with 4–6 parallel video slots a 1-minute video finishes in roughly 5–10 minutes.
+Rough total: **≈ $1.5–2.5 per finished minute** (12 scenes) on paid APIs at 480p–720p, plus character images (≈ $0.03 each). Time: images ~10–30s each, clips ~30–90s each; with 4–6 parallel video slots a 1-minute video finishes in roughly 5–10 minutes.
 
 `estimate = Σ(scene_count × unit prices) + characters × image price`, and `time = ceil(scenes / available_video_slots) × avg_clip_time + image phase`.
 
@@ -484,8 +483,8 @@ Rough total: **≈ $1.5–2.5 per finished minute** (12 scenes) on paid APIs at 
 - [ ] Mixed Burmese/English VO lines (TTS reads English words badly → normalise or transliterate)
 - [ ] Story shorter/longer than target after edits → re-balance warning; "add scene" / "delete scene" / "split scene" tools
 - [ ] User deletes or adds a character after scenes exist → scenes referencing it flagged
-- [ ] >14 characters in one scene image request (cap refs, prioritise speakers)
-- [ ] Gemini returns text but no image / multiple images → pick first image, log text
+- [ ] >16 references in one scene image request (cap refs, prioritise speakers)
+- [ ] OpenAI image API returns no image / multiple images → pick first image
 - [ ] Character drift across scenes → "regenerate with stronger reference", optional vision QA check (AGENT_PROMPTS §6)
 - [ ] Wan output warps faces/limbs → retry with new seed and calmer motion prompt; "subtle motion" preset
 - [ ] Clip has wrong duration/fps/0 bytes → OUTPUT_INVALID → regenerate
@@ -510,7 +509,7 @@ Rough total: **≈ $1.5–2.5 per finished minute** (12 scenes) on paid APIs at 
 
 1. **M1 Foundation** — monorepo, DB schema, auth, S3 uploads, BullMQ worker skeleton, SSE, provider interface + credential pool + admin credentials UI.
 2. **M2 Story** — setup wizard, STORY_PLAN + SCENE_SCRIPT with schemas, validation/repair, review/edit screens, estimate.
-3. **M3 Images** — Gemini adapter, character batch + lock, scene images with refs, crop/resize, manual upload, takes.
+3. **M3 Images** — OpenAI Images API adapter, character batch + lock, scene images with refs, crop/resize, manual upload, takes.
 4. **M4 Voice** — normalisation (Zawgyi, numbers), Azure + edge-tts adapters, FIT_CHECK loop, SRT.
 5. **M5 Video** — fal/Replicate + HF Space adapters, contract check, scheduler, Ken Burns fallback, generation board with retry/upload.
 6. **M6 Editor** — EDL, timeline UI, preview, media library, music + ducking, subtitles.

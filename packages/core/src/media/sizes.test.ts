@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
-  GEMINI_ASPECT_RATIO_BY_LAYOUT,
+  IMAGE_ASPECT_RATIO_BY_LAYOUT,
   VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER,
 } from "./sizes";
 
-describe("GEMINI_ASPECT_RATIO_BY_LAYOUT", () => {
+describe("IMAGE_ASPECT_RATIO_BY_LAYOUT", () => {
   it("maps each Layout to its ImageProvider.generate aspectRatio", () => {
-    expect(GEMINI_ASPECT_RATIO_BY_LAYOUT.LANDSCAPE).toBe("16:9");
-    expect(GEMINI_ASPECT_RATIO_BY_LAYOUT.PORTRAIT).toBe("9:16");
-    expect(GEMINI_ASPECT_RATIO_BY_LAYOUT.SQUARE).toBe("1:1");
+    expect(IMAGE_ASPECT_RATIO_BY_LAYOUT.LANDSCAPE).toBe("16:9");
+    expect(IMAGE_ASPECT_RATIO_BY_LAYOUT.PORTRAIT).toBe("9:16");
+    expect(IMAGE_ASPECT_RATIO_BY_LAYOUT.SQUARE).toBe("1:1");
   });
 });
 

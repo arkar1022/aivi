@@ -240,6 +240,8 @@ main:not(.page-container) table.credentials-table { box-shadow: none; }
 .spinner { display: inline-block; width: 13px; height: 13px; border: 2px solid var(--line); border-top-color: var(--green); border-radius: 50%; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .upload-label { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.character-generation-status { display: grid; gap: 6px; width: min(100%, 320px); margin: 10px 0; color: var(--green-dark); font-size: 13px; font-weight: 650; }
+.character-generation-status progress { width: 100%; height: 9px; accent-color: var(--green); }
 
 .scene-board { display: grid; gap: 18px; }
 .scene-estimate { margin: 0; color: var(--muted); font-size: 13px; }

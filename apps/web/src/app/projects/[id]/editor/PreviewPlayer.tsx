@@ -1,7 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Edl, EdlMusicClip, EdlVoiceClip } from "@storyreel/core";
+
+// Keep client preview helpers local: importing them from the core barrel also
+// pulls its Sharp-based PNG renderer into Next's browser bundle.
+const SUBTITLE_WORD_REVEAL_FRACTION = 0.72;
+function splitSubtitleWords(text: string): string[] {
+  if (Intl.Segmenter) {
+    const segments: string[] = [];
+    for (const { segment } of new Intl.Segmenter("my", { granularity: "word" }).segment(text)) {
+      if (!segment.trim() && segments.length) segments[segments.length - 1] += segment;
+      else if (segment.trim()) segments.push(segment);
+    }
+    if (segments.length > 1) return segments;
+  }
+  return text.match(/\S+\s*/gu) ?? [];
+}
 
 /**
  * `/projects/:id/editor` preview compositor (ARCHITECTURE.md §9 "Editor &
@@ -122,15 +137,11 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Web Audio graph for per-track gain (`createMediaElementSource` can only
-  // be called once per media element, so these are created lazily on first
-  // use and kept for the element's lifetime).
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const voiceGainRef = useRef<GainNode | null>(null);
-  const musicGainRef = useRef<GainNode | null>(null);
-
   const [playing, setPlaying] = useState(false);
   const [masterTime, setMasterTime] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(0.85);
+  const [audioError, setAudioError] = useState<string | null>(null);
   // Mirrors `masterTime` every render -- same pattern as `EditorBoard.tsx`'s
   // own autosave effect's `stateRef` -- so the master-clock RAF loop below
   // (whose `tick` is only recreated on `[playing]`, never on `masterTime`)
@@ -150,28 +161,13 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
   const rafRef = useRef<number | null>(null);
   const clockBaseRef = useRef<{ wallStart: number; masterStart: number } | null>(null);
 
-  const ensureAudioGraph = useCallback(() => {
-    if (audioCtxRef.current) return audioCtxRef.current;
-    const AudioContextCtor =
-      window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioContextCtor) return null;
-    const ctx = new AudioContextCtor();
-    audioCtxRef.current = ctx;
+  const activeVoiceEntry = findActiveVoiceEntry(edl.tracks.voice, masterTime);
 
-    if (voiceAudioRef.current) {
-      const src = ctx.createMediaElementSource(voiceAudioRef.current);
-      const gain = ctx.createGain();
-      src.connect(gain).connect(ctx.destination);
-      voiceGainRef.current = gain;
-    }
-    if (musicAudioRef.current) {
-      const src = ctx.createMediaElementSource(musicAudioRef.current);
-      const gain = ctx.createGain();
-      src.connect(gain).connect(ctx.destination);
-      musicGainRef.current = gain;
-    }
-    return ctx;
-  }, []);
+  useEffect(() => {
+    const effectiveVolume = muted ? 0 : volume;
+    if (voiceAudioRef.current) voiceAudioRef.current.volume = effectiveVolume;
+    if (musicAudioRef.current) musicAudioRef.current.volume = effectiveVolume;
+  }, [muted, volume]);
 
   // --- Video track: advance entries as the master clock crosses them ---
   useEffect(() => {
@@ -194,6 +190,16 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
       return;
     }
 
+    // The source is often loaded while paused (for the initial preview or
+    // after scrubbing). Starting playback must explicitly start the already
+    // selected media element; changing only the master clock would leave the
+    // preview silent and the picture frozen.
+    if (playing && video.paused && freezeUntilRef.current === null) {
+      void video.play().catch(() => undefined);
+    } else if (!playing && !video.paused) {
+      video.pause();
+    }
+
     // Already on the right clip: handle the within-clip "reached `out`,
     // hold on last frame for `freezeTailSec`" transition. The main RAF
     // loop (below) advances `masterTime` purely off wall-clock time once
@@ -212,14 +218,25 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
     const audio = voiceAudioRef.current;
     if (!audio) return;
     const entry = findActiveVoiceEntry(edl.tracks.voice, masterTime);
-    if (!entry) return;
-    if (activeVoiceIdRef.current === entry.id) return;
-    activeVoiceIdRef.current = entry.id;
-    audio.src = assetUrl(projectId, entry.assetId);
-    audio.currentTime = 0;
-    if (voiceGainRef.current) voiceGainRef.current.gain.value = gainFromDb(entry.gainDb);
-    if (playing) void audio.play().catch(() => undefined);
-  }, [masterTime, edl.tracks.voice, projectId, playing]);
+    if (!entry) {
+      audio.pause();
+      activeVoiceIdRef.current = null;
+      return;
+    }
+    if (activeVoiceIdRef.current !== entry.id) {
+      activeVoiceIdRef.current = entry.id;
+      audio.src = assetUrl(projectId, entry.assetId);
+      audio.currentTime = 0;
+      setAudioError(null);
+    }
+    audio.volume = muted ? 0 : Math.min(1, volume * gainFromDb(entry.gainDb));
+    if (playing && audio.paused && !audioError) {
+      void audio.play().catch((error: unknown) => {
+        setAudioError(error instanceof Error ? error.message : "The narration could not be played.");
+      });
+    }
+    else if (!playing && !audio.paused) audio.pause();
+  }, [masterTime, edl.tracks.voice, projectId, playing, muted, volume, audioError]);
 
   // --- Music track: switch src/play on entry change; apply ducking while voice overlaps ---
   useEffect(() => {
@@ -237,15 +254,13 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
       activeMusicIdRef.current = entry.id;
       audio.src = assetUrl(projectId, entry.assetId);
       audio.currentTime = masterTime - entry.start;
-      if (playing) void audio.play().catch(() => undefined);
     }
-    if (musicGainRef.current) {
-      const base = gainFromDb(entry.gainDb);
-      const voiceOverlapping =
-        activeVoiceIdRef.current !== null && !(voiceAudioRef.current?.paused ?? true);
-      musicGainRef.current.gain.value = entry.duckUnderVoice && voiceOverlapping ? base * DUCK_FACTOR : base;
-    }
-  }, [masterTime, edl.tracks.music, projectId, playing]);
+    if (playing && audio.paused) void audio.play().catch(() => undefined);
+    else if (!playing && !audio.paused) audio.pause();
+    const voiceOverlapping = activeVoiceEntry !== null && playing;
+    const duckFactor = entry.duckUnderVoice && voiceOverlapping ? DUCK_FACTOR : 1;
+    audio.volume = muted ? 0 : Math.min(1, volume * gainFromDb(entry.gainDb) * duckFactor);
+  }, [masterTime, edl.tracks.music, projectId, playing, activeVoiceEntry, muted, volume]);
 
   // --- Subtitle overlay ---
   const activeCue = useMemo(
@@ -253,6 +268,16 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
     [edl.tracks.subtitle, masterTime],
   );
   const activeStyle = activeCue ? edl.subtitleStyles[activeCue.style] : undefined;
+  const subtitleText = useMemo(() => {
+    if (!activeCue || activeStyle?.animation !== "word_by_word") return activeCue?.text ?? "";
+    const tokens = splitSubtitleWords(activeCue.text);
+    if (tokens.length < 2) return activeCue.text;
+    const progress = Math.max(0, Math.min(1,
+      (masterTime - activeCue.start) / ((activeCue.end - activeCue.start) * SUBTITLE_WORD_REVEAL_FRACTION),
+    ));
+    const shown = Math.max(1, Math.ceil(progress * tokens.length));
+    return tokens.slice(0, shown).join("");
+  }, [activeCue, activeStyle?.animation, masterTime]);
 
   // --- Master clock loop ---
   useEffect(() => {
@@ -323,8 +348,6 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
   }, [videoTimeline, masterTime]);
 
   function handlePlayPause() {
-    ensureAudioGraph();
-    if (audioCtxRef.current?.state === "suspended") void audioCtxRef.current.resume();
     setPlaying((prev) => !prev);
   }
 
@@ -342,48 +365,81 @@ export function PreviewPlayer({ projectId, edl }: PreviewPlayerProps) {
 
   return (
     <div>
-      <div style={{ position: "relative", width: edl.width, height: edl.height, background: "#000" }}>
+      <div
+        className="editor-preview-stage"
+        style={{
+          aspectRatio: `${edl.width} / ${edl.height}`,
+          width: "100%",
+          maxWidth: edl.width < edl.height ? "min(100%, 342px)" : edl.width === edl.height ? "min(100%, 610px)" : "min(100%, 960px)",
+          maxHeight: "none",
+        }}
+      >
         {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-        <video ref={videoRef} style={{ width: "100%", height: "100%" }} />
+        <video ref={videoRef} className="editor-preview-video" playsInline />
         {activeCue && (
           <div
+            className={`editor-preview-subtitle ${activeStyle?.animation === "slide_in" ? "is-slide-in" : ""}`}
             style={{
               position: "absolute",
               left: 0,
               right: 0,
-              bottom: activeStyle?.position === "bottom" || !activeStyle ? "5%" : undefined,
-              top: activeStyle?.position === "top" ? "5%" : undefined,
+              bottom: activeStyle?.position === "bottom" || !activeStyle ? "7%" : undefined,
+              top: activeStyle?.position === "top" ? "7%" : undefined,
               textAlign: "center",
               fontFamily: activeStyle?.font,
-              fontSize: activeStyle?.size,
+              fontSize: `${(Math.min(activeStyle?.size ?? 36, edl.width * 0.052) / edl.width * 100).toFixed(2)}cqw`,
               color: activeStyle?.color,
-              WebkitTextStroke: activeStyle ? `${activeStyle.outline}px black` : undefined,
+              WebkitTextFillColor: activeStyle?.color,
+              WebkitTextStroke: activeStyle ? `${Math.min(activeStyle.outline, 3)}px ${activeStyle.outlineColor ?? "#000000"}` : undefined,
+              paintOrder: "stroke fill",
               pointerEvents: "none",
             }}
           >
-            {activeCue.text}
+            {subtitleText}
           </div>
         )}
       </div>
-      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-      <audio ref={voiceAudioRef} />
-      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-      <audio ref={musicAudioRef} />
-
-      <div>
-        <button type="button" onClick={handlePlayPause}>
-          {playing ? "Pause" : "Play"}
+      <div className="editor-transport">
+        <button className="editor-play-button" type="button" onClick={handlePlayPause} aria-label={playing ? "Pause preview" : "Play preview"}>
+          {playing ? "❚❚" : "▶"}
         </button>
+        <span className="editor-timecode">{formatTime(masterTime)} <span>/ {formatTime(totalDuration)}</span></span>
         <input
+          className="editor-scrubber"
           type="range"
           min={0}
           max={totalDuration}
           step={0.01}
           value={masterTime}
           onChange={handleScrub}
-          style={{ width: "100%" }}
         />
+        <button className="editor-icon-button" type="button" onClick={() => setMuted((value) => !value)} aria-label={muted ? "Unmute preview" : "Mute preview"} title={muted ? "Unmute" : "Mute"}>
+          {muted || volume === 0 ? "◖×" : "◖))"}
+        </button>
+        <input className="editor-volume" type="range" min={0} max={1} step={0.01} value={volume} aria-label="Preview volume" onChange={(event) => setVolume(Number(event.target.value))} />
+        <span className="editor-volume-label">{Math.round((muted ? 0 : volume) * 100)}%</span>
       </div>
+      <div className="editor-audio-monitor">
+        <span className="editor-audio-icon">♫</span>
+        <div className="editor-audio-copy">
+          <strong>{activeVoiceEntry ? `Narration · Scene ${String(edl.tracks.voice.indexOf(activeVoiceEntry) + 1).padStart(2, "0")}` : "Narration"}</strong>
+          <span>{activeVoiceEntry ? (playing ? "Playing voiceover" : "Ready to play") : "No voiceover at this point"}</span>
+        </div>
+        {/* Visible native controls make the selected voice track independently playable and diagnosable. */}
+        {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+        <audio className="editor-audio-controls" ref={voiceAudioRef} controls preload="auto" onPlay={() => setAudioError(null)} onError={() => setAudioError("Narration audio could not be loaded. Check the voiceover asset and try again.")} />
+        {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+        <audio className="editor-audio-hidden" ref={musicAudioRef} preload="metadata" />
+      </div>
+      {audioError && <p className="editor-audio-error" role="alert">{audioError}</p>}
     </div>
   );
+}
+
+function formatTime(time: number): string {
+  const safe = Number.isFinite(time) ? Math.max(0, time) : 0;
+  const minutes = Math.floor(safe / 60);
+  const seconds = Math.floor(safe % 60);
+  const tenths = Math.floor((safe % 1) * 10);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${tenths}`;
 }

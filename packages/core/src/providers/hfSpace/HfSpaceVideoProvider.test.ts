@@ -77,13 +77,14 @@ describe("HfSpaceVideoProvider", () => {
     expect(result.seed).toBe(7);
   });
 
-  it("defaults steps to 4 when req.steps is omitted", async () => {
+  it("defaults steps to 4 and seed to 42 when omitted", async () => {
     const predict = vi.fn().mockResolvedValue({ video: Buffer.from("v"), seed: 1 });
     const provider = new HfSpaceVideoProvider({ hfToken: "unused", spaceId: "test/space", client: fakeClient({ predict }) });
 
     await provider.generate(baseReq, ctx);
 
     expect(predict.mock.calls[0]![1].steps).toBe(4);
+    expect(predict.mock.calls[0]![1].seed).toBe(42);
   });
 
   it("throws OUTPUT_INVALID when the client returns an empty video buffer", async () => {

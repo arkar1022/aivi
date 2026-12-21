@@ -1,6 +1,6 @@
 # StoryReel — Runtime Agent Prompts & Schemas
 
-These are the prompts the **platform** sends to OpenAI (story writing) and Gemini (images), plus the defaults for Wan 2.2 (motion). Keep them in `packages/core/prompts/` as versioned files (`story_planner.v1.md`, etc.), store the prompt version on every generated record, and never inline them in route handlers.
+These are the prompts the **platform** sends to OpenAI (story writing and images), plus the defaults for Wan 2.2 (motion). Keep them in `packages/core/prompts/` as versioned files (`story_planner.v1.md`, etc.), store the prompt version on every generated record, and never inline them in route handlers.
 
 Conventions for every LLM call:
 - OpenAI **Responses API**, `text.format = { type: "json_schema", strict: true }`. Strict mode means every property is listed in `required` and `additionalProperties: false`; optional values are expressed as `["string","null"]`.
@@ -165,7 +165,7 @@ Called once per chunk of `SCENE_CHUNK` (default 15) scenes.
 ```
 You are the storyboard writer for an animated narrated video. You receive an
 approved story plan and must write scenes {from_index}..{to_index} of
-{scene_count}. Each scene becomes: one still image (Gemini), animated into a
+{scene_count}. Each scene becomes: one still image (OpenAI Images API), animated into a
 ~5 second clip (Wan 2.2 image-to-video), with one voice-over line (TTS).
 
 HARD RULES
@@ -173,10 +173,29 @@ HARD RULES
 2. duration_sec ≤ {scene_seconds}. Use {scene_seconds} unless the story needs a
    shorter beat; the sum over the whole video must stay within ±5% of
    {target_seconds}.
-3. voiceover: {language_name}, Unicode, natural spoken style, ONE short sentence
-   or phrase that a narrator can say comfortably within (duration_sec − 0.3)
-   seconds. Budget: at most {vo_max_units} {vo_unit_name}. No stage directions,
-   no emojis, write numbers as words.
+3. voiceover: {language_name}, Unicode, everyday spoken language, one clear,
+   complete sentence per scene. Keep it concise enough to fit the scene; never
+   pad a line just to use the syllable budget. Make each line sound like
+   something a person would naturally say aloud, not a translated outline or
+   poetic fragment. Each scene must make sense on its own while the story
+   progresses; do not make one scene grammatically depend on the next. Use
+   simple sentence order and familiar words. Use connectors when needed to
+   express a real relationship between ideas; do not omit necessary links or
+   force a connector just to join scenes.
+   In Burmese, avoid repeated openers such as "သို့သော်", "ထို့နောက်", and
+   "ဒါကြောင့်". Use courteous spoken Burmese and prefer natural polite endings
+   such as "ပါတယ်။" where they fit; vary endings rather than appending the same
+   word mechanically, and avoid bare informal "တယ်" endings in polite narration.
+   Never finish a line with an unfinished connector or relative
+   clause, including "နဲ့", "သလို", "တဲ့", "ပြီး", "ကြောင့်", "ဖို့", or
+   "ကို". Finish every Burmese line with a complete spoken predicate and the
+   Burmese full stop "။". The final scene must provide a satisfying conclusion,
+   with no handoff to an imaginary next scene. Keep each line within
+   {vo_max_units} {vo_unit_name} when possible, but prefer natural complete
+   phrasing over awkward compression. No stage directions, tone labels, emojis,
+   or speaker notes; write numbers as words.
+   Append the user's selected narration style block verbatim. The UI's prompt
+   snapshot shows the exact selected block before script generation.
 4. image_prompt (ENGLISH): ONE frozen moment, written for an image model:
    shot type + subject(s) + action/pose + expression + setting + time of day +
    lighting + composition. For every character in the scene, paste their
@@ -326,10 +345,10 @@ If `overall_ok=false` and `AUTO_QA_RETRY=true`: regenerate once with the suggest
 
 ---
 
-## 7. Gemini image prompt templates
+## 7. OpenAI Images API prompt templates
 
 ### 7.1 Character reference sheet
-Parts order: [user reference images for this character] → text.
+OpenAI edit request inputs: [user reference images for this character] + the prompt text.
 ```
 Create a character reference image.
 {character.image_prompt}
@@ -340,10 +359,10 @@ redrawn in the project style. {/if}
 
 STYLE: {style_block}
 ```
-Config: `responseModalities: ["IMAGE"]`, `imageConfig: { aspectRatio: "1:1" }` (or project ratio), image size `1K` (2K for Pro tier).
+Config: OpenAI Image API `size` mapped from project layout, PNG output; default model `gpt-image-2.5-flare`, quality `low`.
 
 ### 7.2 Scene image
-Parts order: [locked character images, each preceded by text "Reference for {name_en}: keep this exact appearance."] → [setting ref if any] → text.
+OpenAI edit request inputs: [locked character images and optional setting reference] + prompt text that labels each reference character by name.
 ```
 {scene.image_prompt}
 
@@ -354,23 +373,23 @@ film. No text, no captions, no speech bubbles, no watermark, no borders.
 STYLE: {style_block}
 ASPECT: {aspect_label} composition, main action centered.
 ```
-Config: `aspectRatio` = `16:9` | `9:16` | `1:1`.
+Config: map `16:9` → `1536x1024`, `9:16` → `1024x1536`, and `1:1` → `1024x1024`.
 
-### 7.3 Example call (TypeScript, `@google/genai`)
+### 7.3 Example call (TypeScript, official OpenAI SDK)
 ```ts
-const res = await ai.models.generateContent({
-  model: env.GEMINI_IMAGE_MODEL,            // e.g. "gemini-3.1-flash-image"
-  contents: [{ role: "user", parts: [
-    { text: "Reference for Grandma Daw Hla: keep this exact appearance." },
-    { inlineData: { mimeType: "image/png", data: grandmaB64 } },
-    { text: scenePromptText },
-  ]}],
-  config: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "9:16" } },
+const res = await openai.images.edit({
+  model: env.OPENAI_IMAGE_MODEL,            // gpt-image-2.5-flare by default
+  image: [await toFile(grandmaBytes, "grandma.png", { type: "image/png" })],
+  prompt: `Reference image for Grandma Daw Hla: preserve this character's appearance.\n\n${scenePromptText}`,
+  size: "1024x1536",                        // map from project layout
+  quality: env.OPENAI_IMAGE_QUALITY ?? "low",
+  output_format: "png",
 });
-const img = res.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData;
-if (!img) throw classify(res);  // finishReason SAFETY → SAFETY_BLOCKED; else OUTPUT_INVALID
+const encoded = res.data?.[0]?.b64_json;
+if (!encoded) throw new ProviderError("OUTPUT_INVALID", "OpenAI image response contained no image data");
+const image = Buffer.from(encoded, "base64");
 ```
-(Verify field names against the current SDK version during M3.)
+(The provider passes reference images with `toFile()` and uses `images.generate()` when no references are supplied.)
 
 ---
 

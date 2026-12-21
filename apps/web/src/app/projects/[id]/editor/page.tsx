@@ -50,22 +50,29 @@ export default async function EditorPage({ params }: { params: Promise<{ id: str
     }),
     prisma.asset.findMany({
       where: { projectId },
-      select: { id: true, kind: true, durationSec: true },
+      select: { id: true, kind: true, durationSec: true, createdAt: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     }),
   ]);
 
   const parsedEdl = edlSchema.safeParse(project.edl);
 
   return (
-    <main>
-      <h1>Editor</h1>
+    <main className="editor-page">
+      <div className="editor-page-heading">
+        <div>
+          <p className="editor-eyebrow">STORYREEL STUDIO</p>
+          <h1>Video editor</h1>
+        </div>
+        <span className="editor-project-label">Project · {projectId.slice(0, 8)}</span>
+      </div>
       <EditorBoard
         projectId={projectId}
         initialEdl={parsedEdl.success ? parsedEdl.data : null}
         initialVersion={project.version}
         layout={project.layout}
         scenes={scenes}
-        assets={assets}
+        assets={assets.map((asset) => ({ ...asset, createdAt: asset.createdAt.toISOString() }))}
       />
     </main>
   );

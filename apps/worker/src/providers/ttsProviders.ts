@@ -4,6 +4,7 @@ import {
   CredentialScheduler,
   EdgeTTSProvider,
   MockTTSProvider,
+  MyanmarTTSProvider,
   ProviderError,
   decrypt,
   type AcquireOutcome,
@@ -27,6 +28,9 @@ export interface TTSProviderDeps {
   /** Test seam: swap in a fake `TTSProvider` instead of constructing the real
    * `AzureTTSProvider` (and never touching the Azure Speech SDK or the network). */
   createProvider?: (opts: { apiKey: string; region?: string }) => TTSProvider;
+  /** Test seam: swap in a fake `TTSProvider` instead of constructing the real
+   * `MyanmarTTSProvider` (and never touching `@gradio/client` or the network). */
+  createMyanmarProvider?: () => TTSProvider;
 }
 
 function candidateFromRow(row: DbProviderCredential): CandidateCredential {
@@ -127,10 +131,38 @@ function wrapCredential(
 export async function getTTSProviders(
   prisma: PrismaClient,
   deps: TTSProviderDeps = {},
+  ttsEngine?: string | null,
 ): Promise<TTSProvider[]> {
   if (process.env.MOCK_PROVIDERS === "true") {
     return [new MockTTSProvider()];
   }
+
+  // Project-level choice (Project.ttsEngine, set at setup time): a purpose-
+  // built Burmese voice ahead of edge-tts, with edge-tts kept as this
+  // provider's own fallback on any real failure (small free ZeroGPU quota,
+  // never a replacement for edge-tts's unlimited one). Checked before the
+  // env-based short-circuit below so a project's own choice always wins
+  // over the dev-convenience TTS_PROVIDER=edge flag.
+  if (ttsEngine === "myanmar_tts") {
+    const createMyanmarProvider = deps.createMyanmarProvider ?? (() => new MyanmarTTSProvider());
+    return [createMyanmarProvider(), new EdgeTTSProvider()];
+  }
+
+  // Explicit free/local-development mode. Edge TTS needs no credential,
+  // so skip Azure credential lookup and MASTER_KEY decryption completely.
+  if ((process.env.TTS_PROVIDER ?? "").toLowerCase() === "edge") {
+    return [new EdgeTTSProvider()];
+  }
+
+  const rows = await prisma.providerCredential.findMany({
+    where: { provider: "azure_tts", enabled: true },
+    orderBy: { priority: "asc" },
+  });
+
+  // Edge TTS is the free, credentialless provider. When no Azure credential
+  // exists, it must still work even if MASTER_KEY is unset; only decrypt
+  // Azure credentials when there are Azure rows to use.
+  if (rows.length === 0) return [new EdgeTTSProvider()];
 
   const masterKey = deps.masterKey ?? process.env.MASTER_KEY;
   if (!masterKey) {
@@ -140,11 +172,6 @@ export async function getTTSProviders(
   const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
   const jobType = deps.jobType ?? "TTS";
   const createProvider = deps.createProvider ?? ((opts) => new AzureTTSProvider(opts));
-
-  const rows = await prisma.providerCredential.findMany({
-    where: { provider: "azure_tts", enabled: true },
-    orderBy: { priority: "asc" },
-  });
 
   const azureProviders = rows.map((row) => wrapCredential(row, { scheduler, masterKey, jobType, createProvider }));
   return [...azureProviders, new EdgeTTSProvider()];

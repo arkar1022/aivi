@@ -121,10 +121,9 @@ export function MusicPanel({ projectId, assets, music, dispatch }: MusicPanelPro
   }
 
   return (
-    <section>
-      <h2>Music</h2>
-      {error && <p role="alert">{error}</p>}
-
+    <section className="editor-inspector-card">
+      <div className="editor-section-heading"><div><span className="editor-section-kicker">SOUNDTRACK</span><h2>Background music</h2></div></div>
+      <label className="editor-upload-control">Upload music
       <input
         type="file"
         accept="audio/*"
@@ -134,31 +133,34 @@ export function MusicPanel({ projectId, assets, music, dispatch }: MusicPanelPro
           if (file) void handleUpload(file);
         }}
       />
+      </label>
+      {error && <p className="editor-alert" role="alert">{error}</p>}
 
-      <ul>
+      <div className="editor-music-assets">
         {musicAssets.map((asset) => (
-          <li key={asset.id}>
-            <button type="button" onClick={() => pickMusic(asset.id)}>
-              {asset.id}
-              {asset.durationSec != null ? ` (${asset.durationSec.toFixed(2)}s)` : ""}
+          <div key={asset.id}>
+            <button className={music?.assetId === asset.id ? "is-selected" : ""} type="button" onClick={() => pickMusic(asset.id)}>
+              <span>♫</span><span>Audio file <small>{asset.durationSec != null ? `${asset.durationSec.toFixed(1)} sec` : asset.id.slice(0, 10)}</small></span><b>{music?.assetId === asset.id ? "Added" : "Add"}</b>
             </button>
-          </li>
+          </div>
         ))}
-      </ul>
+      </div>
 
       {music && (
-        <div>
+        <div className="editor-music-settings">
           <label>
-            Gain (dB)
+            Music level <span>{music.gainDb} dB</span>
             <input
-              type="number"
+              type="range"
+              min="-36"
+              max="0"
               step="1"
               value={music.gainDb}
               onChange={(e) => updateGainDb(Number(e.target.value))}
             />
           </label>
-          <label>
-            Duck under voice
+          <label className="editor-toggle-row">
+            Lower music under narration
             <input
               type="checkbox"
               checked={music.duckUnderVoice}

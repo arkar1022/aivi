@@ -16,7 +16,9 @@ import type { EdlSubtitleCue, EdlSubtitleStyle } from "../schemas/edl";
 // A dark stroke rendered behind the fill (`paint-order="stroke fill"`,
 // `stroke-width` from `style.outline`) approximates the outlined-text look
 // a real subtitle renderer (libass) would give for free.
-const OUTLINE_STROKE_COLOR = "#000000";
+const DEFAULT_OUTLINE_STROKE_COLOR = "#000000";
+/** Reveal captions over 72% of their cue, then hold the complete sentence. */
+export const SUBTITLE_WORD_REVEAL_FRACTION = 0.72;
 
 const XML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -46,6 +48,40 @@ function verticalPosition(position: string, height: number): number {
   return height * 0.9;
 }
 
+/** Segment Burmese into readable words where the runtime supports it. */
+export function splitSubtitleWords(text: string): string[] {
+  const Segmenter = Intl.Segmenter;
+  if (Segmenter) {
+    const segments: string[] = [];
+    for (const { segment } of new Segmenter("my", { granularity: "word" }).segment(text)) {
+      if (!segment.trim() && segments.length) segments[segments.length - 1] += segment;
+      else if (segment.trim()) segments.push(segment);
+    }
+    if (segments.length > 1) return segments;
+  }
+  return text.match(/\S+\s*/gu) ?? [];
+}
+
+function wrapSubtitle(text: string, maxUnits: number): string[] {
+  const words = splitSubtitleWords(text);
+  const lines: string[] = [];
+  let line = "";
+  let units = 0;
+  for (const word of words) {
+    const wordUnits = Math.max(1, [...word.trim()].length);
+    if (line && units + wordUnits > maxUnits) {
+      lines.push(line.trimEnd());
+      line = word.trimStart();
+      units = wordUnits;
+    } else {
+      line += word;
+      units += wordUnits;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
 /**
  * Renders a single subtitle cue as a transparent PNG via `sharp` rasterizing
  * an SVG `<text>` element, sized to `width`x`height` (the EDL frame size).
@@ -56,12 +92,19 @@ export async function renderSubtitleOverlayPng(
   style: EdlSubtitleStyle,
   width: number,
   height: number,
+  text = cue.text,
+  offsetY = 0,
 ): Promise<Buffer> {
   const x = width / 2;
-  const y = verticalPosition(style.position, height);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
-<text x="${x}" y="${y}" text-anchor="middle" font-family="${quoteFontFamily(style.font)}" font-size="${style.size}" fill="${style.color}" stroke="${OUTLINE_STROKE_COLOR}" stroke-width="${style.outline}" paint-order="stroke fill">${escapeXml(cue.text)}</text>
-</svg>`;
+  const fontSize = Math.min(style.size, Math.round(width * 0.052));
+  const maxUnits = Math.max(12, Math.floor(width * 0.86 / (fontSize * 0.9)));
+  const lines = wrapSubtitle(text, maxUnits);
+  const lineHeight = fontSize * 1.22;
+  const blockHeight = lines.length * lineHeight;
+  const baseY = style.position === "top" ? height * 0.08 + fontSize : height * 0.92 - blockHeight + fontSize;
+  const outlineColor = style.outlineColor ?? DEFAULT_OUTLINE_STROKE_COLOR;
+  const rows = lines.map((line, index) => `<text x="${x}" y="${baseY + index * lineHeight + offsetY}" text-anchor="middle" font-family="${quoteFontFamily(style.font)}" font-size="${fontSize}" fill="${style.color}" stroke="${outlineColor}" stroke-width="${style.outline}" paint-order="stroke fill">${escapeXml(line)}</text>`).join("\n");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${rows}</svg>`;
 
   return sharp(Buffer.from(svg)).png().toBuffer();
 }

@@ -5,8 +5,9 @@
  * (Auth.js's dev-stub Credentials provider authorizes by email only — see
  * `apps/web/src/auth.ts` — so these emails double as the "login" for local
  * testing), then calls Task 6's `seedProviderCredentialsFromEnv` to upsert
- * mock provider credentials from the current env (`GEMINI_API_KEYS`,
- * `FAL_KEYS`, `REPLICATE_TOKENS`, `HF_TOKENS`, `AZURE_SPEECH_KEYS`).
+ * encrypted provider credentials from the current env (`OPENAI_API_KEY` or
+ * `OPENAI_IMAGE_API_KEYS`, `FAL_KEYS`, `REPLICATE_TOKENS`, `HF_TOKENS`,
+ * `AZURE_SPEECH_KEYS`).
  *
  * Idempotent: re-running updates the same two user rows (unique on email)
  * and the same credential rows (upserted by provider+label inside
@@ -35,7 +36,7 @@ async function main() {
 
   const credentialResults = await seedProviderCredentialsFromEnv();
   if (credentialResults.length === 0) {
-    console.log("[seed] no provider credential env vars set (GEMINI_API_KEYS/FAL_KEYS/REPLICATE_TOKENS/HF_TOKENS/AZURE_SPEECH_KEYS) — skipped");
+    console.log("[seed] no provider credential env vars set (OPENAI_API_KEY/OPENAI_IMAGE_API_KEYS/FAL_KEYS/REPLICATE_TOKENS/HF_TOKENS/AZURE_SPEECH_KEYS) — skipped");
   } else {
     for (const r of credentialResults) {
       console.log(`[seed] credential ${r.provider}/${r.label}: ${r.created ? "created" : "updated"}`);

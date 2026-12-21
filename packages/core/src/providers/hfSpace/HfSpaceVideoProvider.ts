@@ -4,6 +4,10 @@ import { ProviderError } from "../ProviderError";
 import { VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER } from "../../media/sizes";
 
 const GENERATE_ENDPOINT = "/generate_video";
+export const DEFAULT_HF_SPACE_ID = "zerogpu-aoti/wan2-2-fp8da-aoti-faster";
+/** Leave headroom for the model call: a remaining allowance below one minute
+ * repeatedly caused 5-second clips to be rejected as quota exceeded. */
+export const HF_VIDEO_QUOTA_MINIMUM_SECONDS = 60;
 
 // ARCHITECTURE.md §8.4's reference parameter list for
 // zerogpu-aoti/wan2-2-fp8da-aoti-faster, transcribed verbatim and in the
@@ -40,9 +44,17 @@ export interface HfSpaceApiInfo {
   named_endpoints: Record<string, { parameters: Array<{ parameter_name: string }> }>;
 }
 
+export interface HfZeroGpuQuota {
+  base: number;
+  current: number;
+  resetsAt: string | null;
+  runs?: { used: number; limit: number; remaining: number; resetsAt: string | null };
+}
+
 export interface HfSpaceClient {
   predict(endpoint: string, data: Record<string, unknown>): Promise<HfSpaceVideoResult>;
   view_api(): Promise<HfSpaceApiInfo>;
+  getZeroGpuQuota?(): Promise<HfZeroGpuQuota>;
 }
 
 /**
@@ -79,7 +91,7 @@ function classifySdkError(err: unknown): ProviderError {
 function realClient(hfToken: string, spaceId: string): HfSpaceClient {
   let connected: Promise<Client> | undefined;
   function connection(): Promise<Client> {
-    connected ??= Client.connect(spaceId, { hf_token: hfToken as `hf_${string}` });
+    connected ??= Client.connect(spaceId, { token: hfToken as `hf_${string}` });
     return connected;
   }
 
@@ -101,6 +113,36 @@ function realClient(hfToken: string, spaceId: string): HfSpaceClient {
     async view_api() {
       const client = await connection();
       return client.view_api();
+    },
+    async getZeroGpuQuota() {
+      const response = await fetch("https://huggingface.co/api/spaces/zero-gpu/quota", {
+        headers: { Authorization: `Bearer ${hfToken}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error(`HF ZeroGPU quota check returned HTTP ${response.status}`);
+      const data = await response.json() as {
+        base?: unknown;
+        current?: unknown;
+        resetsAt?: unknown;
+        runs?: { used?: unknown; limit?: unknown; remaining?: unknown; resetsAt?: unknown };
+      };
+      if (typeof data.base !== "number" || typeof data.current !== "number") {
+        throw new Error("HF ZeroGPU quota response was missing quota values");
+      }
+      const runs = data.runs && typeof data.runs.used === "number" && typeof data.runs.limit === "number" && typeof data.runs.remaining === "number"
+        ? {
+            used: data.runs.used,
+            limit: data.runs.limit,
+            remaining: data.runs.remaining,
+            resetsAt: typeof data.runs.resetsAt === "string" ? data.runs.resetsAt : null,
+          }
+        : undefined;
+      return {
+        base: data.base,
+        current: data.current,
+        resetsAt: typeof data.resetsAt === "string" ? data.resetsAt : null,
+        ...(runs ? { runs } : {}),
+      };
     },
   };
 }
@@ -155,6 +197,10 @@ export class HfSpaceVideoProvider implements VideoProvider {
     }
   }
 
+  async checkQuota() {
+    return this.client.getZeroGpuQuota?.() ?? null;
+  }
+
   async generate(
     req: Parameters<VideoProvider["generate"]>[0],
     _ctx: ProviderContext,
@@ -169,7 +215,10 @@ export class HfSpaceVideoProvider implements VideoProvider {
         duration_seconds: req.durationSec,
         guidance_scale: 1,
         guidance_scale_2: 1,
-        seed: req.seed,
+        // The Space declares seed as a required numeric input even when
+        // randomize_seed is true. Passing undefined works in our mock seam
+        // but the live Gradio endpoint rejects the request.
+        seed: req.seed ?? 42,
         randomize_seed: true,
       });
     } catch (err) {

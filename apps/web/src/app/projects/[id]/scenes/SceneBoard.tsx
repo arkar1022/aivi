@@ -238,12 +238,13 @@ interface SceneBoardProps {
   initialScriptJob: SceneScriptJobSnapshot | null;
   initialScriptStyle: string | null;
   languageCode: string;
+  storytellingV2: boolean;
   videoQuotaAccounts: VideoQuotaAccountSnapshot[];
   initialImageProvider: string;
   projectVersion: number;
 }
 
-export function SceneBoard({ projectId, initialStatus, initialScenes, allCharactersLocked, hasObjects, initialScriptJob, initialScriptStyle, languageCode, videoQuotaAccounts, initialImageProvider, projectVersion }: SceneBoardProps) {
+export function SceneBoard({ projectId, initialStatus, initialScenes, allCharactersLocked, hasObjects, initialScriptJob, initialScriptStyle, languageCode, storytellingV2, videoQuotaAccounts, initialImageProvider, projectVersion }: SceneBoardProps) {
   const router = useRouter();
   const [status, setStatus] = useState(initialStatus);
   const [scenes, setScenes] = useState<SceneCard[]>(initialScenes);
@@ -765,6 +766,7 @@ export function SceneBoard({ projectId, initialStatus, initialScenes, allCharact
         value={scriptStyle}
         onChange={setScriptStyle}
         languageCode={languageCode}
+        storytellingV2={storytellingV2}
         disabled={regeneratingScript || scriptJob?.status === "QUEUED" || scriptJob?.status === "RUNNING"}
       />
       {error && !(scenes.length === 0 && scriptJob?.status === "FAILED") && <p className="notice notice-error" role="alert">{error}</p>}

@@ -131,7 +131,7 @@ verified clean across many repeated runs.
 - **M4 (Voice)**: Burmese text normalization, real Azure Speech +
   edge-tts adapters, TTS+FIT_CHECK job, SRT subtitles, audio
   retry/upload/select UI. See `docs/rolepod/plans/2026-12-07-m4-voice.md`.
-- **M3 (Images)**: real Gemini adapter, CHARACTER_IMAGE/SCENE_IMAGE
+- **M3 (Images)**: real OpenAI Images API adapter, CHARACTER_IMAGE/SCENE_IMAGE
   pipelines with dedup/idempotency, crop/resize, lock/retry/upload/
   select UI. See `docs/rolepod/plans/2026-12-07-m3-images.md`.
 - **M2 (Story)**: real STORY_PLAN + SCENE_SCRIPT pipeline, setup
@@ -201,12 +201,13 @@ another project's container). Redis is 6379, MinIO API 9000 / console
 
 `LLMProvider` still runs as a fixture implementation under
 `MOCK_PROVIDERS=true` (the active default). `ImageProvider`
-(`GeminiImageProvider`), `TTSProvider` (`AzureTTSProvider`/
+(`OpenAIImageProvider`), `TTSProvider` (`AzureTTSProvider`/
 `EdgeTTSProvider`), and `VideoProvider` (`FalVideoProvider`/
 `ReplicateVideoProvider`/`HfSpaceVideoProvider`) all have real adapters
 behind the same flag — fully built and unit-tested against fake
-clients, but none has ever made a real network call: no Gemini, Azure,
-fal, Replicate, or HF Space credential has been supplied yet. The
+clients, but none has ever made a real network call: no OpenAI image
+credential is configured yet, and Azure, fal, Replicate, or HF Space
+providers have not been smoke-tested. The
 moderation surface (`OpenAIModerationProvider`, M8) is the same way —
 built, tested, never called for real. The first time a user adds a
 real credential via the admin UI and flips `MOCK_PROVIDERS=false`, a
@@ -271,7 +272,7 @@ Pulled from the M1-M8 plans' Follow-ups sections, not invented:
 - **Clip/audio `inputHash` cache-key completeness** (carried from
   M4/M5) — clip is keyed on raw `motionPrompt` only; audio is keyed on
   the initial voiceover only, not the post-shorten text.
-- **Gemini chat-mode and Batch API** (carried from M3) are not built.
+- **OpenAI image batch generation** (carried from M3) is not built.
 - **Consistency QA vision check** and **prompt auto-rewrite after a
   safety block** (carried from M3) are not built.
 - **No 720p-tier processed scene-image variant** (carried from M3).
@@ -301,7 +302,7 @@ silently dropped, all real and traceable to the plan/review that found
 them. The natural next steps, in rough priority order for anyone
 picking this up:
 
-1. Supply a real credential (Gemini, Azure Speech, fal/Replicate/HF
+1. Supply a real credential (OpenAI Images, Azure Speech, fal/Replicate/HF
    Space, OpenAI for moderation) and flip `MOCK_PROVIDERS=false` for
    that one provider — smoke-test it for real before trusting it in
    production, per every milestone's own disclosed caveat that no real

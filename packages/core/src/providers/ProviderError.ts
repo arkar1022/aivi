@@ -5,6 +5,7 @@ export class ProviderError extends Error {
       | "RATE_LIMITED"
       | "QUOTA_EXHAUSTED"
       | "PROVIDER_UNAVAILABLE"
+      | "CREDENTIAL_UNAVAILABLE"
       | "AUTH_INVALID"
       | "SAFETY_BLOCKED"
       | "BAD_INPUT"

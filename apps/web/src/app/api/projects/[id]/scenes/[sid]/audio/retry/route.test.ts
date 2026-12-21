@@ -68,6 +68,10 @@ describe("POST /api/projects/:id/scenes/:sid/audio/retry", () => {
   });
 
   afterAll(async () => {
+    // The live local worker may have already picked up a job enqueued by an
+    // earlier test in this file and written JobEvent rows for it, so those
+    // must go before the Job rows that own them (JobEvent_jobId_fkey).
+    await prisma.jobEvent.deleteMany({ where: { job: { projectId } } });
     await prisma.job.deleteMany({ where: { projectId } });
     await prisma.scene.deleteMany({ where: { projectId } });
     await prisma.project.deleteMany({ where: { id: projectId } });
@@ -198,17 +202,43 @@ describe("POST /api/projects/:id/scenes/:sid/audio/retry", () => {
     mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
     const { projectId: pid, sceneId: sid } = await createBudgetedProjectWithScene(null);
 
-    const existing = await prisma.job.count({
-      where: { status: { in: ["QUEUED", "RUNNING"] }, project: { userId } },
-    });
+    // checkConcurrentPipelines counts DISTINCT active projects (a single
+    // Generate-all legitimately enqueues many jobs under one project), so
+    // reaching the limit needs that many separate projects, not many jobs
+    // on one project.
+    const existing = (
+      await prisma.job.findMany({
+        where: { status: { in: ["QUEUED", "RUNNING"] }, project: { userId } },
+        distinct: ["projectId"],
+        select: { projectId: true },
+      })
+    ).length;
+    const limit = 3;
+    const fillerProjectIds: string[] = [];
     const seeded: string[] = [];
-    for (let i = existing; i < 3; i++) {
+    for (let i = existing; i < limit; i++) {
+      const fillerProjectId = randomUUID();
+      fillerProjectIds.push(fillerProjectId);
+      await prisma.project.create({
+        data: {
+          id: fillerProjectId,
+          userId,
+          title: "Rate limit filler project",
+          status: "DRAFT",
+          layout: "LANDSCAPE",
+          style: "2D cartoon",
+          targetSeconds: 30,
+          genre: "folk tale",
+          audience: "kids",
+          brief: "A filler project to reach the concurrent-pipeline limit.",
+        },
+      });
       const seededId = randomUUID();
       seeded.push(seededId);
       await prisma.job.create({
         data: {
           id: seededId,
-          projectId: pid,
+          projectId: fillerProjectId,
           type: "STORY_PLAN",
           status: "QUEUED",
           maxAttempts: 3,
@@ -232,6 +262,7 @@ describe("POST /api/projects/:id/scenes/:sid/audio/retry", () => {
     expect(ttsJobs).toHaveLength(0);
 
     await prisma.job.deleteMany({ where: { id: { in: seeded } } });
+    await prisma.project.deleteMany({ where: { id: { in: fillerProjectIds } } });
     await prisma.scene.deleteMany({ where: { projectId: pid } });
     await prisma.project.deleteMany({ where: { id: pid } });
   });

@@ -62,10 +62,28 @@ export async function updateJobStatus(
     status: "RUNNING" | "SUCCEEDED" | "FAILED";
     errorCode?: string | null;
     errorMessage?: string | null;
+    /** Which provider actually produced this job's result (e.g. "gemini",
+     * "openai:cred-id", "cloudflare:cred-id") -- the schema's own
+     * `Job.provider`/`credentialId` columns existed from the start but were
+     * never written anywhere; set on SUCCEEDED so the UI can label each
+     * asset with the real model/engine that generated it, not an assumed
+     * one. `credentialId` is only meaningful for DB-credential-backed
+     * providers (openai/cloudflare/hf_space/azure_tts); free/credentialless
+     * ones (gemini via env key, edge_tts, myanmar_tts) leave it null. */
+    provider?: string | null;
+    credentialId?: string | null;
   },
 ): Promise<void> {
   try {
-    const data: { status: typeof params.status; startedAt?: Date; finishedAt?: Date; errorCode?: string | null; errorMessage?: string | null } = {
+    const data: {
+      status: typeof params.status;
+      startedAt?: Date;
+      finishedAt?: Date;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      provider?: string | null;
+      credentialId?: string | null;
+    } = {
       status: params.status,
     };
     if (params.status === "RUNNING") {
@@ -76,6 +94,10 @@ export async function updateJobStatus(
     if (params.status === "FAILED") {
       data.errorCode = params.errorCode ?? null;
       data.errorMessage = params.errorMessage ?? null;
+    }
+    if (params.status === "SUCCEEDED" && params.provider !== undefined) {
+      data.provider = params.provider;
+      data.credentialId = params.credentialId ?? null;
     }
     await prisma.job.update({ where: { id: params.jobId }, data });
   } catch (writeErr) {

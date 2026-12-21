@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../../../auth";
 import { checkBudget } from "../../../../../../../../lib/budget";
-import { checkConcurrentPipelines } from "../../../../../../../../lib/rateLimit";
+import { CONCURRENT_PIPELINE_RETRY_AFTER_SECONDS, getConcurrentPipelineStatus } from "../../../../../../../../lib/rateLimit";
 import { getTtsQueue } from "../../../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../../../lib/requireProjectAccess";
 
@@ -63,9 +63,13 @@ export async function POST(
     );
   }
 
-  const withinConcurrencyLimit = await checkConcurrentPipelines(prisma, access.project.userId);
-  if (!withinConcurrencyLimit) {
-    return NextResponse.json({ error: "RATE_LIMITED", reason: "concurrent_pipelines" }, { status: 429 });
+  const concurrency = await getConcurrentPipelineStatus(prisma, access.project.userId);
+  if (!concurrency.allowed) {
+    return NextResponse.json({
+      error: "RATE_LIMITED", reason: "concurrent_pipelines", ...concurrency,
+      retryAfterSeconds: CONCURRENT_PIPELINE_RETRY_AFTER_SECONDS,
+      message: `StoryReel's generation limit is ${concurrency.limit} active projects. ${concurrency.activePipelines} currently have generation work in progress. This is an app concurrency limit, not an audio-credit limit.`,
+    }, { status: 429 });
   }
 
   const parsed = bodySchema.safeParse(await req.json().catch(() => ({})));

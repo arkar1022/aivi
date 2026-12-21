@@ -45,35 +45,22 @@ describe("checkProjectsPerDay", () => {
 
 describe("checkConcurrentPipelines", () => {
   let userId: string;
-  let projectId: string;
+  // checkConcurrentPipelines counts DISTINCT active projects, not raw Job
+  // rows (a single Generate-all legitimately enqueues many jobs under one
+  // project), so each seeded job below lives in its OWN project.
+  const projectIds: string[] = [];
   const jobIds: string[] = [];
 
   afterAll(async () => {
     await prisma.job.deleteMany({ where: { id: { in: jobIds } } });
-    await prisma.project.deleteMany({ where: { id: projectId } });
+    await prisma.project.deleteMany({ where: { id: { in: projectIds } } });
     await prisma.user.deleteMany({ where: { id: userId } });
     await prisma.$disconnect();
   });
 
   async function seedJob(status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED"): Promise<void> {
-    const jobId = randomUUID();
-    jobIds.push(jobId);
-    await prisma.job.create({
-      data: {
-        id: jobId,
-        projectId,
-        type: "STORY_PLAN",
-        status,
-        maxAttempts: 3,
-        idempotencyKey: randomUUID(),
-      },
-    });
-  }
-
-  it("counts only QUEUED/RUNNING jobs and blocks once the count reaches the limit", async () => {
-    userId = randomUUID();
-    await prisma.user.create({ data: { id: userId, email: `${userId}@example.test`, role: "USER" } });
-    projectId = randomUUID();
+    const projectId = randomUUID();
+    projectIds.push(projectId);
     await prisma.project.create({
       data: {
         id: projectId,
@@ -88,6 +75,24 @@ describe("checkConcurrentPipelines", () => {
         brief: "A test brief",
       },
     });
+
+    const jobId = randomUUID();
+    jobIds.push(jobId);
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        type: "STORY_PLAN",
+        status,
+        maxAttempts: 3,
+        idempotencyKey: randomUUID(),
+      },
+    });
+  }
+
+  it("counts only QUEUED/RUNNING jobs' distinct projects and blocks once the count reaches the limit", async () => {
+    userId = randomUUID();
+    await prisma.user.create({ data: { id: userId, email: `${userId}@example.test`, role: "USER" } });
 
     // Terminal jobs never count toward the limit.
     await seedJob("SUCCEEDED");

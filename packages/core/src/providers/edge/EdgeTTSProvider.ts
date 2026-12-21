@@ -76,6 +76,10 @@ function collectWordBoundaries(stream: Readable): Promise<EdgeWordBoundaryData[]
       }
     });
     stream.on("end", () => resolve(events));
+    // msedge-tts destroys its metadata stream when the audio stream closes;
+    // depending on the timing, that emits `close` without `end`. Resolve
+    // with the boundaries collected so far so synthesis cannot hang forever.
+    stream.on("close", () => resolve(events));
     stream.on("error", () => resolve(events));
   });
 }
@@ -109,7 +113,13 @@ export class EdgeTTSProvider implements TTSProvider {
     _ctx: ProviderContext,
   ): ReturnType<TTSProvider["synthesize"]> {
     const rate = `${req.ratePercent >= 0 ? "+" : ""}${req.ratePercent}%`;
-    const text = escapeSsml(req.text);
+    // Edge Read Aloud accepts only a limited SSML subset (speak/voice/prosody)
+    // and rejects SSML <break> elements. Preserve Burmese pause semantics as
+    // punctuation, which Edge handles natively, rather than sending unsupported
+    // tags that cause the audio stream to fail.
+    const text = escapeSsml(req.text)
+      .split("[[pause:long]]").join("။")
+      .split("[[pause:short]]").join("၊");
 
     try {
       await this.client.setMetadata(req.voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
@@ -127,6 +137,12 @@ export class EdgeTTSProvider implements TTSProvider {
       throw new ProviderError("PROVIDER_UNAVAILABLE", "edge-tts synthesis request failed");
     }
 
+    // Start consuming metadata before waiting for the audio stream. msedge-tts
+    // can close its metadata stream as soon as the audio stream closes; if we
+    // attach listeners only after collecting all audio, we can miss that close
+    // event and leave the synthesis job waiting forever.
+    const boundariesPromise = metadataStream ? collectWordBoundaries(metadataStream) : Promise.resolve([]);
+
     let audio: Buffer;
     try {
       audio = await collectStream(audioStream);
@@ -134,7 +150,7 @@ export class EdgeTTSProvider implements TTSProvider {
       throw new ProviderError("PROVIDER_UNAVAILABLE", "edge-tts audio stream failed");
     }
 
-    const boundaries = metadataStream ? await collectWordBoundaries(metadataStream) : [];
+    const boundaries = await boundariesPromise;
     if (boundaries.length > 0) {
       const words = boundaries.map((b) => ({
         text: b.text?.Text ?? "",

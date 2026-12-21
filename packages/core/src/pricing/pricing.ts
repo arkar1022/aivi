@@ -3,19 +3,19 @@
  *
  * Per-scene (5s) Dec 2026 list prices, "keep in a `pricing` config table"
  * per §13's own instruction:
- * - Scene image, Gemini 3.1 Flash Image at 1K: ~$0.07.
+ * - Scene image, GPT-Image-2.5 Flare at low quality: ~$0.04 including
+ *   reference-image input; character sheet: ~$0.03. The worker records
+ *   actual API token usage when returned.
  * - Video clip, Wan 2.2 i2v: $0.05 (480p) to $0.10 (720p) -- `videoClipUsd`
  *   below is the midpoint of that range, a placeholder until a real
  *   provider/resolution choice replaces it (M3-M5 will know the actual
  *   resolution and provider per project).
- * - Character image: same Gemini 3.1 Flash Image price as a scene image,
- *   ~$0.07 each.
  * - LLM: "a few cents per project" -- $0.03 flat per §13.
  */
 export const PRICING = {
-  sceneImageUsd: 0.07,
+  sceneImageUsd: 0.04,
   videoClipUsd: 0.075,
-  characterImageUsd: 0.07,
+  characterImageUsd: 0.03,
   llmPerProjectUsd: 0.03,
 } as const;
 

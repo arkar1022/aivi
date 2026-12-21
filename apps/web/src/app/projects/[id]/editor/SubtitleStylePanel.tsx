@@ -18,6 +18,7 @@ import type { EdlCommand } from "./useEdlHistory";
 
 const FONT_OPTIONS = ["Noto Sans Myanmar", "Noto Sans", "Arial", "Roboto"];
 const POSITION_OPTIONS = ["bottom", "top"];
+const ANIMATION_OPTIONS = ["none", "slide_in", "word_by_word"] as const;
 
 interface SubtitleStylePanelProps {
   style: EdlSubtitleStyle;
@@ -48,8 +49,8 @@ export function SubtitleStylePanel({ style, dispatch }: SubtitleStylePanelProps)
   }
 
   return (
-    <section>
-      <h2>Subtitle style</h2>
+    <section className="editor-inspector-card editor-subtitle-settings">
+      <div className="editor-section-heading"><div><span className="editor-section-kicker">CAPTIONS</span><h2>Subtitle style</h2></div></div>
       <label>
         Font
         <select value={style.font} onChange={(e) => update("font", e.target.value)}>
@@ -73,7 +74,7 @@ export function SubtitleStylePanel({ style, dispatch }: SubtitleStylePanelProps)
         />
       </label>
       <label>
-        Color
+        Text color
         <input type="color" value={style.color} onChange={(e) => update("color", e.target.value)} />
       </label>
       <label>
@@ -89,6 +90,10 @@ export function SubtitleStylePanel({ style, dispatch }: SubtitleStylePanelProps)
         />
       </label>
       <label>
+        Outline color
+        <input type="color" value={style.outlineColor ?? "#000000"} onChange={(e) => update("outlineColor", e.target.value)} />
+      </label>
+      <label>
         Position
         <select value={style.position} onChange={(e) => update("position", e.target.value)}>
           {POSITION_OPTIONS.map((position) => (
@@ -96,6 +101,12 @@ export function SubtitleStylePanel({ style, dispatch }: SubtitleStylePanelProps)
               {position}
             </option>
           ))}
+        </select>
+      </label>
+      <label>
+        Animation
+        <select value={style.animation ?? "none"} onChange={(e) => update("animation", e.target.value)}>
+          {ANIMATION_OPTIONS.map((animation) => <option key={animation} value={animation}>{animation === "none" ? "None" : animation === "slide_in" ? "Slide in" : "Word by word"}</option>)}
         </select>
       </label>
     </section>

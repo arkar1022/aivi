@@ -17,8 +17,12 @@ export default async function NewProjectPage() {
   }
 
   return (
-    <main>
-      <h1>New project</h1>
+    <main className="page-container">
+      <div className="page-heading">
+        <p className="eyebrow">Your next story starts here</p>
+        <h1>Create a video from your idea</h1>
+        <p>Tell StoryReel what you have in mind. We’ll shape it into scenes, illustrations, and Burmese narration.</p>
+      </div>
       <NewProjectForm />
     </main>
   );

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { prisma } from "@storyreel/db";
@@ -122,6 +122,31 @@ describe("POST /api/projects/:id/characters/generate", () => {
     expect(res.status).toBe(202);
     const body = await res.json();
     expect(body.jobs).toHaveLength(1);
+  });
+
+  it("starts a new job when a character's prior Generate job failed", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const projectId = await createProject(null);
+    const character = await prisma.character.findFirstOrThrow({ where: { projectId } });
+    const failedId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: failedId,
+        projectId,
+        type: "CHARACTER_IMAGE",
+        status: "FAILED",
+        maxAttempts: 4,
+        idempotencyKey: createHash("sha256").update(`CHARACTER_IMAGE:${character.id}`).digest("hex"),
+      },
+    });
+
+    const res = await generateRoute(makeRequest(projectId, { ids: [character.id] }), {
+      params: Promise.resolve({ id: projectId }),
+    });
+    expect(res.status).toBe(202);
+    const body = await res.json();
+    expect(body.jobs).toHaveLength(1);
+    expect(body.jobs[0].id).not.toBe(failedId);
   });
 
   it("returns 429 RATE_LIMITED and creates no Job when the concurrent-pipeline limit is reached (Task 2)", async () => {

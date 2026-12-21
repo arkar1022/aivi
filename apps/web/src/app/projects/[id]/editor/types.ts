@@ -8,4 +8,5 @@ export interface EditorAssetSummary {
   id: string;
   kind: string;
   durationSec: number | null;
+  createdAt?: string;
 }

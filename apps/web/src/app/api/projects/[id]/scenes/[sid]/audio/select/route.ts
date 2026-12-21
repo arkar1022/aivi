@@ -48,7 +48,9 @@ export async function POST(
   try {
     const scene = await prisma.scene.update({
       where: { id: sceneId, projectId },
-      data: { selectedAudioId: parsed.data.assetId },
+      // A take selection explicitly approves reuse of a previously generated
+      // audio file, even if script edits had marked it stale.
+      data: { selectedAudioId: parsed.data.assetId, audioStatus: "SUCCEEDED" },
     });
     return NextResponse.json({ scene });
   } catch {

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@storyreel/db";
 import { encrypt } from "@storyreel/core/src/crypto";
 import { requireAdmin } from "../../../../lib/requireAdmin";
+import { DEFAULT_HF_SPACE_ID } from "@storyreel/core";
 
 /**
  * Admin-only ProviderCredential CRUD (ARCHITECTURE.md §8.1 "Admin UI:
@@ -86,7 +87,11 @@ export async function POST(req: NextRequest) {
       dailyLimit: fields.dailyLimit ?? null,
       usedToday: 0,
       priority: fields.priority ?? 100,
-      meta: fields.meta === undefined ? undefined : (fields.meta as never),
+      meta: fields.meta === undefined
+        ? fields.provider === "hf_space"
+          ? { spaceId: process.env.HF_SPACE_ID?.trim() || DEFAULT_HF_SPACE_ID }
+          : undefined
+        : (fields.meta as never),
     },
     select: CREDENTIAL_SELECT,
   });

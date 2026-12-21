@@ -22,13 +22,8 @@ import { CharacterBoard } from "./CharacterBoard";
  * same outcome (each character's takes), no schema change, no widened
  * shared response.
  *
- * `CharacterBoard` has no client-fetchable "refresh" API of its own
- * (Files allowed names only `lock`/`upload`, not a board-read route) --
- * after a mutation (lock, upload, generate-enqueue) or an SSE
- * `CHARACTER_IMAGE` `SUCCEEDED`/`FAILED` message it calls `router.refresh()`
- * so this server component re-runs with fresh data, the same mechanism
- * `story/page.tsx`'s own `StoryReview` would use if it didn't already have
- * a project-state API route to re-fetch.
+ * `CharacterBoard` calls `router.refresh()` after a completed image job,
+ * lock, upload, or matching SSE message so this scoped asset query re-runs.
  */
 export default async function CharactersPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await auth();

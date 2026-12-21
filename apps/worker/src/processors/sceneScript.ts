@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { Prisma, type PrismaClient } from "@storyreel/db";
 import type { LLMProvider, ProviderContext } from "@storyreel/core";
-import { MockLLMProvider, ProviderError, SCENE_MAX_SEC, TARGET_AVG_SCENE_SEC, VO_SYLLABLES_PER_SEC, buildSceneBatchSchema, buildScriptStylePromptSnapshot, callWithRepair, resolveUsedLLMProviderId, sceneCountFor, voMaxUnitsFor } from "@storyreel/core";
+import { MockLLMProvider, ProviderError, SCENE_MAX_SEC, TARGET_AVG_SCENE_SEC, VO_SYLLABLES_PER_SEC, buildSceneBatchSchema, buildScriptStylePromptSnapshot, callWithRepair, resolveUsedLLMProviderId, sceneCountFor, usesStorytellingV2, voMaxUnitsFor } from "@storyreel/core";
 import type { SceneBatch, SceneBatchScene } from "@storyreel/core";
 import { countBurmeseSyllables, vo_unit_name } from "@storyreel/core/src/text/burmeseSyllables";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
@@ -52,7 +52,7 @@ function languageName(languageCode: string): string {
  * `/Users/arkar/Documents/AIViWork/Instructions/references/AGENT_PROMPTS.md`
  * -- so the Lead replaced the earlier paraphrase with the real text.)
  */
-function buildSystemPrompt(params: {
+export function buildSystemPrompt(params: {
   fromIndex: number;
   toIndex: number;
   sceneCount: number;
@@ -64,6 +64,7 @@ function buildSystemPrompt(params: {
   languageName: string;
   languageCode: string;
   scriptStyle: string | null;
+  storytellingV2: boolean;
   voSyllablesPerSec: number;
   voUnitName: string;
 }): string {
@@ -79,9 +80,30 @@ function buildSystemPrompt(params: {
     languageName: langName,
     languageCode,
     scriptStyle,
+    storytellingV2,
     voSyllablesPerSec,
     voUnitName,
   } = params;
+  const humanStorytelling = languageCode === "my-MM" && scriptStyle === "storytelling" && storytellingV2;
+  const endingGuidance = humanStorytelling
+    ? `Use the register of a human Burmese storyteller speaking to a listener,
+   not a formal announcer. Let the action, emotion, and relationship to the
+   listener determine the sentence ending. Everyday “တယ်။”, a completed
+   change with “ပြီ။”, an intention with “မယ်။”, a natural negative with
+   “ဘူး။”, an earned “တာပေါ့။”, and many other idiomatic endings are possible;
+   these are examples, not a menu or quota. Use “ပါတယ်။” only where genuine
+   respect or politeness fits the moment, never as the default for each scene.
+   Do not change a natural verb ending merely to create surface variety.
+   Across the scenes, vary sentence structure and rhythm as well as endings,
+   and let the final scene resolve this story's action rather than repeating
+   a stock moral, narrator sign-off, or the same polite formula.`
+    : `Use courteous spoken Burmese and prefer polite endings
+   such as "ပါတယ်။" when they fit. For ordinary explanatory statements, use a
+   natural polite spoken ending (for example "ပါတယ်။", "နေပါတယ်။", or
+   "ဖြစ်ပါတယ်။"); use an invitation, question, or other ending only when the
+   sentence genuinely calls for it. Vary endings naturally; do not append
+   "ပါတယ်" mechanically to every line, and avoid bare informal "တယ်" endings
+   in polite narration.`;
   return `You are the storyboard writer for an animated narrated video. You receive an
 approved story plan and must write scenes ${fromIndex}..${toIndex} of
 ${sceneCount}. Each scene becomes: one still image (OpenAI Images API), animated into
@@ -119,13 +141,7 @@ HARD RULES
    stop "။". The final scene must provide a satisfying conclusion, with no
    handoff to an imaginary next scene. Keep the whole passage close to the
    ${voSyllablesPerSec}-${voUnitName}-per-second budget when possible, but
-   prefer a natural complete sentence (or two) over awkward compression. Use courteous spoken Burmese and prefer polite endings
-   such as "ပါတယ်။" when they fit. For ordinary explanatory statements, use a
-   natural polite spoken ending (for example "ပါတယ်။", "နေပါတယ်။", or
-   "ဖြစ်ပါတယ်။"); use an invitation, question, or other ending only when the
-   sentence genuinely calls for it. Vary endings naturally; do not append
-   "ပါတယ်" mechanically to every line, and avoid bare informal "တယ်" endings
-   in polite narration. Avoid choppy fragments and awkward phrases such as
+   prefer a natural complete sentence (or two) over awkward compression. ${endingGuidance} Avoid choppy fragments and awkward phrases such as
    inserting "အတူ လှည့်ကြည့်ကြရအောင်" as a generic opener; the opening should
    introduce this specific story naturally. The voiceover field must contain ONLY words the narrator
    should speak. Never include tone labels or production directions such as
@@ -133,7 +149,7 @@ HARD RULES
    or speaker notes. Use ordinary sentence punctuation for natural phrasing;
    use commas and full stops, not ellipses as a timing instruction. No stage
    directions, no emojis, write numbers as words.
-\nUSER-SELECTED NARRATION STYLE\n${buildScriptStylePromptSnapshot(scriptStyle, languageCode)}
+\nUSER-SELECTED NARRATION STYLE\n${buildScriptStylePromptSnapshot(scriptStyle, languageCode, storytellingV2)}
 ${
   scriptStyle === "mixed"
     ? `
@@ -454,6 +470,7 @@ export async function processSceneScript(
     const objects = await prisma.storyObject.findMany({ where: { projectId }, orderBy: { order: "asc" } });
     const knownObjectSlugs = objects.map((object) => object.slug);
     const sceneCount = sceneCountFor(project.targetSeconds);
+    const storytellingV2 = usesStorytellingV2(project.createdAt);
 
     let previousScenes: { index: number; voiceover: string; continuity_note: string | null }[] = [];
     let totalDurationSec = 0;
@@ -510,6 +527,7 @@ export async function processSceneScript(
         languageName: languageName(project.language),
         languageCode: project.language,
         scriptStyle: project.tone,
+        storytellingV2,
         voSyllablesPerSec: VO_SYLLABLES_PER_SEC,
         voUnitName: vo_unit_name,
       });

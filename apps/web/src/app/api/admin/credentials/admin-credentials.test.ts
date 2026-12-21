@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { NextRequest } from "next/server";
 import { prisma } from "@storyreel/db";
 import { encrypt, decrypt } from "@storyreel/core/src/crypto";
+import { DEFAULT_HF_SPACE_ID } from "@storyreel/core";
 import { seedProviderCredentialsFromEnv } from "../../../../lib/credentialSeed";
 
 import { GET as listCredentials, POST as createCredential } from "./route";
@@ -37,17 +38,6 @@ describe("admin credentials routes", () => {
 
   afterAll(async () => {
     await prisma.providerCredential.deleteMany({ where: { id: { in: createdCredentialIds } } });
-    await prisma.providerCredential.deleteMany({
-      where: { provider: { in: ["gemini", "fal", "replicate", "hf_space", "azure_tts"] }, label: { startsWith: "gemini-" } },
-    });
-    await prisma.providerCredential.deleteMany({
-      where: {
-        OR: [
-          { provider: "fal", label: { in: ["fal-1", "fal-2"] } },
-          { provider: "hf_space", label: "hf_space-1" },
-        ],
-      },
-    });
     await prisma.user.deleteMany({ where: { id: { in: [adminId, userId] } } });
     await prisma.$disconnect();
   });
@@ -211,25 +201,33 @@ describe("admin credentials routes", () => {
   describe("env seeding", () => {
     it("upserts the expected row count/labels from a fixture env", async () => {
       const env = {
-        GEMINI_API_KEYS: "gkey1,gkey2",
+        OPENAI_IMAGE_API_KEYS: "oikey1,oikey2",
         FAL_KEYS: "fkey1",
         HF_TOKENS: "htok1",
       } as unknown as NodeJS.ProcessEnv;
 
-      const results = await seedProviderCredentialsFromEnv(env, MASTER_KEY);
-      expect(results).toHaveLength(4);
-      expect(results.map((r) => `${r.provider}:${r.label}`).sort()).toEqual(
-        ["gemini:gemini-1", "gemini:gemini-2", "fal:fal-1", "hf_space:hf_space-1"].sort(),
-      );
-      expect(results.every((r) => r.created)).toBe(true);
+      class Rollback extends Error {}
+      try {
+        await prisma.$transaction(async (tx) => {
+          const results = await seedProviderCredentialsFromEnv(env, MASTER_KEY, tx);
+          expect(results).toHaveLength(4);
+          expect(results.map((r) => `${r.provider}:${r.label}`).sort()).toEqual(
+            ["openai:openai-1", "openai:openai-2", "fal:fal-1", "hf_space:hf_space-1"].sort(),
+          );
 
-      // idempotent on (provider, label): re-running updates, not duplicates
-      const second = await seedProviderCredentialsFromEnv(env, MASTER_KEY);
-      expect(second.every((r) => r.created === false)).toBe(true);
+          // Re-running inside the transaction proves the upsert is idempotent.
+          const second = await seedProviderCredentialsFromEnv(env, MASTER_KEY, tx);
+          expect(second.every((r) => r.created === false)).toBe(true);
 
-      const rows = await prisma.providerCredential.findMany({ where: { provider: "gemini" } });
-      expect(rows).toHaveLength(2);
-      expect(decrypt(rows.find((r) => r.label === "gemini-1")!.secretEnc, MASTER_KEY)).toBe("gkey1");
+          const rows = await tx.providerCredential.findMany({ where: { provider: "openai" } });
+          expect(rows.some((r) => r.label === "openai-1" && decrypt(r.secretEnc, MASTER_KEY) === "oikey1")).toBe(true);
+          const hf = await tx.providerCredential.findFirst({ where: { provider: "hf_space", label: "hf_space-1" } });
+          expect(hf?.meta).toEqual({ spaceId: DEFAULT_HF_SPACE_ID });
+          throw new Rollback();
+        });
+      } catch (error) {
+        if (!(error instanceof Rollback)) throw error;
+      }
     });
   });
 });

@@ -9,6 +9,7 @@ import {
 } from "microsoft-cognitiveservices-speech-sdk";
 import type { ProviderContext, TTSProvider } from "../types";
 import { ProviderError } from "../ProviderError";
+import { insertSsmlBreaks } from "../ssmlBreaks";
 
 const TICKS_PER_SEC = 10_000_000; // the SDK's own unit (100-nanosecond ticks)
 
@@ -64,7 +65,11 @@ function escapeSsml(text: string): string {
 export function buildAzureSsml(voice: string, text: string, ratePercent: number): string {
   const locale = localeFromVoice(voice);
   const rate = `${ratePercent >= 0 ? "+" : ""}${ratePercent}%`;
-  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${escapeSsml(locale)}"><voice name="${escapeSsml(voice)}"><prosody rate="${rate}">${escapeSsml(text)}</prosody></voice></speak>`;
+  // insertSsmlBreaks runs AFTER escapeSsml(text) -- see its own doc
+  // comment: it swaps normalizeBurmeseText's `[[pause:long]]`/
+  // `[[pause:short]]` markers for real `<break>` tags that escaping has
+  // not touched.
+  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${escapeSsml(locale)}"><voice name="${escapeSsml(voice)}"><prosody rate="${rate}">${insertSsmlBreaks(escapeSsml(text))}</prosody></voice></speak>`;
 }
 
 /**

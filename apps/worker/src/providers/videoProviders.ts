@@ -1,8 +1,10 @@
 import type { PrismaClient, ProviderCredential as DbProviderCredential } from "@storyreel/db";
 import {
   CredentialScheduler,
+  DEFAULT_HF_SPACE_ID,
   FalVideoProvider,
   HfSpaceVideoProvider,
+  HF_VIDEO_QUOTA_MINIMUM_SECONDS,
   MockVideoProvider,
   ProviderError,
   ReplicateVideoProvider,
@@ -70,6 +72,25 @@ function candidateFromRow(row: DbProviderCredential): CandidateCredential {
   };
 }
 
+function quotaResetFromRow(row: DbProviderCredential): Date | null {
+  const meta = row.meta && typeof row.meta === "object" && !Array.isArray(row.meta)
+    ? row.meta as Record<string, unknown>
+    : {};
+  const quota = meta.hfZeroGpuQuota && typeof meta.hfZeroGpuQuota === "object" && !Array.isArray(meta.hfZeroGpuQuota)
+    ? meta.hfZeroGpuQuota as Record<string, unknown>
+    : {};
+  const runs = quota.runs && typeof quota.runs === "object" && !Array.isArray(quota.runs)
+    ? quota.runs as Record<string, unknown>
+    : {};
+  const gpuReset = typeof quota.resetsAt === "string" ? new Date(quota.resetsAt) : row.quotaResetAt;
+  const runReset = typeof runs.resetsAt === "string" ? new Date(runs.resetsAt) : null;
+  const gpuLow = typeof quota.current === "number" && quota.current < HF_VIDEO_QUOTA_MINIMUM_SECONDS;
+  const runsEmpty = typeof runs.remaining === "number" && runs.remaining <= 0;
+  const resets = [gpuLow ? gpuReset : null, runsEmpty ? runReset : null].filter((value): value is Date => value !== null && Number.isFinite(value.getTime()));
+  if (resets.length === 0) return row.quotaResetAt;
+  return new Date(Math.max(...resets.map((value) => value.getTime())));
+}
+
 /**
  * Wraps one `ProviderCredential` row (of the given `providerName`, one of
  * "fal" | "replicate" | "hf_space") into a `VideoProvider`. `generate()`:
@@ -96,6 +117,7 @@ function wrapCredential<TOpts>(
   row: DbProviderCredential,
   providerName: "fal" | "replicate" | "hf_space",
   deps: {
+    prisma: PrismaClient;
     scheduler: CredentialScheduler;
     masterKey: string;
     jobType: VideoJobType;
@@ -117,13 +139,36 @@ function wrapCredential<TOpts>(
       req: Parameters<VideoProvider["generate"]>[0],
       ctx: ProviderContext,
     ): ReturnType<VideoProvider["generate"]> {
+      const now = Date.now();
+      if (!candidate.enabled || candidate.status === "DISABLED") {
+        throw new ProviderError("CREDENTIAL_UNAVAILABLE", `${providerName} credential is disabled`);
+      }
+      if (candidate.status === "INVALID") {
+        throw new ProviderError("AUTH_INVALID", `${providerName} credential is invalid`);
+      }
+      const quotaResetAt = quotaResetFromRow(row) ?? candidate.quotaResetAt;
+      const quotaResetPassed = quotaResetAt !== null && quotaResetAt.getTime() <= now;
+      if ((candidate.status === "QUOTA_EXHAUSTED" && !quotaResetPassed) || (candidate.dailyLimit !== null && candidate.usedToday >= candidate.dailyLimit)) {
+        const retryAfterSec = quotaResetAt && quotaResetAt.getTime() > now
+          ? Math.ceil((quotaResetAt.getTime() - now) / 1000)
+          : undefined;
+        throw new ProviderError("QUOTA_EXHAUSTED", `${providerName} credential quota is exhausted`, retryAfterSec);
+      }
+      if (candidate.status === "COOLDOWN" && candidate.cooldownUntil && candidate.cooldownUntil.getTime() > now) {
+        throw new ProviderError(
+          "RATE_LIMITED",
+          `${providerName} credential is cooling down`,
+          Math.ceil((candidate.cooldownUntil.getTime() - now) / 1000),
+        );
+      }
+
       const lease = await deps.scheduler.acquire(providerName, deps.jobType, [candidate]);
       if (!lease) {
         // WAITING_CREDENTIAL: no candidate currently has capacity. Surfaced
         // as PROVIDER_UNAVAILABLE so `runWithProviders`'s fallback ladder
         // (fal -> replicate -> hf_space, §8.3) falls back to the next
         // provider in the array returned by `getVideoProviders`.
-        throw new ProviderError("PROVIDER_UNAVAILABLE", `No ${providerName} credential currently has capacity`);
+        throw new ProviderError("CREDENTIAL_UNAVAILABLE", `No ${providerName} credential currently has capacity`);
       }
 
       let outcome: AcquireOutcome = "FAILURE";
@@ -151,7 +196,17 @@ function wrapCredential<TOpts>(
         else outcome = "FAILURE";
         throw err;
       } finally {
-        await deps.scheduler.release(lease, outcome);
+        const quotaResetAt = outcome === "QUOTA_EXHAUSTED" ? quotaResetFromRow(row) : null;
+        const released = await deps.scheduler.release(lease, outcome, quotaResetAt);
+        await deps.prisma.providerCredential.update({
+          where: { id: row.id },
+          data: {
+            status: released.status,
+            cooldownUntil: released.cooldownUntil,
+            ...(outcome === "QUOTA_EXHAUSTED" ? { quotaResetAt } : {}),
+            lastError: outcome === "SUCCESS" ? null : outcome,
+          },
+        }).catch(() => undefined);
       }
     },
 
@@ -159,6 +214,13 @@ function wrapCredential<TOpts>(
       const secret = decrypt(row.secretEnc, deps.masterKey);
       const provider = buildRealProvider(secret);
       await provider.checkContract?.(ctx);
+    },
+
+    async checkQuota() {
+      if (providerName !== "hf_space") return null;
+      const secret = decrypt(row.secretEnc, deps.masterKey);
+      const provider = buildRealProvider(secret);
+      return provider.checkQuota?.() ?? null;
     },
   };
 }
@@ -178,22 +240,13 @@ export async function getVideoProviders(
   prisma: PrismaClient,
   deps: VideoProviderDeps = {},
 ): Promise<VideoProvider[]> {
-  if (process.env.MOCK_PROVIDERS === "true") {
-    return [new MockVideoProvider()];
-  }
-
+  if (process.env.MOCK_PROVIDERS === "true") return [new MockVideoProvider()];
+  // Outside explicit mock mode, a missing credential is a configuration
+  // error. Never generate fixture media for a real project.
   const masterKey = deps.masterKey ?? process.env.MASTER_KEY;
-  if (!masterKey) {
-    throw new Error("MASTER_KEY is required to decrypt video provider credentials when MOCK_PROVIDERS is not true");
-  }
-
-  const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
-  const jobType = deps.jobType ?? "VIDEO_CLIP";
-  const createFalProvider = deps.createFalProvider ?? ((opts) => new FalVideoProvider(opts));
-  const createReplicateProvider = deps.createReplicateProvider ?? ((opts) => new ReplicateVideoProvider(opts));
-  const createHfSpaceProvider = deps.createHfSpaceProvider ?? ((opts) => new HfSpaceVideoProvider(opts));
 
   async function rowsFor(provider: string): Promise<DbProviderCredential[]> {
+    if (!masterKey) return [];
     return prisma.providerCredential.findMany({
       where: { provider, enabled: true },
       orderBy: { priority: "asc" },
@@ -210,10 +263,20 @@ export async function getVideoProviders(
     throw new ProviderError("CREDENTIAL_UNAVAILABLE", "No real video provider is configured. Add an enabled fal, Replicate, or HF Space credential.");
   }
 
+  // Non-empty rows above only exist when `masterKey` was truthy (`rowsFor`
+  // short-circuits to `[]` otherwise), so it's always a real string here.
+  const resolvedMasterKey = masterKey as string;
+  const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
+  const jobType = deps.jobType ?? "VIDEO_CLIP";
+  const createFalProvider = deps.createFalProvider ?? ((opts) => new FalVideoProvider(opts));
+  const createReplicateProvider = deps.createReplicateProvider ?? ((opts) => new ReplicateVideoProvider(opts));
+  const createHfSpaceProvider = deps.createHfSpaceProvider ?? ((opts) => new HfSpaceVideoProvider(opts));
+
   const falProviders = falRows.map((row) =>
     wrapCredential(row, "fal", {
+      prisma,
       scheduler,
-      masterKey,
+      masterKey: resolvedMasterKey,
       jobType,
       buildOpts: (secret) => ({ apiKey: secret }),
       createProvider: createFalProvider,
@@ -222,8 +285,9 @@ export async function getVideoProviders(
 
   const replicateProviders = replicateRows.map((row) =>
     wrapCredential(row, "replicate", {
+      prisma,
       scheduler,
-      masterKey,
+      masterKey: resolvedMasterKey,
       jobType,
       buildOpts: (secret) => ({ apiKey: secret }),
       createProvider: createReplicateProvider,
@@ -232,12 +296,13 @@ export async function getVideoProviders(
 
   const hfSpaceProviders = hfSpaceRows.map((row) =>
     wrapCredential(row, "hf_space", {
+      prisma,
       scheduler,
-      masterKey,
+      masterKey: resolvedMasterKey,
       jobType,
       buildOpts: (secret, r) => ({
         hfToken: secret,
-        spaceId: (r.meta as { spaceId?: string } | null)?.spaceId ?? "",
+        spaceId: (r.meta as { spaceId?: string } | null)?.spaceId ?? process.env.HF_SPACE_ID ?? DEFAULT_HF_SPACE_ID,
       }),
       createProvider: createHfSpaceProvider,
     }),

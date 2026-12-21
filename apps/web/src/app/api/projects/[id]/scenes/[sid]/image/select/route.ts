@@ -48,7 +48,9 @@ export async function POST(
   try {
     const scene = await prisma.scene.update({
       where: { id: sceneId, projectId },
-      data: { selectedImageId: parsed.data.assetId },
+      // Selecting an older take is an explicit user choice to reuse it,
+      // including after script regeneration marked the previous output stale.
+      data: { selectedImageId: parsed.data.assetId, imageStatus: "SUCCEEDED" },
     });
     return NextResponse.json({ scene });
   } catch {

@@ -1,5 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@storyreel/db";
+import { usesStorytellingV2 } from "@storyreel/core";
 import { auth } from "../../../../auth";
 import { requireProjectOwner } from "../../../../lib/requireProjectAccess";
 import { SceneBoard } from "./SceneBoard";
@@ -50,6 +51,7 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
       targetSeconds: true,
       tone: true,
       language: true,
+      createdAt: true,
       version: true,
       imageProvider: true,
       characters: { select: { lockedAssetId: true, slug: true, name: true } },
@@ -255,6 +257,7 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
         initialScriptJob={initialScriptJob}
         initialScriptStyle={project.tone}
         languageCode={project.language}
+        storytellingV2={usesStorytellingV2(project.createdAt)}
         initialImageProvider={project.imageProvider}
         projectVersion={project.version}
       />

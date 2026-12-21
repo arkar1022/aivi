@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../../../../auth";
 import { checkBudget } from "../../../../../../lib/budget";
-import { checkConcurrentPipelines } from "../../../../../../lib/rateLimit";
+import { CONCURRENT_PIPELINE_RETRY_AFTER_SECONDS, getConcurrentPipelineStatus } from "../../../../../../lib/rateLimit";
 import { getStoryQueue } from "../../../../../../lib/queueClient";
 import { requireProjectOwner } from "../../../../../../lib/requireProjectAccess";
 
@@ -43,17 +43,33 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // Task 2 (M8 Hardening) rate-limit gate: concurrent pipelines, right after
   // Task 1's budget gate above (this task's own ordering choice: budget
   // first, concurrent-pipelines second; consistent across all four routes).
-  const withinConcurrencyLimit = await checkConcurrentPipelines(prisma, access.project.userId);
-  if (!withinConcurrencyLimit) {
-    return NextResponse.json({ error: "RATE_LIMITED", reason: "concurrent_pipelines" }, { status: 429 });
+  const concurrency = await getConcurrentPipelineStatus(prisma, access.project.userId);
+  if (!concurrency.allowed) {
+    return NextResponse.json({
+      error: "RATE_LIMITED", reason: "concurrent_pipelines", ...concurrency,
+      retryAfterSeconds: CONCURRENT_PIPELINE_RETRY_AFTER_SECONDS,
+      message: `StoryReel's generation limit is ${concurrency.limit} active projects. ${concurrency.activePipelines} currently have generation work in progress. This is an app concurrency limit, not an OpenAI token limit.`,
+    }, { status: 429 });
   }
 
-  const idempotencyKey = createHash("sha256").update(`STORY_PLAN:${projectId}`).digest("hex");
-
-  const existing = await prisma.job.findUnique({ where: { idempotencyKey } });
-  if (existing) {
-    return NextResponse.json({ job: existing }, { status: 200 });
+  const baseIdempotencyKey = createHash("sha256").update(`STORY_PLAN:${projectId}`).digest("hex");
+  const active = await prisma.job.findFirst({
+    where: { projectId, type: "STORY_PLAN", status: { in: ["QUEUED", "RUNNING"] } },
+    orderBy: { startedAt: "desc" },
+  });
+  if (active) {
+    return NextResponse.json({ job: active }, { status: 200 });
   }
+
+  const existing = await prisma.job.findUnique({ where: { idempotencyKey: baseIdempotencyKey } });
+  const succeeded = existing?.status === "SUCCEEDED" ? existing : await prisma.job.findFirst({
+    where: { projectId, type: "STORY_PLAN", status: "SUCCEEDED" },
+    orderBy: { finishedAt: "desc" },
+  });
+  if (succeeded) {
+    return NextResponse.json({ job: succeeded }, { status: 200 });
+  }
+  const idempotencyKey = existing ? `${baseIdempotencyKey}:retry:${randomUUID()}` : baseIdempotencyKey;
 
   const jobId = randomUUID();
   const job = await prisma.job.create({
@@ -68,7 +84,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   });
 
   const queue = getStoryQueue();
-  await queue.add("story-job", { jobId, projectId, type: "STORY_PLAN" });
+  await queue.add("story-job", { jobId, projectId, type: "STORY_PLAN" }, { jobId });
 
   return NextResponse.json({ job }, { status: 202 });
 }

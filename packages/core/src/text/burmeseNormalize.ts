@@ -103,17 +103,34 @@ function stripEmojis(text: string): string {
 }
 
 // §6.2: map `။` (sentence-final pause) and `၊` (short/comma pause) to an
-// explicit, parseable pause-marker token. A later TTS-input builder can
-// either keep these as SSML `<break>` tags or strip them back out for
-// display; they are never sent to subtitles (callers keep the original
-// text for that).
+// explicit, parseable pause-marker token. Deliberately NOT angle-bracketed:
+// every TTS adapter (EdgeTTSProvider, AzureTTSProvider's buildAzureSsml)
+// XML-escapes its input text before building SSML, which would turn a
+// `<break .../>` tag written here into literal escaped text the voice
+// speaks aloud -- exactly the "model is speaking the tone indicator like
+// pause, long pause" bug reported against the real edge-tts voice. Square
+// brackets survive that escaping untouched, so each adapter can swap this
+// marker for a real `<break time="..."/>` SSML tag AFTER escaping the rest
+// of the text (see `insertSsmlBreaks` in `../providers/ssmlBreaks.ts`).
+// Never sent to subtitles (callers keep the original text for that).
 const SENTENCE_PAUSE = "။";
 const SHORT_PAUSE = "၊";
-const SENTENCE_PAUSE_MARKER = "<pause:long>";
-const SHORT_PAUSE_MARKER = "<pause:short>";
+const SENTENCE_PAUSE_MARKER = "[[pause:long]]";
+const SHORT_PAUSE_MARKER = "[[pause:short]]";
 
 function mapPauseMarkers(text: string): string {
-  return text.split(SENTENCE_PAUSE).join(SENTENCE_PAUSE_MARKER).split(SHORT_PAUSE).join(SHORT_PAUSE_MARKER);
+  // Storyteller output occasionally leaks editorial cue labels into the
+  // spoken line (for example, "(long pause)" or "[pause]"). Strip only
+  // standalone cue annotations; retain ordinary sentences that discuss
+  // pausing, since those are legitimate narration.
+  const withoutCueAnnotations = text
+    .replace(/[([{]\s*(?:(?:very|long|short|brief)\s+)?pause(?:\s*[:,-]\s*\d+(?:\.\d+)?\s*(?:s|sec|seconds|ms|milliseconds)?)?\s*[)\]}]/giu, " ")
+    .replace(/(?:^|\s)(?:(?:very|long|short|brief)\s+)?pause\s*:\s*(?:long|short|\d+(?:\.\d+)?\s*(?:s|sec|seconds|ms|milliseconds)?)(?=\s|$|[,.;!?])/giu, " ");
+  return withoutCueAnnotations
+    .split(SENTENCE_PAUSE).join(SENTENCE_PAUSE_MARKER)
+    .split(SHORT_PAUSE).join(SHORT_PAUSE_MARKER)
+    .replace(/[ \t]{2,}/gu, " ")
+    .trim();
 }
 
 /**

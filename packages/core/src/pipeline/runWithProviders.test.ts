@@ -67,6 +67,28 @@ describe("runWithProviders", () => {
     expect(calls).toEqual(["bad-cred", "good-cred"]);
   });
 
+  it("moves past credentials with no available capacity without retry backoff", async () => {
+    const calls: string[] = [];
+    const sleep = vi.fn(noopSleep);
+
+    const result = await runWithProviders({
+      jobKind: "video",
+      providers: ["full-credential-pool", "next-provider"],
+      sleep,
+      call: async (provider) => {
+        calls.push(provider);
+        if (provider === "full-credential-pool") {
+          throw new ProviderError("CREDENTIAL_UNAVAILABLE", "no eligible credential");
+        }
+        return "ok";
+      },
+    });
+
+    expect(result).toBe("ok");
+    expect(calls).toEqual(["full-credential-pool", "next-provider"]);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
   it("repairs OUTPUT_INVALID once on the same provider, then fails the job without falling back", async () => {
     const calls: string[] = [];
 

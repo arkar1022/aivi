@@ -1,9 +1,9 @@
 import type { Layout } from "../schemas/enums";
 
-// ARCHITECTURE.md §7's Layout -> Gemini aspectRatio table, as typed config
+// ARCHITECTURE.md §7's Layout -> image aspect-ratio table, as typed config
 // instead of hard-coded per call site. Keys off the same three values as
 // ImageProvider.generate's `aspectRatio` (packages/core/src/providers/types.ts).
-export const GEMINI_ASPECT_RATIO_BY_LAYOUT: Record<Layout, "16:9" | "9:16" | "1:1"> = {
+export const IMAGE_ASPECT_RATIO_BY_LAYOUT: Record<Layout, "16:9" | "9:16" | "1:1"> = {
   LANDSCAPE: "16:9",
   PORTRAIT: "9:16",
   SQUARE: "1:1",

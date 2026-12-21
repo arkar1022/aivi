@@ -37,6 +37,16 @@ describe("POST /api/projects/:id/export", () => {
   });
 
   afterAll(async () => {
+    const ownedProjects = await prisma.project.findMany({ where: { userId }, select: { id: true } });
+    const projectIds = ownedProjects.map((project) => project.id);
+    if (projectIds.length) {
+      const jobs = await prisma.job.findMany({ where: { projectId: { in: projectIds } }, select: { id: true } });
+      const jobIds = jobs.map((job) => job.id);
+      if (jobIds.length) await prisma.jobEvent.deleteMany({ where: { jobId: { in: jobIds } } });
+      await prisma.asset.deleteMany({ where: { projectId: { in: projectIds } } });
+      await prisma.job.deleteMany({ where: { projectId: { in: projectIds } } });
+      await prisma.project.deleteMany({ where: { id: { in: projectIds } } });
+    }
     await prisma.user.deleteMany({ where: { id: userId } });
     await prisma.$disconnect();
     await getRenderQueue().close();
@@ -72,6 +82,15 @@ describe("POST /api/projects/:id/export", () => {
     return projectId;
   }
 
+  async function cleanupProject(projectId: string) {
+    const jobs = await prisma.job.findMany({ where: { projectId }, select: { id: true } });
+    const jobIds = jobs.map((job) => job.id);
+    if (jobIds.length) await prisma.jobEvent.deleteMany({ where: { jobId: { in: jobIds } } });
+    await prisma.asset.deleteMany({ where: { projectId } });
+    await prisma.job.deleteMany({ where: { projectId } });
+    await prisma.project.deleteMany({ where: { id: projectId } });
+  }
+
   it("rejects an unauthenticated POST with 401", async () => {
     mockAuth.mockResolvedValueOnce(null as never);
     const projectId = await createProject({ withEdl: true });
@@ -79,7 +98,7 @@ describe("POST /api/projects/:id/export", () => {
       params: Promise.resolve({ id: projectId }),
     });
     expect(res.status).toBe(401);
-    await prisma.project.deleteMany({ where: { id: projectId } });
+    await cleanupProject(projectId);
   });
 
   it("returns 400 NO_EDL when the project has no assembled EDL yet", async () => {
@@ -93,7 +112,7 @@ describe("POST /api/projects/:id/export", () => {
     const body = await res.json();
     expect(body.error).toBe("NO_EDL");
 
-    await prisma.project.deleteMany({ where: { id: projectId } });
+    await cleanupProject(projectId);
   });
 
   it("creates and enqueues a RENDER Job (200) once an EDL exists", async () => {
@@ -111,8 +130,7 @@ describe("POST /api/projects/:id/export", () => {
     expect(job.type).toBe("RENDER");
     expect(job.projectId).toBe(projectId);
 
-    await prisma.job.deleteMany({ where: { projectId } });
-    await prisma.project.deleteMany({ where: { id: projectId } });
+    await cleanupProject(projectId);
   });
 
   it("dedupes an identical re-export (same EDL + same options) to the same Job idempotency key", async () => {
@@ -131,8 +149,7 @@ describe("POST /api/projects/:id/export", () => {
     const jobs = await prisma.job.findMany({ where: { projectId, type: "RENDER" } });
     expect(jobs.length).toBe(1);
 
-    await prisma.job.deleteMany({ where: { projectId } });
-    await prisma.project.deleteMany({ where: { id: projectId } });
+    await cleanupProject(projectId);
   });
 
   it("returns 404 (not 403) when a second user requests another user's project", async () => {
@@ -148,7 +165,7 @@ describe("POST /api/projects/:id/export", () => {
       const resBody = await res.json();
       expect(resBody.error).toBe("NOT_FOUND");
     } finally {
-      await prisma.project.deleteMany({ where: { id: projectId } });
+      await cleanupProject(projectId);
       await prisma.user.deleteMany({ where: { id: otherUserId } });
     }
   });
@@ -168,8 +185,7 @@ describe("POST /api/projects/:id/export", () => {
     expect(job.type).toBe("ZIP");
     expect(job.projectId).toBe(projectId);
 
-    await prisma.job.deleteMany({ where: { projectId } });
-    await prisma.project.deleteMany({ where: { id: projectId } });
+    await cleanupProject(projectId);
   });
 
   it("issues a NEW ZIP Job after a sibling Asset row is added, even with no Project-row write in between", async () => {
@@ -211,9 +227,7 @@ describe("POST /api/projects/:id/export", () => {
     const jobs = await prisma.job.findMany({ where: { projectId, type: "ZIP" } });
     expect(jobs.length).toBe(2);
 
-    await prisma.asset.deleteMany({ where: { projectId } });
-    await prisma.job.deleteMany({ where: { projectId } });
-    await prisma.project.deleteMany({ where: { id: projectId } });
+    await cleanupProject(projectId);
   });
 
   it("returns 404 for a project id that doesn't exist", async () => {

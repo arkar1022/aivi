@@ -152,9 +152,11 @@ describe("POST /api/projects/:id/scenes/:sid/image/select", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.scene.selectedImageId).toBe(assetId);
+    expect(body.scene.imageStatus).toBe("SUCCEEDED");
 
     const row = await prisma.scene.findUnique({ where: { id: sceneId } });
     expect(row?.selectedImageId).toBe(assetId);
+    expect(row?.imageStatus).toBe("SUCCEEDED");
   });
 
   it("returns 404 when assetId belongs to a different scene", async () => {

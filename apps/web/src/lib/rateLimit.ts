@@ -61,27 +61,37 @@ export async function checkProjectsPerDay(
 }
 
 /**
- * A real Postgres query, not Redis: `Job.status` is the live source of truth
- * for in-flight pipelines (unlike the calendar-day projects counter above,
- * which has no natural row to count against once a day rolls over).
- * `project: { userId }` reaches `Job`'s owner through its `project` relation
- * (`Job.projectId` -> `Project.id` -> `Project.userId`; confirmed against
- * packages/db/prisma/schema.prisma -- `Job` has no `userId` column of its
- * own). Returns `true` (allowed) when the count is strictly less than
- * `limit`, since the count reflects jobs already in flight and the caller is
- * asking whether one more would still fit under the cap.
+ * Count active projects, not scene-level Job rows. A single Generate all
+ * request legitimately enqueues many image/audio jobs, and clips are queued
+ * as those images finish. Counting each row as a separate pipeline caused
+ * one project to block its own later scene requests. `distinct` keeps this
+ * limit focused on simultaneous project workflows.
  */
 export async function checkConcurrentPipelines(
   prisma: PrismaClient,
   userId: string,
   limit = 3,
 ): Promise<boolean> {
-  const count = await prisma.job.count({
+  const status = await getConcurrentPipelineStatus(prisma, userId, limit);
+  return status.allowed;
+}
+
+export const CONCURRENT_PIPELINE_RETRY_AFTER_SECONDS = 30;
+
+export async function getConcurrentPipelineStatus(
+  prisma: PrismaClient,
+  userId: string,
+  limit = 3,
+): Promise<{ allowed: boolean; activePipelines: number; limit: number }> {
+  const activeProjects = await prisma.job.findMany({
     where: {
       status: { in: ["QUEUED", "RUNNING"] },
       project: { userId },
     },
+    distinct: ["projectId"],
+    select: { projectId: true },
   });
+  const count = activeProjects.length;
 
-  return count < limit;
+  return { allowed: count < limit, activePipelines: count, limit };
 }
