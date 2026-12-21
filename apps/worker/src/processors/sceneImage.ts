@@ -224,7 +224,7 @@ export async function processSceneImage(
       // would stay "RUNNING" forever on this path, counting against
       // checkConcurrentPipelines just like the never-updated "QUEUED" bug).
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
-      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SKIPPED", sceneId });
+      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SKIPPED", sceneId, subClipId });
       return { deduped: false, skipped: true };
     }
 
@@ -253,7 +253,7 @@ export async function processSceneImage(
       // Same "skipped is still a normal completion" reasoning as the
       // CHARACTER_NOT_LOCKED branch above.
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
-      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SKIPPED", sceneId });
+      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SKIPPED", sceneId, subClipId });
       return { deduped: false, skipped: true };
     }
 
@@ -304,7 +304,7 @@ export async function processSceneImage(
         selectedImageId: currentSelectedImageId ?? existingAsset.id,
       });
       await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
-      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SUCCEEDED", sceneId });
+      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SUCCEEDED", sceneId, subClipId });
       return { assetId: existingAsset.id, deduped: true, skipped: false };
     }
 
@@ -447,7 +447,7 @@ export async function processSceneImage(
       data: { assetId: rawAsset.id, processedAssetId: processedAsset.id, provider: usedProvider },
     });
     await updateJobStatus(prisma, { jobId, status: "SUCCEEDED", provider: usedProvider, credentialId: usedCredentialId });
-    await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SUCCEEDED", sceneId });
+    await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "SUCCEEDED", sceneId, subClipId });
 
     return { assetId: rawAsset.id, processedAssetId: processedAsset.id, deduped: false, skipped: false };
   } catch (err) {
@@ -470,7 +470,7 @@ export async function processSceneImage(
     }
 
     try {
-      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "FAILED", sceneId, errorCode, errorMessage, retryAfterSec, provider: "OpenAI Images" });
+      await publisher.publishJobProgress({ projectId, type: "SCENE_IMAGE", status: "FAILED", sceneId, subClipId, errorCode, errorMessage, retryAfterSec, provider: "OpenAI Images" });
     } catch (publishErr) {
       logger.error({ jobId, projectId, sceneId, err: publishErr }, "FAILED progress publish failed");
     }
