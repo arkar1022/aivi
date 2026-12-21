@@ -109,6 +109,13 @@ export class FalVideoProvider implements VideoProvider {
     req: Parameters<VideoProvider["generate"]>[0],
     _ctx: ProviderContext,
   ): ReturnType<VideoProvider["generate"]> {
+    // `VideoProvider.generate`'s `image` became optional (meta-muse-provider
+    // plan, task 5) only so Meta Muse's image-less motion path can omit it --
+    // fal's Wan 2.2 i2v model still requires an input image in practice, so
+    // a caller that omits it here is a configuration error.
+    if (!req.image) {
+      throw new ProviderError("BAD_INPUT", "fal video request requires an input image");
+    }
     let result: FalVideoResult;
     try {
       result = await this.client.subscribe(this.model, {

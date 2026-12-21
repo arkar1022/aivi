@@ -78,6 +78,11 @@ export type {
   HfSpaceVideoResult,
   HfZeroGpuQuota,
 } from "../providers/hfSpace/HfSpaceVideoProvider";
+// meta-muse-provider plan, task 5: motion adapter, dispatched directly from
+// `project.motionProvider === "muse"` (bypasses the fal/replicate/hf_space
+// ladder above entirely -- a user choice, not a fourth fallback rung).
+export { MuseVideoProvider } from "../providers/metaMuse/MuseVideoProvider";
+export type { MuseVideoClient, MuseVideoResult } from "../providers/metaMuse/MuseVideoProvider";
 export { CredentialScheduler, CredentialSchedulerRedisError } from "../pipeline/credentialScheduler";
 export type {
   AcquireLease,
