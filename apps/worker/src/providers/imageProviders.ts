@@ -3,6 +3,7 @@ import {
   CloudflareImageProvider,
   CredentialScheduler,
   MockImageProvider,
+  MuseImageProvider,
   OpenAIImageProvider,
   ProviderError,
   decrypt,
@@ -31,6 +32,9 @@ export interface ImageProviderDeps {
   /** Test seam: swap in a fake `ImageProvider` instead of constructing the real
    * Cloudflare Workers AI adapter (and never touching the network). */
   createCloudflareProvider?: (opts: { apiToken: string; accountId: string }) => ImageProvider;
+  /** Test seam: swap in a fake `ImageProvider` instead of constructing the real
+   * `MuseImageProvider` (and never touching the network). */
+  createMuseProvider?: (opts: { apiKey: string }) => ImageProvider;
 }
 
 function candidateFromRow(row: DbProviderCredential): CandidateCredential {
@@ -161,6 +165,34 @@ export async function getImageProviders(
 ): Promise<ImageProvider[]> {
   if (process.env.MOCK_PROVIDERS === "true") return [new MockImageProvider()];
   const masterKey = deps.masterKey ?? process.env.MASTER_KEY;
+
+  if (imageProvider === "muse") {
+    // `project.imageProvider === "muse"` is a user choice (spec Non-goals),
+    // so it bypasses the cloudflare/openai ladder below entirely rather
+    // than joining it as a third rung -- same shape as
+    // `videoProviders.ts`'s `motionProvider === "muse"` branch.
+    if (!masterKey) {
+      throw new ProviderError("CREDENTIAL_UNAVAILABLE", "No real image provider is configured. Add an enabled meta_muse credential.");
+    }
+    const museRows = await prisma.providerCredential.findMany({
+      where: { provider: "meta_muse", enabled: true },
+      orderBy: { priority: "asc" },
+    });
+    if (museRows.length === 0) {
+      throw new ProviderError("CREDENTIAL_UNAVAILABLE", "No meta_muse credential is configured for imageProvider=\"muse\".");
+    }
+    const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
+    const jobType = deps.jobType ?? "SCENE_IMAGE";
+    const createMuseProvider = deps.createMuseProvider ?? ((opts) => new MuseImageProvider(opts));
+    return museRows.map((row) =>
+      wrapCredential(row, "meta_muse", {
+        scheduler,
+        masterKey,
+        jobType,
+        buildProvider: (secret) => createMuseProvider({ apiKey: secret }),
+      }),
+    );
+  }
 
   // Outside explicit mock mode, a missing credential is a configuration
   // error. Never generate fixture media for a real project.

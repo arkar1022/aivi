@@ -242,6 +242,70 @@ describe("getVideoProviders", () => {
     expect((await prisma.providerCredential.findUniqueOrThrow({ where: { id: invalidId } })).status).toBe("INVALID");
   });
 
+  it("motionProvider: \"muse\" dispatches only to meta_muse credentials, bypassing the fal/replicate/hf_space ladder entirely", async () => {
+    process.env.MOCK_PROVIDERS = "false";
+
+    const museId = randomUUID();
+    const falId = randomUUID();
+    credentialIds.push(museId, falId);
+
+    await prisma.providerCredential.createMany({
+      data: [
+        {
+          id: museId,
+          provider: "meta_muse",
+          label: "test-meta-muse",
+          secretEnc: encrypt("fake-muse-key", MASTER_KEY),
+          enabled: true,
+          status: "HEALTHY",
+          maxConcurrency: 1,
+          priority: 10,
+        },
+        {
+          id: falId,
+          provider: "fal",
+          label: "test-fal-ignored",
+          secretEnc: encrypt("fake-fal-key", MASTER_KEY),
+          enabled: true,
+          status: "HEALTHY",
+          maxConcurrency: 1,
+          priority: 10,
+        },
+      ],
+    });
+
+    const scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    schedulers.push(scheduler);
+    const fakeMuse = fakeVideoProvider("fake-muse");
+    const fakeFal = fakeVideoProvider("fake-fal-should-not-be-used");
+
+    const providers = await getVideoProviders(prisma, {
+      scheduler,
+      masterKey: MASTER_KEY,
+      motionProvider: "muse",
+      createMuseProvider: () => fakeMuse,
+      createFalProvider: () => fakeFal,
+    });
+
+    expect(providers.map((p) => p.id)).toEqual([`meta_muse:${museId}`]);
+
+    await prisma.providerCredential.deleteMany({ where: { id: { in: [museId, falId] } } });
+    credentialIds.length = 0;
+  });
+
+  it("motionProvider: \"muse\" with no meta_muse credential throws CREDENTIAL_UNAVAILABLE", async () => {
+    process.env.MOCK_PROVIDERS = "false";
+    const scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    schedulers.push(scheduler);
+
+    const existing = await prisma.providerCredential.count({ where: { provider: "meta_muse", enabled: true } });
+    if (existing > 0) return; // shared dev DB already has a meta_muse row; this assertion only holds when none exists.
+
+    await expect(
+      getVideoProviders(prisma, { scheduler, masterKey: MASTER_KEY, motionProvider: "muse" }),
+    ).rejects.toMatchObject({ code: "CREDENTIAL_UNAVAILABLE" });
+  });
+
   it("MOCK_PROVIDERS=false with this test's own credentials removed returns only whatever pre-existing enabled fal/replicate/hf_space rows the DB already has (none created by this test)", async () => {
     process.env.MOCK_PROVIDERS = "false";
 

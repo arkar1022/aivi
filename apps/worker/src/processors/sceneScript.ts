@@ -535,6 +535,16 @@ export async function processSceneScript(
 
       if (llm instanceof MockLLMProvider) llm.queueResult(buildFixtureSceneBatch(userInput));
 
+      // Spec §3: "Muse-motion sub-clips are capped at 5 seconds each ... not
+      // a provider-imposed ceiling" / "this spec changes only which
+      // per-provider ceiling value is used for Muse". No per-provider
+      // branch is added here because the existing ceiling is *already* 5s
+      // for every provider today (PROVIDER_CLIP_MAX_SEC, packages/core/src/
+      // pipeline/sceneTiming.ts, enforced both by this schema's own
+      // sub-clip duration_sec check and by normalizeSceneBatch.ts's
+      // splitting mechanism) -- Muse's required value and the existing
+      // value are byte-identical, so the prompt/schema build already caps
+      // every sub-clip, Muse or not, at the value Muse needs.
       const schema = buildSceneBatchSchema({
         fromIndex,
         toIndex,
@@ -675,10 +685,32 @@ export async function processSceneScript(
             durationSec: subClip.duration_sec,
             motionPrompt: subClip.motion_prompt,
             camera: subClip.camera,
-            imageSource: subClip.image_source === "fresh" ? "FRESH" as const : "SCENE_IMAGE" as const,
-            imagePrompt: subClip.image_source === "fresh" ? subClip.image_prompt : null,
+            // Spec Desired behavior §2: when motionProvider === "muse", every
+            // sub-clip is forced MUSE_DIRECT regardless of what the director
+            // LLM output for image_source -- no SCENE_IMAGE/FRESH asset is
+            // ever generated for a Muse-motion scene. imagePrompt still
+            // carries the sub-clip's (or, for a "scene_image" sub-clip with
+            // no image_prompt of its own, the scene's) image prompt text as
+            // informational input for the VIDEO_CLIP call; imageStatus and
+            // selectedImageId stay null, same as a non-"fresh" sub-clip today.
+            imageSource:
+              project.motionProvider === "muse"
+                ? ("MUSE_DIRECT" as const)
+                : subClip.image_source === "fresh"
+                  ? ("FRESH" as const)
+                  : ("SCENE_IMAGE" as const),
+            imagePrompt:
+              project.motionProvider === "muse"
+                ? (subClip.image_prompt ?? scene.image_prompt)
+                : subClip.image_source === "fresh"
+                  ? subClip.image_prompt
+                  : null,
             imageStatus:
-              subClip.image_source === "fresh" ? (forceRegenerate ? "STALE" as const : "PENDING" as const) : null,
+              project.motionProvider === "muse"
+                ? null
+                : subClip.image_source === "fresh"
+                  ? (forceRegenerate ? "STALE" as const : "PENDING" as const)
+                  : null,
             clipStatus: forceRegenerate ? "STALE" as const : "PENDING" as const,
           })),
         });

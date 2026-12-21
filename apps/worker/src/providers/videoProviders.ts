@@ -6,6 +6,7 @@ import {
   HfSpaceVideoProvider,
   HF_VIDEO_QUOTA_MINIMUM_SECONDS,
   MockVideoProvider,
+  MuseVideoProvider,
   ProviderError,
   ReplicateVideoProvider,
   VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER,
@@ -28,6 +29,12 @@ export interface VideoProviderDeps {
   /** Raw `MASTER_KEY` env value (base64, 32 bytes) used to decrypt `secretEnc`. Defaults to `process.env.MASTER_KEY`. */
   masterKey?: string;
   jobType?: VideoJobType;
+  /** The calling project's own `motionProvider` choice ("auto", the default,
+   * uses the existing fal/replicate/hf_space fallback ladder unchanged;
+   * "muse" bypasses that ladder entirely and dispatches only to enabled
+   * `meta_muse` credentials -- a user choice per the meta-muse-provider
+   * spec's Non-goals, not folded into the ladder as a fourth rung). */
+  motionProvider?: "auto" | "muse";
   /** Test seam: swap in a fake `VideoProvider` instead of constructing the real
    * `FalVideoProvider` (and never touching `@fal-ai/client` or the network). */
   createFalProvider?: (opts: { apiKey: string }) => VideoProvider;
@@ -37,6 +44,9 @@ export interface VideoProviderDeps {
   /** Test seam: swap in a fake `VideoProvider` instead of constructing the real
    * `HfSpaceVideoProvider` (and never touching `@gradio/client` or the network). */
   createHfSpaceProvider?: (opts: { hfToken: string; spaceId: string }) => VideoProvider;
+  /** Test seam: swap in a fake `VideoProvider` instead of constructing the real
+   * `MuseVideoProvider` (and never touching the network). */
+  createMuseProvider?: (opts: { apiKey: string }) => VideoProvider;
 }
 
 const SIZES_BY_PROVIDER = {
@@ -55,7 +65,19 @@ const SIZES_BY_PROVIDER = {
     portrait: VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER.PORTRAIT.hfSpace480p,
     square: VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER.SQUARE.hfSpace480p,
   },
-} as const satisfies Record<"fal" | "replicate" | "hf_space", VideoProvider["sizes"]>;
+  // Assuming: Meta Muse Video 2's own output resolution convention is
+  // unconfirmed (same "video endpoint shapes unconfirmed from public docs"
+  // gap `MuseVideoProvider.ts` already notes) -- using the same 720p tier as
+  // fal/Replicate until the account's own docs/first real call confirm
+  // otherwise · Risk: a mismatched declared size vs. Muse's real output ·
+  // Verify by: reading the account's Model API reference before the first
+  // non-mocked Muse motion call.
+  meta_muse: {
+    landscape: VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER.LANDSCAPE.provider720p,
+    portrait: VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER.PORTRAIT.provider720p,
+    square: VIDEO_INPUT_SIZE_BY_LAYOUT_AND_TIER.SQUARE.provider720p,
+  },
+} as const satisfies Record<"fal" | "replicate" | "hf_space" | "meta_muse", VideoProvider["sizes"]>;
 
 function candidateFromRow(row: DbProviderCredential): CandidateCredential {
   return {
@@ -115,7 +137,7 @@ function quotaResetFromRow(row: DbProviderCredential): Date | null {
  */
 function wrapCredential<TOpts>(
   row: DbProviderCredential,
-  providerName: "fal" | "replicate" | "hf_space",
+  providerName: "fal" | "replicate" | "hf_space" | "meta_muse",
   deps: {
     prisma: PrismaClient;
     scheduler: CredentialScheduler;
@@ -244,6 +266,35 @@ export async function getVideoProviders(
   // Outside explicit mock mode, a missing credential is a configuration
   // error. Never generate fixture media for a real project.
   const masterKey = deps.masterKey ?? process.env.MASTER_KEY;
+
+  if ((deps.motionProvider ?? "auto") === "muse") {
+    // `project.motionProvider === "muse"` is a user choice (spec
+    // Non-goals), so it bypasses the fal/replicate/hf_space ladder below
+    // entirely rather than joining it as a fourth rung.
+    if (!masterKey) {
+      throw new ProviderError("CREDENTIAL_UNAVAILABLE", "No real video provider is configured. Add an enabled meta_muse credential.");
+    }
+    const museRows = await prisma.providerCredential.findMany({
+      where: { provider: "meta_muse", enabled: true },
+      orderBy: { priority: "asc" },
+    });
+    if (museRows.length === 0) {
+      throw new ProviderError("CREDENTIAL_UNAVAILABLE", "No meta_muse credential is configured for motionProvider=\"muse\".");
+    }
+    const scheduler = deps.scheduler ?? CredentialScheduler.fromUrl(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
+    const jobType = deps.jobType ?? "VIDEO_CLIP";
+    const createMuseProvider = deps.createMuseProvider ?? ((opts) => new MuseVideoProvider(opts));
+    return museRows.map((row) =>
+      wrapCredential(row, "meta_muse", {
+        prisma,
+        scheduler,
+        masterKey,
+        jobType,
+        buildOpts: (secret) => ({ apiKey: secret }),
+        createProvider: createMuseProvider,
+      }),
+    );
+  }
 
   async function rowsFor(provider: string): Promise<DbProviderCredential[]> {
     if (!masterKey) return [];

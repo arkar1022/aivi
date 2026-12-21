@@ -37,14 +37,24 @@ export interface ImageProvider {
 }
 
 export interface VideoProvider {
-  id: string; // "fal" | "replicate" | "hf_space"
+  id: string; // "fal" | "replicate" | "hf_space" | "meta_muse"
   sizes: Record<"landscape" | "portrait" | "square", { w: number; h: number }>;
   generate(
     req: {
-      image: Buffer;
+      // Optional so a provider that can generate directly from a prompt +
+      // reference images with no scene-image asset (Meta Muse's
+      // `MUSE_DIRECT` motion path, task-05 of the meta-muse-provider plan)
+      // can omit it. Every other `VideoProvider` implementation today
+      // (fal/replicate/hf_space) still requires it in practice -- only
+      // `MuseVideoProvider.generate` is ever called without one.
+      image?: Buffer;
       prompt: string;
       negativePrompt: string;
       durationSec: number;
+      // Mirrors `ImageProvider.generate`'s existing `refs` shape -- locked
+      // character/object reference images, used only on the no-image Muse
+      // path to ground the direct-from-prompt generation.
+      refs?: { label: string; mime: string; data: Buffer; kind?: "character" | "object" }[];
       steps?: number;
       seed?: number;
     },

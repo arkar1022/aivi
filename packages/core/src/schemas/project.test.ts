@@ -42,4 +42,21 @@ describe("projectSchema", () => {
     expect(parsed.language).toBe("fr-FR");
     expect(parsed.speechRate).toBe(21);
   });
+
+  it("accepts \"muse\" for imageProvider, ttsEngine, and motionProvider", () => {
+    const parsed = projectSchema.parse({
+      ...validProject,
+      imageProvider: "muse",
+      ttsEngine: "muse",
+      motionProvider: "muse",
+    });
+    expect(parsed.imageProvider).toBe("muse");
+    expect(parsed.ttsEngine).toBe("muse");
+    expect(parsed.motionProvider).toBe("muse");
+  });
+
+  it("defaults motionProvider to \"auto\" when omitted", () => {
+    const parsed = projectSchema.parse(validProject);
+    expect(parsed.motionProvider).toBe("auto");
+  });
 });

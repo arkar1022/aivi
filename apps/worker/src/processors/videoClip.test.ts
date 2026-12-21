@@ -97,6 +97,7 @@ describe("processVideoClip", () => {
     await prisma.job.deleteMany({ where: { projectId } });
     await prisma.asset.deleteMany({ where: { projectId } });
     await prisma.scene.deleteMany({ where: { projectId } });
+    await prisma.character.deleteMany({ where: { projectId } });
     await prisma.project.deleteMany({ where: { id: projectId } });
     await prisma.user.deleteMany({ where: { id: userId } });
     await prisma.$disconnect();
@@ -441,6 +442,112 @@ describe("processVideoClip", () => {
     const clip = await prisma.asset.findUniqueOrThrow({ where: { id: result.assetId! } });
     expect(clip.subClipId).toBe(subClipId);
     expect(clip.params).toMatchObject({ durationSec: 4 });
+  });
+
+  it("MUSE_DIRECT: skips the scene image entirely, calls the provider with locked refs + folded prompt, no image field", async () => {
+    const sceneId = randomUUID();
+    const characterId = randomUUID();
+    const characterAssetId = randomUUID();
+    const characterAssetKey = `projects/${projectId}/characters/${characterId}/${characterAssetId}.png`;
+    await putObject(characterAssetKey, FIXTURE_PNG, "image/png", { client: s3 });
+    await prisma.asset.create({
+      data: {
+        id: characterAssetId,
+        projectId,
+        characterId,
+        kind: "CHARACTER_IMAGE",
+        source: "GENERATED",
+        storageKey: characterAssetKey,
+        mime: "image/png",
+        inputHash: "muse-direct-fixture-hash",
+        params: {},
+        version: 1,
+      },
+    });
+    await prisma.character.create({
+      data: {
+        id: characterId,
+        projectId,
+        slug: "md1",
+        name: "Muse Direct Hero",
+        nameEn: "Muse Direct Hero",
+        role: "protagonist",
+        description: "A locked character used for the MUSE_DIRECT sub-clip test.",
+        imagePrompt: "Full body character reference sheet.",
+        visualAnchor: "A brave hero.",
+        referenceImageIds: [],
+        lockedAssetId: characterAssetId,
+        order: 0,
+      },
+    });
+    await prisma.scene.create({
+      data: {
+        id: sceneId,
+        projectId,
+        index: 8,
+        durationSec: SCENE_DURATION_SEC,
+        characterSlugs: ["md1"],
+        setting: "a riverbank at dusk",
+        voiceover: "A lantern drifted on the water.",
+        imagePrompt: "The hero watches a lantern drift down the river.",
+        motionPrompt: "slow pan",
+        imageStatus: "PENDING",
+        clipStatus: "QUEUED",
+        audioStatus: "PENDING",
+        selectedImageId: null,
+      },
+    });
+    const subClipId = randomUUID();
+    await prisma.sceneSubClip.create({
+      data: {
+        id: subClipId,
+        sceneId,
+        order: 1,
+        durationSec: SCENE_DURATION_SEC,
+        motionPrompt: "The lantern drifts gently on the current.",
+        camera: "slow_push_in",
+        imageSource: "MUSE_DIRECT",
+        clipStatus: "QUEUED",
+      },
+    });
+    const jobId = randomUUID();
+    await prisma.job.create({
+      data: {
+        id: jobId,
+        projectId,
+        sceneId,
+        subClipId,
+        type: "VIDEO_CLIP",
+        status: "QUEUED",
+        maxAttempts: 4,
+        idempotencyKey: `VIDEO_CLIP:${subClipId}`,
+      },
+    });
+    const payload = videoClipPayloadSchema.parse({ jobId, projectId, sceneId, subClipId });
+
+    const sceneImageAssetCountBefore = await prisma.asset.count({ where: { sceneId, kind: { in: ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED"] } } });
+    const result = await processVideoClip(payload, { prisma, publisher, s3, sleep: noSleep });
+
+    expect(result.skipped).toBe(false);
+    expect(result.assetId).toBeDefined();
+
+    // No scene-image asset was ever fetched/created for this sub-clip.
+    const sceneImageAssetCountAfter = await prisma.asset.count({ where: { sceneId, kind: { in: ["SCENE_IMAGE", "SCENE_IMAGE_PROCESSED"] } } });
+    expect(sceneImageAssetCountAfter).toBe(sceneImageAssetCountBefore);
+
+    // gatherLockedRefs() reached the provider call: locked character ref present, no image field.
+    const call = generateSpy.mock.calls.at(-1)?.[0] as { image?: unknown; refs?: { label: string }[]; prompt: string };
+    expect(call.image).toBeUndefined();
+    expect(call.refs).toHaveLength(1);
+    expect(call.refs?.[0]?.label).toBe("Muse Direct Hero");
+    // Prompt folds in the sub-clip's own motionPrompt + camera, same as every other provider.
+    expect(call.prompt).toContain("The hero watches a lantern drift down the river.");
+    expect(call.prompt).toContain("The lantern drifts gently on the current.");
+    expect(call.prompt).toContain("slow gentle push-in");
+
+    const subClip = await prisma.sceneSubClip.findUniqueOrThrow({ where: { id: subClipId } });
+    expect(subClip.clipStatus).toBe("SUCCEEDED");
+    expect(subClip.selectedImageId).toBeNull();
   });
 
   it("concurrent jobs for one scene select independent sub-clips and version per sub-clip", async () => {

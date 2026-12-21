@@ -234,4 +234,74 @@ describe("getImageProviders", () => {
     expect(allProviders.some((p) => p.id === `cloudflare:${cfId}`)).toBe(false);
     expect(allProviders.some((p) => p.id === `openai:${openaiId}`)).toBe(true);
   });
+
+  it("imageProvider: \"muse\" dispatches to meta_muse only, bypassing cloudflare_images and openai entirely", async () => {
+    process.env.MOCK_PROVIDERS = "false";
+
+    const museId = randomUUID();
+    const cfId = randomUUID();
+    const openaiId = randomUUID();
+    credentialIds.push(museId, cfId, openaiId);
+    await prisma.providerCredential.createMany({
+      data: [
+        {
+          id: museId,
+          provider: "meta_muse",
+          label: "test-muse-forced",
+          secretEnc: encrypt("fake-muse-secret", MASTER_KEY),
+          enabled: true,
+          status: "HEALTHY",
+          maxConcurrency: 1,
+          priority: 10,
+        },
+        {
+          id: openaiId,
+          provider: "openai",
+          label: "test-openai-bypassed",
+          secretEnc: encrypt("fake-openai-secret", MASTER_KEY),
+          enabled: true,
+          status: "HEALTHY",
+          maxConcurrency: 1,
+          priority: 10,
+        },
+        {
+          id: cfId,
+          provider: "cloudflare_images",
+          label: "test-cloudflare-bypassed",
+          secretEnc: encrypt("fake-cf-token", MASTER_KEY),
+          enabled: true,
+          status: "HEALTHY",
+          maxConcurrency: 1,
+          priority: 10,
+        },
+      ],
+    });
+
+    const scheduler = new CredentialScheduler(new Redis(REDIS_URL));
+    schedulers.push(scheduler);
+    let museOptsSeen: { apiKey: string } | null = null;
+
+    const allProviders = await getImageProviders(
+      prisma,
+      {
+        scheduler,
+        masterKey: MASTER_KEY,
+        createProvider: () => fakeImageProvider(),
+        createCloudflareProvider: () => fakeImageProvider(),
+        createMuseProvider: (opts) => {
+          museOptsSeen = opts;
+          return fakeImageProvider();
+        },
+      },
+      "muse",
+    );
+
+    expect(allProviders).toHaveLength(1);
+    expect(allProviders[0]!.id).toBe(`meta_muse:${museId}`);
+    expect(allProviders.some((p) => p.id === `cloudflare:${cfId}`)).toBe(false);
+    expect(allProviders.some((p) => p.id === `openai:${openaiId}`)).toBe(false);
+
+    await allProviders[0]!.generate({ prompt: "p", refs: [], aspectRatio: "1:1" }, ctx);
+    expect(museOptsSeen).toEqual({ apiKey: "fake-muse-secret" });
+  });
 });
