@@ -327,8 +327,14 @@ export async function processVideoClip(
     }
 
     const styleShort = project.style;
+    // Spec Desired behavior §2: Muse is called "with the scene's
+    // imagePrompt text, the project's locked character/object reference
+    // images, and the motionPrompt" -- `buildMotionPrompt` needs no image,
+    // so the same camera/motion combination every other provider gets is
+    // folded in here too, appended to the scene-description text Muse uses
+    // in place of a source image.
     const prompt = isMuseDirect
-      ? subClip.imagePrompt ?? scene.imagePrompt
+      ? `${subClip.imagePrompt ?? scene.imagePrompt} ${buildMotionPrompt(subClip.motionPrompt, subClip.camera, styleShort)}`
       : buildMotionPrompt(subClip.motionPrompt, subClip.camera, styleShort);
     const negativePrompt = DEFAULT_NEGATIVE_PROMPT;
 

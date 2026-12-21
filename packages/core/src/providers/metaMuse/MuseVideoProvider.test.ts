@@ -109,6 +109,26 @@ describe("MuseVideoProvider", () => {
       ).rejects.toMatchObject({ code: "BAD_INPUT" });
       expect(generate).not.toHaveBeenCalled();
     });
+
+    it("throws BAD_INPUT when a prompt is supplied but both image and refs are absent", async () => {
+      const generate = vi.fn();
+      const provider = new MuseVideoProvider({ apiKey: "unused", client: { generate } });
+
+      await expect(
+        provider.generate({ prompt: "a lantern floating over a river at dusk", negativePrompt: "n", durationSec: 5 }, ctx),
+      ).rejects.toMatchObject({ code: "BAD_INPUT" });
+      expect(generate).not.toHaveBeenCalled();
+    });
+
+    it("throws BAD_INPUT when refs is an empty array and image is absent", async () => {
+      const generate = vi.fn();
+      const provider = new MuseVideoProvider({ apiKey: "unused", client: { generate } });
+
+      await expect(
+        provider.generate({ prompt: "a lantern floating over a river at dusk", negativePrompt: "n", durationSec: 5, refs: [] }, ctx),
+      ).rejects.toMatchObject({ code: "BAD_INPUT" });
+      expect(generate).not.toHaveBeenCalled();
+    });
   });
 
   it("falls back to req.seed in the result when the client returns no seed", async () => {

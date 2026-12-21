@@ -16,7 +16,7 @@ export interface MuseImageResult {
 }
 
 export interface MuseImageClient {
-  generate(input: Record<string, unknown>): Promise<MuseImageResult>;
+  generate(input: Record<string, unknown>, signal: AbortSignal): Promise<MuseImageResult>;
 }
 
 // Assuming: the spec's Constraints confirm Meta's Model API base
@@ -74,7 +74,7 @@ function outputSize(aspectRatio: "16:9" | "9:16" | "1:1"): "1536x1024" | "1024x1
  */
 function realClient(apiKey: string, apiBase: string): MuseImageClient {
   return {
-    async generate(input) {
+    async generate(input, signal) {
       const res = await fetch(`${apiBase}${EDIT_PATH}`, {
         method: "POST",
         headers: {
@@ -82,6 +82,7 @@ function realClient(apiKey: string, apiBase: string): MuseImageClient {
           authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(input),
+        signal,
       });
       if (!res.ok) {
         throw classifyHttpError(res.status);
@@ -95,7 +96,7 @@ function realClient(apiKey: string, apiBase: string): MuseImageClient {
       if (entry.b64_json) {
         image = Buffer.from(entry.b64_json, "base64");
       } else if (entry.url) {
-        const fileRes = await fetch(entry.url);
+        const fileRes = await fetch(entry.url, { signal });
         if (!fileRes.ok) {
           throw new ProviderError("OUTPUT_INVALID", "Meta Muse image file download failed");
         }
@@ -140,7 +141,7 @@ export class MuseImageProvider implements ImageProvider {
 
   async generate(
     req: Parameters<ImageProvider["generate"]>[0],
-    _ctx: ProviderContext,
+    ctx: ProviderContext,
   ): ReturnType<ImageProvider["generate"]> {
     const input: Record<string, unknown> = {
       model: this.model,
@@ -152,9 +153,10 @@ export class MuseImageProvider implements ImageProvider {
 
     let result: MuseImageResult;
     try {
-      result = await this.client.generate(input);
+      result = await this.client.generate(input, ctx.signal);
     } catch (err) {
       if (err instanceof ProviderError) throw err;
+      if (ctx.signal.aborted) throw new ProviderError("CANCELLED", "Meta Muse image request was cancelled");
       throw classifyHttpError(500);
     }
 

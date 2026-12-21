@@ -143,7 +143,7 @@ export class MuseVideoProvider implements VideoProvider {
     req: Parameters<VideoProvider["generate"]>[0],
     _ctx: ProviderContext,
   ): ReturnType<VideoProvider["generate"]> {
-    if (!req.image && (!req.refs || req.refs.length === 0) && !req.prompt) {
+    if (!req.image && (!req.refs || req.refs.length === 0)) {
       throw new ProviderError("BAD_INPUT", "Meta Muse video request needs either an image or a prompt + refs");
     }
 
@@ -170,7 +170,7 @@ export class MuseVideoProvider implements VideoProvider {
       result = await this.client.generate(input);
     } catch (err) {
       if (err instanceof ProviderError) throw err;
-      throw classifyHttpError(500);
+      throw new ProviderError("PROVIDER_UNAVAILABLE", "Meta Muse video request failed");
     }
 
     if (result.video.length === 0) {

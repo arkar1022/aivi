@@ -120,6 +120,29 @@ describe("MuseImageProvider", () => {
     }
   });
 
+  it("forwards ctx.signal to the client's generate call", async () => {
+    const generate = vi.fn().mockResolvedValue({ image: Buffer.from("i") });
+    const provider = new MuseImageProvider({ apiKey: "unused", client: { generate } });
+
+    await provider.generate({ prompt: "p", refs: [], aspectRatio: "1:1" }, ctx);
+
+    expect(generate.mock.calls[0]![1]).toBe(ctx.signal);
+  });
+
+  it("maps a client rejection to CANCELLED when ctx.signal is already aborted", async () => {
+    const controller = new AbortController();
+    const abortedCtx: ProviderContext = { ...ctx, signal: controller.signal };
+    const generate = vi.fn().mockImplementation(() => {
+      controller.abort();
+      return Promise.reject(new Error("aborted"));
+    });
+    const provider = new MuseImageProvider({ apiKey: "unused", client: { generate } });
+
+    await expect(provider.generate({ prompt: "p", refs: [], aspectRatio: "1:1" }, abortedCtx)).rejects.toMatchObject({
+      code: "CANCELLED",
+    });
+  });
+
   it("never constructs a real client when a fake MuseImageClient is injected", () => {
     const generate = vi.fn();
     const client: MuseImageClient = { generate };

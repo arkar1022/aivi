@@ -479,7 +479,9 @@ export function SceneBoard({ projectId, initialStatus, initialScenes, allCharact
     // would also blow away already-SUCCEEDED images (and, via the auto-chain
     // below, their already-successful motion clips too) on every click.
     const imageTargets = scenes.flatMap((scene) => (scene.subClips ?? []).filter((subClip) =>
-      subClip.imageSource === "SCENE_IMAGE" ? scene.imageStatus !== "SUCCEEDED" : subClip.imageStatus !== "SUCCEEDED",
+      // A MUSE_DIRECT sub-clip never has (or needs) an image: no SCENE_IMAGE
+      // job should ever be queued for it (spec Desired behavior §2).
+      subClip.imageSource === "MUSE_DIRECT" ? false : subClip.imageSource === "SCENE_IMAGE" ? scene.imageStatus !== "SUCCEEDED" : subClip.imageStatus !== "SUCCEEDED",
     ).map((subClip) => subClip.id));
     if (imageTargets.length === 0) return;
     setGenerating(true);
@@ -655,7 +657,9 @@ export function SceneBoard({ projectId, initialStatus, initialScenes, allCharact
     // click, which is what "Generate everything" clicked a second time after
     // a partial failure used to do.
     const imageTargets = scenes.flatMap((scene) => (scene.subClips ?? []).filter((subClip) =>
-      subClip.imageSource === "SCENE_IMAGE" ? scene.imageStatus !== "SUCCEEDED" : subClip.imageStatus !== "SUCCEEDED",
+      // Same MUSE_DIRECT exclusion as handleGenerateImages above: it never
+      // has an image step, so it must never be queued as a SCENE_IMAGE job.
+      subClip.imageSource === "MUSE_DIRECT" ? false : subClip.imageSource === "SCENE_IMAGE" ? scene.imageStatus !== "SUCCEEDED" : subClip.imageStatus !== "SUCCEEDED",
     ).map((subClip) => subClip.id));
     const audioIds = scenes.filter((s) => s.audioStatus !== "SUCCEEDED").map((s) => s.id);
     if (imageTargets.length === 0 && audioIds.length === 0) return;
@@ -1537,8 +1541,14 @@ function SubClipPanel({ projectId, scene, subClip, onError, onRateLimitCountdown
   const clipTakes = assets.filter((asset) => asset.kind === "CLIP" && asset.subClipId === subClip.id);
   const imageTakes = assets.filter((asset) => asset.kind === "SCENE_IMAGE" && asset.subClipId === subClip.id);
   const selectedClip = clipTakes.find((take) => take.id === subClip.selectedClipId);
-  const imageStatus = subClip.imageSource === "FRESH" ? subClip.imageStatus : scene.imageStatus;
-  const imageId = subClip.imageSource === "FRESH" ? subClip.selectedImageId : scene.selectedImageId;
+  // A MUSE_DIRECT sub-clip never has a per-subclip image, and -- unlike a
+  // SCENE_IMAGE sub-clip -- it also doesn't share the scene's own image:
+  // there is no image step at all for it (spec Desired behavior §2), so
+  // reading `scene.imageStatus`/`scene.selectedImageId` here as if it were
+  // one would be misleading.
+  const isMuseDirect = subClip.imageSource === "MUSE_DIRECT";
+  const imageStatus = isMuseDirect ? null : subClip.imageSource === "FRESH" ? subClip.imageStatus : scene.imageStatus;
+  const imageId = isMuseDirect ? null : subClip.imageSource === "FRESH" ? subClip.selectedImageId : scene.selectedImageId;
 
   async function submit(key: string, url: string, body?: unknown, method = "POST") {
     onError(null);
@@ -1601,11 +1611,14 @@ function SubClipPanel({ projectId, scene, subClip, onError, onRateLimitCountdown
     <li className="scene-card">
       <header className="scene-card-header">
         <div><p className="eyebrow">Clip {subClip.order}</p><h4>{subClip.durationSec} seconds · {subClip.camera.replaceAll("_", " ")}</h4></div>
-        <span className="status-pill">{subClip.imageSource === "FRESH" ? "Fresh image" : "Scene image"}</span>
+        <span className="status-pill">{isMuseDirect ? "Direct to video (Muse)" : subClip.imageSource === "FRESH" ? "Fresh image" : "Scene image"}</span>
         {selectedClip?.source === "FALLBACK" && <span className="status-pill status-warning">Ken Burns fallback</span>}
       </header>
       <div className="scene-stage-grid">
-        <StageStatus label="Image" status={imageStatus ?? undefined} />
+        {/* MUSE_DIRECT never has an image step at all (no SCENE_IMAGE/FRESH
+            asset is ever generated for it), so showing an "Image" status
+            here would misleadingly read as permanently pending. */}
+        {!isMuseDirect && <StageStatus label="Image" status={imageStatus ?? undefined} />}
         <StageStatus label="Motion clip" status={subClip.clipStatus} displayOverride={selectedClip?.source === "FALLBACK" ? "Fallback zoom" : undefined} />
       </div>
       <div className="scene-edit-fields">
@@ -1635,10 +1648,10 @@ function SubClipPanel({ projectId, scene, subClip, onError, onRateLimitCountdown
           <span className="provider-label">via {selectedClip.source === "FALLBACK" ? "Ken Burns" : providerDisplayName(selectedClip.provider) ?? "unknown"}</span>
         </>}
         <div className="scene-action-row">
-          <button className="button button-secondary" type="button" disabled={busy !== null || imageStatus !== "SUCCEEDED" || subClip.clipStatus === "QUEUED" || subClip.clipStatus === "RUNNING"} onClick={() => void submit("clip-retry", `${base}/clip/retry`)}>{clipTakes.length ? "Regenerate clip" : "Generate clip"}</button>
+          <button className="button button-secondary" type="button" disabled={busy !== null || (!isMuseDirect && imageStatus !== "SUCCEEDED") || subClip.clipStatus === "QUEUED" || subClip.clipStatus === "RUNNING"} onClick={() => void submit("clip-retry", `${base}/clip/retry`)}>{clipTakes.length ? "Regenerate clip" : "Generate clip"}</button>
           <label className="upload-label">Upload replacement clip<input type="file" accept="video/*" disabled={busy !== null} onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file, "clip"); }} /></label>
         </div>
-        {imageStatus !== "SUCCEEDED" && <p className="field-hint">The clip starts after its image is ready.</p>}
+        {!isMuseDirect && imageStatus !== "SUCCEEDED" && <p className="field-hint">The clip starts after its image is ready.</p>}
         {clipTakes.length > 0 && <ul className="scene-take-list">{clipTakes.map((take) => <li key={take.id}>
           <span>v{take.version} ({take.source})</span>
           {take.id === subClip.selectedClipId ? <span>Selected</span> : <button className="button button-secondary button-small" type="button" disabled={busy !== null} onClick={() => void submit(`clip-${take.id}`, `${base}/clip/select`, { assetId: take.id })}>Select this take</button>}
