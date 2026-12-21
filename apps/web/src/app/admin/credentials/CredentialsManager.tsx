@@ -27,6 +27,7 @@ const PROVIDERS = [
   ["fal", "fal"],
   ["replicate", "Replicate"],
   ["azure_tts", "Azure Speech"],
+  ["meta_muse", "Meta Muse"],
 ] as const;
 
 function getSpaceId(row: CredentialRow, fallback: string) {

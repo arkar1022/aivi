@@ -23,6 +23,7 @@ const ENV_CREDENTIAL_SOURCES: { envVar: string; provider: string }[] = [
   { envVar: "REPLICATE_TOKENS", provider: "replicate" },
   { envVar: "HF_TOKENS", provider: "hf_space" },
   { envVar: "AZURE_SPEECH_KEYS", provider: "azure_tts" },
+  { envVar: "META_MUSE_API_KEY", provider: "meta_muse" },
 ];
 
 function splitEnvList(value: string | undefined): string[] {

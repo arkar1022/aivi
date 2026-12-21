@@ -204,15 +204,16 @@ describe("admin credentials routes", () => {
         OPENAI_IMAGE_API_KEYS: "oikey1,oikey2",
         FAL_KEYS: "fkey1",
         HF_TOKENS: "htok1",
+        META_MUSE_API_KEY: "muse-secret-1",
       } as unknown as NodeJS.ProcessEnv;
 
       class Rollback extends Error {}
       try {
         await prisma.$transaction(async (tx) => {
           const results = await seedProviderCredentialsFromEnv(env, MASTER_KEY, tx);
-          expect(results).toHaveLength(4);
+          expect(results).toHaveLength(5);
           expect(results.map((r) => `${r.provider}:${r.label}`).sort()).toEqual(
-            ["openai:openai-1", "openai:openai-2", "fal:fal-1", "hf_space:hf_space-1"].sort(),
+            ["openai:openai-1", "openai:openai-2", "fal:fal-1", "hf_space:hf_space-1", "meta_muse:meta_muse-1"].sort(),
           );
 
           // Re-running inside the transaction proves the upsert is idempotent.
@@ -223,6 +224,9 @@ describe("admin credentials routes", () => {
           expect(rows.some((r) => r.label === "openai-1" && decrypt(r.secretEnc, MASTER_KEY) === "oikey1")).toBe(true);
           const hf = await tx.providerCredential.findFirst({ where: { provider: "hf_space", label: "hf_space-1" } });
           expect(hf?.meta).toEqual({ spaceId: DEFAULT_HF_SPACE_ID });
+          const muse = await tx.providerCredential.findFirst({ where: { provider: "meta_muse", label: "meta_muse-1" } });
+          expect(muse).not.toBeNull();
+          expect(decrypt(muse!.secretEnc, MASTER_KEY)).toBe("muse-secret-1");
           throw new Rollback();
         });
       } catch (error) {

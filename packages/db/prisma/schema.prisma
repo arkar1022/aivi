@@ -79,6 +79,7 @@ enum AssetSource {
 enum SubClipImageSource {
   SCENE_IMAGE
   FRESH
+  MUSE_DIRECT
 }
 
 enum JobType {
@@ -154,6 +155,10 @@ model Project {
   /// images, since Cloudflare is text-to-image only) or "openai" (always
   /// OpenAI, so every image in the project shares one model's look).
   imageProvider   String           @default("auto")
+  /// Which motion/video provider to use for this project's clips: "auto"
+  /// (default, current providers) or "muse" (Meta Muse, direct video
+  /// generation -- see SubClipImageSource.MUSE_DIRECT).
+  motionProvider  String           @default("auto")
   budgetCapUsd    Decimal?
   story           Json?            // validated STORY_PLAN output
   edl             Json?            // current editor state
