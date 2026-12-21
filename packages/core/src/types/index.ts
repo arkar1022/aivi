@@ -83,6 +83,11 @@ export type {
 // ladder above entirely -- a user choice, not a fourth fallback rung).
 export { MuseVideoProvider } from "../providers/metaMuse/MuseVideoProvider";
 export type { MuseVideoClient, MuseVideoResult } from "../providers/metaMuse/MuseVideoProvider";
+// meta-muse-provider plan, task 3: image adapter, dispatched directly from
+// `project.imageProvider === "muse"` (bypasses the cloudflare/openai
+// fallback ladder entirely -- a user choice, not a fourth fallback rung).
+export { MuseImageProvider } from "../providers/metaMuse/MuseImageProvider";
+export type { MuseImageClient, MuseImageResult } from "../providers/metaMuse/MuseImageProvider";
 export { CredentialScheduler, CredentialSchedulerRedisError } from "../pipeline/credentialScheduler";
 export type {
   AcquireLease,
