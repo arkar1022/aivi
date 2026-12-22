@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Edl, EdlMusicClip } from "@storyreel/core";
 import type { EdlCommand } from "./useEdlHistory";
 import type { EditorAssetSummary } from "./types";
@@ -62,8 +62,61 @@ export function createSetMusicCommand(
 export function MusicPanel({ projectId, assets, music, dispatch }: MusicPanelProps) {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [generatingJobId, setGeneratingJobId] = useState<string | null>(null);
+  const musicRef = useRef(music);
+  musicRef.current = music;
 
   const musicAssets = assets.filter((asset) => asset.kind === "MUSIC");
+
+  useEffect(() => {
+    if (!generatingJobId) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    async function checkStatus() {
+      try {
+        const res = await fetch(`/api/projects/${projectId}/music/jobs/${generatingJobId}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`Status request failed: ${res.status}`);
+        const latest = (await res.json()) as { status: string; music: EdlMusicClip | null };
+        if (stopped) return;
+        if (latest.status === "SUCCEEDED") {
+          if (latest.music) dispatch(createSetMusicCommand(musicRef.current, latest.music));
+          setGeneratingJobId(null);
+          return;
+        }
+        if (latest.status === "FAILED" || latest.status === "CANCELLED") {
+          setError("Music suggestion failed — please try again.");
+          setGeneratingJobId(null);
+          return;
+        }
+      } catch {
+        // A transient network error does not mean the job stopped.
+      }
+      if (!stopped) timer = setTimeout(checkStatus, 2500);
+    }
+
+    void checkStatus();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [generatingJobId, projectId, dispatch]);
+
+  async function handleGenerate() {
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/music/generate`, { method: "POST" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setError(data?.error ?? `Request failed: ${res.status}`);
+        return;
+      }
+      const { job } = (await res.json()) as { job: { id: string } };
+      setGeneratingJobId(job.id);
+    } catch {
+      setError("Network error — please try again.");
+    }
+  }
 
   function pickMusic(assetId: string) {
     const next: EdlMusicClip = {
@@ -123,6 +176,9 @@ export function MusicPanel({ projectId, assets, music, dispatch }: MusicPanelPro
   return (
     <section className="editor-inspector-card">
       <div className="editor-section-heading"><div><span className="editor-section-kicker">SOUNDTRACK</span><h2>Background music</h2></div></div>
+      <button className="button button-secondary" type="button" onClick={handleGenerate} disabled={generatingJobId !== null}>
+        {generatingJobId !== null ? "Finding a track…" : "Generate suggested music"}
+      </button>
       <label className="editor-upload-control">Upload music
       <input
         type="file"
