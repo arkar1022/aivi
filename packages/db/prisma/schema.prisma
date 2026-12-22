@@ -104,6 +104,7 @@ enum JobType {
   RENDER
   ZIP
   OBJECT_IMAGE
+  MUSIC_CUE
 }
 
 enum JobStatus {
