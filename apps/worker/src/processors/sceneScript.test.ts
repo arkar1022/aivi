@@ -898,6 +898,49 @@ describe("buildSystemPrompt ADAPTATION mode", () => {
   });
 });
 
+/**
+ * Task 1 (2026-12-21-adapt-a-story-mouth-movement): rule 5 gains one
+ * mouth-movement sentence, gated on the same speaker_slug-eligibility
+ * condition rule 9 and the Scene.speakerSlug persistence line both use
+ * ("mixed" script style or ADAPTATION mode) -- not unconditional, so a
+ * narration-only project (neither "mixed" nor ADAPTATION) never sees it.
+ */
+describe("buildSystemPrompt mouth-movement instruction (rule 5)", () => {
+  const base = {
+    fromIndex: 1,
+    toIndex: 3,
+    sceneCount: 3,
+    sceneSeconds: 8,
+    targetSeconds: 24,
+    secondsUsedSoFar: 0,
+    remainingSeconds: 24,
+    remainingScenes: 3,
+    languageName: "English",
+    languageCode: "en-US",
+    scriptStyle: null as string | null,
+    storytellingV2: false,
+    voSyllablesPerSec: 4,
+    voUnitName: "syllables",
+  };
+
+  it("includes the mouth-movement instruction when ADAPTATION mode can set speaker_slug", () => {
+    const prompt = buildSystemPrompt({ ...base, creationMode: "ADAPTATION" });
+    expect(prompt).toContain("mouth/jaw movement");
+    expect(prompt).toContain("this scene's speaker_slug is set");
+  });
+
+  it("includes the mouth-movement instruction when script style is 'mixed'", () => {
+    const prompt = buildSystemPrompt({ ...base, scriptStyle: "mixed", creationMode: "AI_GENERATED" });
+    expect(prompt).toContain("mouth/jaw movement");
+    expect(prompt).toContain("this scene's speaker_slug is set");
+  });
+
+  it("omits the mouth-movement instruction for a narration-only project (no speaker_slug possible)", () => {
+    const prompt = buildSystemPrompt({ ...base, creationMode: "AI_GENERATED" });
+    expect(prompt).not.toContain("mouth/jaw movement");
+  });
+});
+
 describe("story queue worker (sceneScript) ADAPTATION speaker_slug persistence", () => {
   const connection = createConnection(REDIS_URL);
   const ADAPTATION_SPEAKER_QUEUE_NAME = `scene-script-adaptation-speaker-test-${randomUUID()}`;

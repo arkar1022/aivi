@@ -165,6 +165,18 @@ export function buildSystemPrompt(params: {
    or speaker notes. Use ordinary sentence punctuation for natural phrasing;
    use commas and full stops, not ellipses as a timing instruction. No stage
    directions, no emojis, write numbers as words.`;
+  // Rule 5's mouth-movement sentence: Muse-prompt-only lip-sync
+  // approximation (spec adapt-a-story-lipsync-2026-12-21.md) -- gated on the
+  // same condition that lets a scene's speaker_slug end up non-null at all
+  // (the "mixed" script-style preset or ADAPTATION mode; see rule9 below and
+  // the Scene.speakerSlug persistence line further down this file). A scene
+  // with no possible speaker never gets this instruction, so narration-only
+  // sub-clips are untouched.
+  const mouthMovementClause = scriptStyle === "mixed" || isAdaptation
+    ? ` When this scene's speaker_slug is set, also include subtle talking
+   mouth/jaw movement on the speaking character in that sub-clip, alongside
+   whatever other motion it already calls for.`
+    : "";
   // Rule 9 (speaker_slug): extended so ADAPTATION mode also sets it, not
   // only the "mixed" script-style preset.
   const rule9 = isAdaptation
@@ -230,7 +242,7 @@ so TTS never reads it aloud.`
    hair/cloth in wind, a small gesture, a few steps), environment motion (leaves,
    water, smoke, light flicker) and ONE camera move (static, slow push-in, slow
    pull-out, gentle pan left/right, slight tilt). Never introduce new characters
-   or objects, never change scenes, no fast action, no morphing. 1-2 sentences.
+   or objects, never change scenes, no fast action, no morphing. 1-2 sentences.${mouthMovementClause}
    Each sub-clip also sets image_source: "scene_image" to reuse this scene's one
    image with that sub-clip's own camera move, or "fresh" when the moment needs
    its own newly generated image (a meaningfully different angle or composition
