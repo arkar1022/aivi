@@ -5,7 +5,7 @@ import { MockLLMProvider, MockModerationProvider } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { createConnection } from "../queues";
 import { RedisPublisher, projectEventsChannel } from "../lib/redisPubSub";
-import { storyPlanPayloadSchema, processStoryPlan } from "./storyPlan";
+import { storyPlanPayloadSchema, processStoryPlan, buildSystemPrompt } from "./storyPlan";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 // A test-only BullMQ queue name, distinct from the real "story" queue
@@ -14,6 +14,59 @@ const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 // race each other's jobs. Behavior under test (a worker invoking
 // `processStoryPlan` on a job payload) doesn't depend on the queue's name.
 const QUEUE_NAME = `story-plan-test-${randomUUID()}`;
+
+/**
+ * Pure unit tests on `buildSystemPrompt` (Task 2: Adapt-a-Story extraction
+ * mode + the ethnicity-consistency fix) -- no DB/Redis needed, unlike the
+ * integration suite below.
+ */
+describe("buildSystemPrompt", () => {
+  const baseParams = {
+    targetSeconds: 60,
+    sceneCount: 8,
+    sceneSeconds: 8,
+    maxCharacters: 10,
+    audience: "kids",
+  };
+
+  it("ADAPTATION mode: extracts every character from source_text, with no 2+ scenes / count-ceiling filter", () => {
+    const system = buildSystemPrompt({
+      ...baseParams,
+      languageName: "Burmese",
+      languageCode: "my-MM",
+      creationMode: "ADAPTATION",
+    });
+
+    expect(system).toContain("source_text");
+    expect(system).toContain("Extract every character mentioned in <source_text>, missing none and");
+    expect(system).toContain("inventing none");
+    // The AI_GENERATED invent-and-filter framing must not leak into
+    // ADAPTATION mode's rule 3.
+    expect(system).not.toContain("who appear in 2+ scenes or drive the plot");
+    expect(system).not.toContain("Create at most 10 MAIN characters");
+  });
+
+  it("includes the ethnicity/region visual_anchor instruction for a my-MM project in both AI_GENERATED and ADAPTATION modes", () => {
+    const ethnicityInstruction =
+      "visual_anchor must state the character's visible ethnicity/region\n   appearance explicitly (for example, Burmese/Southeast Asian appearance for\n   a my-MM story) -- this applies in both modes.";
+
+    const aiGenerated = buildSystemPrompt({
+      ...baseParams,
+      languageName: "Burmese",
+      languageCode: "my-MM",
+      creationMode: "AI_GENERATED",
+    });
+    expect(aiGenerated).toContain(ethnicityInstruction);
+
+    const adaptation = buildSystemPrompt({
+      ...baseParams,
+      languageName: "Burmese",
+      languageCode: "my-MM",
+      creationMode: "ADAPTATION",
+    });
+    expect(adaptation).toContain(ethnicityInstruction);
+  });
+});
 
 /**
  * Integration test against live Postgres + Redis (same style as the M1
