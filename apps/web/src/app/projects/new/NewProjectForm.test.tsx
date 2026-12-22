@@ -20,7 +20,6 @@ vi.mock("next/navigation", () => ({
 
 function fillRequiredFields() {
   fireEvent.change(screen.getByLabelText("Title"), { target: { value: "My title" } });
-  fireEvent.change(screen.getByLabelText("Style"), { target: { value: "2D cartoon" } });
   fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "folk tale" } });
   fireEvent.change(screen.getByLabelText("Audience"), { target: { value: "kids" } });
   fireEvent.change(screen.getByLabelText("Brief"), { target: { value: "A test brief." } });
@@ -71,6 +70,52 @@ describe("NewProjectForm", () => {
     expect(sentBody.voiceId).toBe("my-MM-NilarNeural");
     expect(sentBody.speechRate).toBe(0);
     expect(sentBody.ttsEngine).toBe("edge");
+    expect(sentBody.creationMode).toBe("AI_GENERATED");
+    expect(sentBody.styleMode).toBe("REALISTIC");
+    expect(sentBody.sourceText).toBeUndefined();
+    expect(sentBody.style).toBe("");
+  });
+
+  it("selecting Adapt a Story reveals the source-text textarea and sends sourceText + creationMode: ADAPTATION", async () => {
+    render(<NewProjectForm />);
+    fillRequiredFields();
+
+    fireEvent.change(screen.getByLabelText("Creation mode"), { target: { value: "ADAPTATION" } });
+    fireEvent.change(screen.getByLabelText("Paste your story text"), {
+      target: { value: "Once upon a time..." },
+    });
+
+    fireEvent.submit(screen.getByText("Create project →").closest("form")!);
+
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+
+    const call = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const sentBody = JSON.parse(call[1].body as string);
+
+    expect(sentBody.creationMode).toBe("ADAPTATION");
+    expect(sentBody.sourceText).toBe("Once upon a time...");
+    expect(sentBody.brief).toBe("A test brief.");
+  });
+
+  it("the style field is hidden for Realistic/Cartoon and only appears (and is sent) for Custom", async () => {
+    render(<NewProjectForm />);
+    fillRequiredFields();
+
+    expect(screen.queryByLabelText("Style")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Style mode"), { target: { value: "CUSTOM" } });
+    expect(screen.getByLabelText("Style")).not.toBeNull();
+    fireEvent.change(screen.getByLabelText("Style"), { target: { value: "2D cartoon" } });
+
+    fireEvent.submit(screen.getByText("Create project →").closest("form")!);
+
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+
+    const call = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const sentBody = JSON.parse(call[1].body as string);
+
+    expect(sentBody.styleMode).toBe("CUSTOM");
+    expect(sentBody.style).toBe("2D cartoon");
   });
 
   it("selecting myanmar_tts disables the speech-rate slider and shows both hints; switching to English disables myanmar_tts and resets the engine", () => {
