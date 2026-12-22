@@ -1,8 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { MockLLMProvider } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { buildSystemPrompt, musicCueJsonSchema, processMusicCue } from "./musicCue";
+
+// Local dev values matching infra/docker-compose.yml's `minio` service --
+// same precedent as sceneImage.test.ts's own block.
+process.env.S3_ENDPOINT ??= "http://localhost:9000";
+process.env.S3_BUCKET ??= "storyreel";
+process.env.S3_ACCESS_KEY ??= "storyreel";
+process.env.S3_SECRET_KEY ??= "storyreel123";
+
+vi.mock("@storyreel/core/src/media/musicSearch", () => ({
+  searchTrack: vi.fn(),
+  downloadTrack: vi.fn(),
+}));
+const { searchTrack, downloadTrack } = await import("@storyreel/core/src/media/musicSearch");
+const mockSearchTrack = vi.mocked(searchTrack);
+const mockDownloadTrack = vi.mocked(downloadTrack);
 
 /**
  * Pure check on the system prompt text: the spec's Non-goals forbid a
@@ -121,5 +136,102 @@ describe("processMusicCue", () => {
         expect(typeof cue.placement.end_sec).toBe("number");
       }
     }
+  });
+});
+
+/**
+ * Task 3: cues -> archive.org search -> `Asset(kind: "MUSIC")` + a pushed
+ * `EdlMusicClip`, with graceful no-match. `searchTrack`/`downloadTrack` are
+ * mocked (both are real network calls in `@storyreel/core`'s own
+ * `musicSearch.ts`, already proven there); this suite only proves
+ * `processMusicCue`'s own persistence/EDL wiring around them.
+ */
+describe("processMusicCue - search/download/persist", () => {
+  const projectId = randomUUID();
+  const userId = randomUUID();
+
+  async function createFixtureProject() {
+    await prisma.user.create({ data: { id: userId, email: `${userId}@example.com` } });
+    await prisma.project.create({
+      data: {
+        id: projectId,
+        userId,
+        title: "Test project",
+        status: "STORY_READY",
+        layout: "LANDSCAPE",
+        style: "2D storybook",
+        targetSeconds: 16,
+        genre: "adventure",
+        audience: "kids",
+        tone: "warm",
+        brief: "A short adventure.",
+      },
+    });
+  }
+
+  afterAll(async () => {
+    await prisma.asset.deleteMany({ where: { projectId } });
+    await prisma.scene.deleteMany({ where: { projectId } });
+    await prisma.project.deleteMany({ where: { id: projectId } });
+    await prisma.user.deleteMany({ where: { id: userId } });
+  });
+
+  it("a cue with a search+download match creates one MUSIC Asset and pushes one EdlMusicClip", async () => {
+    await createFixtureProject();
+
+    mockSearchTrack.mockReset().mockResolvedValueOnce({
+      identifier: "calm-ambient-track",
+      title: "Calm Ambient",
+      artist: "Jane Composer",
+      licenseUrl: "https://creativecommons.org/licenses/by/4.0/",
+    });
+    mockDownloadTrack.mockReset().mockResolvedValueOnce(Buffer.from("fake-mp3-bytes"));
+
+    const llm = new MockLLMProvider();
+    llm.queueResult({
+      cues: [{ mood_genre: "gentle acoustic folk", placement: "whole_piece", loudness_intent: "background" }],
+    });
+
+    const result = await processMusicCue({ jobId: randomUUID(), projectId }, { prisma, llm });
+    expect(result.cues.length).toBe(1);
+
+    const assets = await prisma.asset.findMany({ where: { projectId, kind: "MUSIC" } });
+    expect(assets.length).toBe(1);
+    expect(assets[0]?.params).toMatchObject({
+      title: "Calm Ambient",
+      artist: "Jane Composer",
+      source: "archive.org",
+      license: "https://creativecommons.org/licenses/by/4.0/",
+    });
+
+    const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+    const edl = project.edl as { tracks: { music: { assetId: string; start: number; end: number }[] } };
+    expect(edl.tracks.music.length).toBe(1);
+    expect(edl.tracks.music[0]?.assetId).toBe(assets[0]?.id);
+    expect(edl.tracks.music[0]?.start).toBe(0);
+    expect(edl.tracks.music[0]?.end).toBe(16);
+  });
+
+  it("a cue with no search match still succeeds the job, with tracks.music missing that cue's clip", async () => {
+    mockSearchTrack.mockReset().mockResolvedValueOnce(null);
+    mockDownloadTrack.mockReset();
+
+    const llm = new MockLLMProvider();
+    llm.queueResult({
+      cues: [{ mood_genre: "tense orchestral strings", placement: "whole_piece", loudness_intent: "prominent" }],
+    });
+
+    const result = await processMusicCue({ jobId: randomUUID(), projectId }, { prisma, llm });
+    expect(result.cues.length).toBe(1);
+    expect(mockDownloadTrack).not.toHaveBeenCalled();
+
+    const assets = await prisma.asset.findMany({ where: { projectId, kind: "MUSIC" } });
+    // Only the previous test's asset exists -- this cue added none.
+    expect(assets.length).toBe(1);
+
+    const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+    const edl = project.edl as { tracks: { music: unknown[] } };
+    // Still just the previous test's one clip -- this no-match cue added none.
+    expect(edl.tracks.music.length).toBe(1);
   });
 });

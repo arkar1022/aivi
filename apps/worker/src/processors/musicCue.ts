@@ -1,7 +1,16 @@
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { PrismaClient } from "@storyreel/db";
-import type { LLMProvider, ProviderContext } from "@storyreel/core";
-import { MockLLMProvider, callWithRepair } from "@storyreel/core";
+import type { Edl, LLMProvider, ProviderContext } from "@storyreel/core";
+import { MockLLMProvider, callWithRepair, edlSchema } from "@storyreel/core";
+// Deep subpath import, not the package root -- same precedent as
+// sceneImage.ts's `runWithProviders` import: `searchTrack`/`downloadTrack`
+// aren't re-exported from `@storyreel/core`'s package root yet, and adding
+// that export is outside this task's Files allowed.
+import { downloadTrack, searchTrack } from "@storyreel/core/src/media/musicSearch";
+import { createS3Client, putObject } from "../lib/s3";
+import { logger } from "../lib/logger";
+import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
 
 /**
  * MUSIC_CUE job payload, same shape as `storyPlanPayloadSchema`
@@ -167,14 +176,63 @@ function providerContext(): ProviderContext {
 }
 
 /**
+ * `Project.edl` is `Json?` (no EDL-assembly job exists yet in this
+ * codebase) -- a well-formed existing EDL is reused as-is (so an earlier
+ * music cue's clip, or any other track, is never clobbered); anything else
+ * (null, or a shape `edlSchema` rejects) seeds a fresh minimal EDL using
+ * §9's own abridged example's fps/dimensions (ARCHITECTURE.md §9 -- see
+ * `edl.ts`'s header comment), sized per the project's layout.
+ */
+function loadOrInitEdl(existing: unknown, layout: string): Edl {
+  const parsed = edlSchema.safeParse(existing);
+  if (parsed.success) return parsed.data;
+
+  const { width, height } = layout === "PORTRAIT" ? { width: 720, height: 1280 } : { width: 1280, height: 720 };
+  return {
+    version: 1,
+    fps: 30,
+    width,
+    height,
+    tracks: { video: [], voice: [], music: [], subtitle: [], overlay: [] },
+    subtitleStyles: {},
+  };
+}
+
+/**
  * Loads the project + its finalized `Scene[]`, calls the director-LLM via
- * `callWithRepair` against `musicCueJsonSchema`/`musicCueListSchema`, and
- * returns the validated cue list. No persistence and no search/download yet
- * -- a later continuation of this same job run consumes this return value
- * directly (spec's Chosen approach: one job type, not two).
+ * `callWithRepair` against `musicCueJsonSchema`/`musicCueListSchema`, then
+ * for each validated cue searches archive.org (`searchTrack`), downloads
+ * and uploads a match (`downloadTrack` + `putObject`), creates its
+ * `Asset(kind: "MUSIC")` row, and pushes a corresponding `EdlMusicClip`
+ * onto `Project.edl.tracks.music` at the cue's placement. A cue with no
+ * search match, or whose download fails, is skipped (logged as a warning)
+ * -- never fails the job, since cue-generation already succeeded (spec's
+ * Goal: a project may end up with partial or no music, never a failed job).
  */
 export async function processMusicCue(payload: MusicCuePayload, deps: MusicCueDeps): Promise<MusicCueList> {
-  const { projectId } = payload;
+  const { jobId, projectId } = payload;
+  const { prisma, llm } = deps;
+
+  // Same RUNNING/SUCCEEDED/FAILED JobEvent + Job.status pattern every other
+  // processor follows (storyPlan.ts). Both helpers swallow their own write
+  // failures (including a `jobId` with no matching `Job` row, as in this
+  // processor's own unit tests), so this never masks or replaces the error
+  // this function itself throws on a real failure.
+  await safeAppendJobEvent(prisma, { jobId, level: "info", message: "RUNNING" });
+  await updateJobStatus(prisma, { jobId, status: "RUNNING" });
+
+  try {
+    return await runMusicCue(payload, deps);
+  } catch (err) {
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    await safeAppendJobEvent(prisma, { jobId, level: "error", message: "FAILED", data: { errorMessage } });
+    await updateJobStatus(prisma, { jobId, status: "FAILED", errorMessage });
+    throw err;
+  }
+}
+
+async function runMusicCue(payload: MusicCuePayload, deps: MusicCueDeps): Promise<MusicCueList> {
+  const { jobId, projectId } = payload;
   const { prisma, llm } = deps;
 
   const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
@@ -218,6 +276,70 @@ export async function processMusicCue(payload: MusicCuePayload, deps: MusicCueDe
       ],
     },
   );
+
+  const edl = loadOrInitEdl(project.edl, project.layout);
+  const s3 = createS3Client();
+
+  for (const cue of cues.cues) {
+    // Per-cue try/catch -- a search/download/upload failure for ONE cue
+    // must never abort the others or fail the job (spec's Goal: graceful
+    // no-match).
+    try {
+      const match = await searchTrack(cue.mood_genre);
+      if (!match) {
+        logger.warn({ projectId, moodGenre: cue.mood_genre }, "no archive.org match for music cue; skipping");
+        continue;
+      }
+
+      let trackBytes: Buffer;
+      try {
+        trackBytes = await downloadTrack(match.identifier);
+      } catch (err) {
+        logger.warn(
+          { projectId, identifier: match.identifier, err },
+          "archive.org download failed for music cue match; skipping",
+        );
+        continue;
+      }
+
+      const inputHash = createHash("sha256").update(`archive.org:${match.identifier}`).digest("hex");
+      const storageKey = `projects/${projectId}/music/${inputHash}.mp3`;
+      await putObject(storageKey, trackBytes, "audio/mpeg", { client: s3 });
+
+      const asset = await prisma.asset.create({
+        data: {
+          id: randomUUID(),
+          projectId,
+          kind: "MUSIC",
+          source: "GENERATED",
+          storageKey,
+          mime: "audio/mpeg",
+          inputHash,
+          params: { title: match.title, artist: match.artist, source: "archive.org", license: match.licenseUrl },
+          version: 1,
+        },
+      });
+
+      const start = cue.placement === "whole_piece" ? 0 : cue.placement.start_sec;
+      const end = cue.placement === "whole_piece" ? project.targetSeconds : cue.placement.end_sec;
+
+      edl.tracks.music.push({
+        id: randomUUID(),
+        assetId: asset.id,
+        start,
+        end,
+        gainDb: cue.loudness_intent === "background" ? -18 : -6,
+        duckUnderVoice: cue.loudness_intent === "background",
+      });
+    } catch (err) {
+      logger.warn({ projectId, moodGenre: cue.mood_genre, err }, "music cue search/download/persist failed; skipping cue");
+    }
+  }
+
+  await prisma.project.update({ where: { id: projectId }, data: { edl } });
+
+  await safeAppendJobEvent(prisma, { jobId, level: "info", message: "SUCCEEDED", data: { cueCount: cues.cues.length } });
+  await updateJobStatus(prisma, { jobId, status: "SUCCEEDED" });
 
   return cues;
 }

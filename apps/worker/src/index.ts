@@ -14,6 +14,7 @@ import { QUEUE_NAMES, createConnection, type QueueName } from "./queues";
 import { RedisPublisher } from "./lib/redisPubSub";
 import { storyPlanPayloadSchema, processStoryPlan } from "./processors/storyPlan";
 import { sceneScriptPayloadSchema, processSceneScript } from "./processors/sceneScript";
+import { musicCuePayloadSchema, processMusicCue } from "./processors/musicCue";
 import { characterImagePayloadSchema, processCharacterImage } from "./processors/characterImage";
 import { objectImagePayloadSchema, processObjectImage } from "./processors/objectImage";
 import { sceneImagePayloadSchema, processSceneImage } from "./processors/sceneImage";
@@ -214,6 +215,15 @@ export async function startWorkers(connection = createConnection()): Promise<Wor
             // sceneScript.ts queues its own MockLLMProvider fixture per chunk.
             return processSceneScript(payload, { prisma, llm: await sceneScriptLlmPromise, publisher });
           }
+          if (type === "MUSIC_CUE") {
+            // Same "story" queue as STORY_PLAN/SCENE_SCRIPT -- another
+            // director-LLM text job, no dedicated queue name exists for it
+            // (queues.ts is outside this task's Files allowed). Its own
+            // RUNNING/SUCCEEDED/FAILED JobEvent + Job.status updates happen
+            // inside processMusicCue itself, same as every processor here.
+            const payload = musicCuePayloadSchema.parse(job.data);
+            return processMusicCue(payload, { prisma, llm: await llmPromise });
+          }
           return undefined;
         },
         // `concurrency: 4` (ARCHITECTURE.md §4.2's "run in parallel up to
@@ -223,7 +233,12 @@ export async function startWorkers(connection = createConnection()): Promise<Wor
       );
       workers[name].on("failed", async (job, error) => {
         const data = job?.data as { type?: string; jobId?: string; projectId?: string } | undefined;
-        if ((data?.type !== "STORY_PLAN" && data?.type !== "SCENE_SCRIPT") || !data.jobId || !data.projectId) return;
+        if (
+          (data?.type !== "STORY_PLAN" && data?.type !== "SCENE_SCRIPT" && data?.type !== "MUSIC_CUE") ||
+          !data.jobId ||
+          !data.projectId
+        )
+          return;
         const record = await prisma.job.findUnique({ where: { id: data.jobId }, select: { status: true } }).catch(() => null);
         if (record?.status !== "FAILED") {
           await updateJobStatus(prisma, {
