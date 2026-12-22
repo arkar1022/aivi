@@ -187,3 +187,10 @@ export { renderSubtitleOverlayPng } from "../media/subtitleOverlay";
 // package root.
 export { renderEdl } from "../media/renderEdl";
 export type { RenderOptions } from "../media/renderEdl";
+
+// Task 1 (Adapt-a-Story core): fixed REALISTIC/CARTOON baseline `style`
+// text, seeded server-side at project creation (see
+// apps/web/src/app/api/projects/route.ts) when the caller leaves `style`
+// empty and `styleMode` isn't `CUSTOM`.
+export { styleModes } from "../media/styleModes";
+export type { StyleModeBaselineKey } from "../media/styleModes";

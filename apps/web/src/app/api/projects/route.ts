@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { languageCodeSchema, projectSchema, speechRateSchema } from "@storyreel/core";
+import { languageCodeSchema, projectSchema, speechRateSchema, styleModes } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../auth";
 import { checkProjectsPerDay, getRateLimitRedis } from "../../../lib/rateLimit";
@@ -24,7 +24,10 @@ export const createProjectInputSchema = projectSchema
     updatedAt: true,
   })
   .partial({
+    creationMode: true,
+    sourceText: true,
     stylePreset: true,
+    styleMode: true,
     tone: true,
     characterNotes: true,
     language: true,
@@ -58,12 +61,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "RATE_LIMITED", reason: "projects_per_day" }, { status: 429 });
   }
 
+  // Task 1 (Adapt-a-Story core): when the caller leaves `style` empty and
+  // didn't ask for CUSTOM, seed the REALISTIC/CARTOON baseline server-side
+  // so every project always has a non-empty style. CUSTOM (or any
+  // caller-supplied text) passes through untouched.
+  const data = { ...parsed.data };
+  if (data.styleMode !== "CUSTOM" && !data.style) {
+    data.style = data.styleMode === "CARTOON" ? styleModes.CARTOON : styleModes.REALISTIC;
+  }
+
   const project = await prisma.project.create({
     data: {
       id: randomUUID(),
       userId: session.user.id,
       status: "DRAFT",
-      ...parsed.data,
+      ...data,
     },
   });
 

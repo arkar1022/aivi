@@ -4,7 +4,7 @@ import type { MockInstance } from "vitest";
 import { NextRequest } from "next/server";
 import { Queue, QueueEvents, Worker } from "bullmq";
 import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
-import { MockImageProvider, MockLLMProvider, MockVideoProvider, renderKenBurns } from "@storyreel/core";
+import { MockImageProvider, MockLLMProvider, MockVideoProvider, renderKenBurns, styleModes } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 // Real Task 4 worker pieces — subpath imports (not the `@storyreel/worker`
 // package root, whose `main` boots process-level workers on import).
@@ -322,6 +322,100 @@ describe("apps/web projects API routes", () => {
     expect(row).not.toBeNull();
     expect(row?.userId).toBe(userId);
     expect(row?.status).toBe("DRAFT");
+  });
+
+  it("omitting creationMode/styleMode defaults to AI_GENERATED/REALISTIC (Task 1)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Task 1 default creationMode/styleMode project",
+        layout: "LANDSCAPE",
+        style: "",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(201);
+    const body = await res.json();
+
+    try {
+      const row = await prisma.project.findUniqueOrThrow({ where: { id: body.project.id } });
+      expect(row.creationMode).toBe("AI_GENERATED");
+      expect(row.styleMode).toBe("REALISTIC");
+      expect(row.style).toBe(styleModes.REALISTIC);
+    } finally {
+      await prisma.project.deleteMany({ where: { id: body.project.id } });
+    }
+  });
+
+  it("creating a project with styleMode CARTOON and empty style persists the cartoon baseline (Task 1)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Task 1 cartoon styleMode project",
+        layout: "LANDSCAPE",
+        style: "",
+        styleMode: "CARTOON",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(201);
+    const body = await res.json();
+
+    try {
+      const row = await prisma.project.findUniqueOrThrow({ where: { id: body.project.id } });
+      expect(row.styleMode).toBe("CARTOON");
+      expect(row.style).toBe(styleModes.CARTOON);
+    } finally {
+      await prisma.project.deleteMany({ where: { id: body.project.id } });
+    }
+  });
+
+  it("creating a project with styleMode CUSTOM and a caller-supplied style persists that text unchanged (Task 1)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+    const customStyle = "A hand-painted watercolor style with soft pastel edges.";
+
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Task 1 custom styleMode project",
+        layout: "LANDSCAPE",
+        style: customStyle,
+        styleMode: "CUSTOM",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(201);
+    const body = await res.json();
+
+    try {
+      const row = await prisma.project.findUniqueOrThrow({ where: { id: body.project.id } });
+      expect(row.styleMode).toBe("CUSTOM");
+      expect(row.style).toBe(customStyle);
+    } finally {
+      await prisma.project.deleteMany({ where: { id: body.project.id } });
+    }
   });
 
   it("rejects POST /api/projects with an out-of-catalog language as a 400 VALIDATION_ERROR (Task 2)", async () => {

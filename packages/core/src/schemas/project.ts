@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { layoutSchema, projectStatusSchema } from "./enums";
+import { creationModeSchema, layoutSchema, projectStatusSchema, projectStyleModeSchema } from "./enums";
 import { jsonValueSchema } from "./json";
 
 export const projectSchema = z.object({
@@ -8,8 +8,18 @@ export const projectSchema = z.object({
   title: z.string(),
   status: projectStatusSchema,
   layout: layoutSchema,
+  /// How this project was started: "AI_GENERATED" (default) or
+  /// "ADAPTATION" (Adapt-a-Story, pasted source text).
+  creationMode: creationModeSchema.default("AI_GENERATED"),
+  /// The pasted source text for an ADAPTATION project; null otherwise.
+  sourceText: z.string().nullable().optional(),
   style: z.string(),
   stylePreset: z.string().nullable().optional(),
+  /// Which baseline visual style to seed into `style` server-side at
+  /// creation: "REALISTIC" (default) or "CARTOON" seed a fixed baseline
+  /// when `style` is left empty; "CUSTOM" leaves the caller's `style` text
+  /// untouched.
+  styleMode: projectStyleModeSchema.default("REALISTIC"),
   targetSeconds: z.number().int().positive(),
   genre: z.string(),
   audience: z.string(),

@@ -21,6 +21,12 @@ export type ProjectStatus = z.infer<typeof projectStatusSchema>;
 export const layoutSchema = z.enum(["LANDSCAPE", "PORTRAIT", "SQUARE"]);
 export type Layout = z.infer<typeof layoutSchema>;
 
+export const creationModeSchema = z.enum(["AI_GENERATED", "ADAPTATION"]);
+export type CreationMode = z.infer<typeof creationModeSchema>;
+
+export const projectStyleModeSchema = z.enum(["REALISTIC", "CARTOON", "CUSTOM"]);
+export type ProjectStyleMode = z.infer<typeof projectStyleModeSchema>;
+
 export const refTagSchema = z.enum(["CHARACTER", "STYLE", "SETTING", "OTHER"]);
 export type RefTag = z.infer<typeof refTagSchema>;
 

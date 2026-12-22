@@ -37,6 +37,17 @@ enum Layout {
   SQUARE
 }
 
+enum CreationMode {
+  AI_GENERATED
+  ADAPTATION
+}
+
+enum ProjectStyleMode {
+  REALISTIC
+  CARTOON
+  CUSTOM
+}
+
 enum RefTag {
   CHARACTER
   STYLE
@@ -131,8 +142,19 @@ model Project {
   title           String
   status          ProjectStatus
   layout          Layout
+  /// How this project was started: "AI_GENERATED" (default, the normal
+  /// story-setup wizard) or "ADAPTATION" (Adapt-a-Story -- the user pastes
+  /// source text and the pipeline adapts it).
+  creationMode    CreationMode     @default(AI_GENERATED)
+  /// The pasted source text for an ADAPTATION project; null for
+  /// AI_GENERATED projects.
+  sourceText      String?
   style           String
   stylePreset     String?
+  /// Which baseline visual style to seed: "REALISTIC" (default) or
+  /// "CARTOON" seed a fixed baseline into `style` server-side when the
+  /// caller leaves it empty; "CUSTOM" leaves the caller's `style` untouched.
+  styleMode       ProjectStyleMode @default(REALISTIC)
   targetSeconds   Int
   genre           String
   audience        String
