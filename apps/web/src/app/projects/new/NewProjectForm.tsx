@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { ScriptStylePicker } from "../../ScriptStylePicker";
 import type { ScriptStyleId } from "@storyreel/core/src/schemas/scriptStyle";
 import { LANGUAGE_CATALOG } from "@storyreel/core/src/schemas/languageVoice";
-import { styleModes } from "@storyreel/core";
+import { styleModes } from "@storyreel/core/src/media/styleModes";
 
 /**
  * `/projects/new` setup wizard form (ARCHITECTURE.md §4.1, §4.3, §11).
