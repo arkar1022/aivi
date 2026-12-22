@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { languageCodeSchema, projectSchema, speechRateSchema, styleModes } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { auth } from "../../../auth";
@@ -42,6 +43,34 @@ export const createProjectInputSchema = projectSchema
     speechRate: speechRateSchema.optional(),
   });
 
+// Spec (adapt-a-story-core-2026-12-21.md:23): `sourceText` is populated
+// only in ADAPTATION mode. Reject the mismatch here, at the POST API
+// boundary, rather than let ADAPTATION with no source text run STORY_PLAN
+// against an empty `<source_text></source_text>` (failing late and after
+// LLM cost), and rather than silently persist a caller-supplied sourceText
+// under AI_GENERATED, where it should never be populated. Kept as a
+// separate schema (rather than folded into `createProjectInputSchema`
+// itself) because `.superRefine` returns a `ZodEffects`, which has no
+// `.partial()` -- `[id]/route.ts`'s PATCH handler still needs
+// `createProjectInputSchema.partial()` to stay a plain `ZodObject`.
+const createProjectBodySchema = createProjectInputSchema.superRefine((value, ctx) => {
+  const trimmed = value.sourceText?.trim() ?? "";
+  if (value.creationMode === "ADAPTATION" && trimmed.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["sourceText"],
+      message: "sourceText is required when creationMode is ADAPTATION",
+    });
+  }
+  if (value.creationMode !== "ADAPTATION" && trimmed.length > 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["sourceText"],
+      message: "sourceText must be empty unless creationMode is ADAPTATION",
+    });
+  }
+});
+
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) {
@@ -49,7 +78,7 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json().catch(() => null);
-  const parsed = createProjectInputSchema.safeParse(body);
+  const parsed = createProjectBodySchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: "VALIDATION_ERROR", issues: parsed.error.issues }, { status: 400 });
   }

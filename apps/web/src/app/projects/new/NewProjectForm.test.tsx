@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
+import { styleModes } from "@storyreel/core";
 import { NewProjectForm } from "./NewProjectForm";
 
 /**
@@ -73,7 +74,9 @@ describe("NewProjectForm", () => {
     expect(sentBody.creationMode).toBe("AI_GENERATED");
     expect(sentBody.styleMode).toBe("REALISTIC");
     expect(sentBody.sourceText).toBeUndefined();
-    expect(sentBody.style).toBe("");
+    // REALISTIC is the default styleMode and now stays prefilled with its
+    // baseline text rather than being sent empty (final review fix 2).
+    expect(sentBody.style).toBe(styleModes.REALISTIC);
   });
 
   it("selecting Adapt a Story reveals the source-text textarea and sends sourceText + creationMode: ADAPTATION", async () => {
@@ -97,14 +100,14 @@ describe("NewProjectForm", () => {
     expect(sentBody.brief).toBe("A test brief.");
   });
 
-  it("the style field is hidden for Realistic/Cartoon and only appears (and is sent) for Custom", async () => {
+  it("the style field is always visible, starts blank for Custom, and sends whatever is typed", async () => {
     render(<NewProjectForm />);
     fillRequiredFields();
 
-    expect(screen.queryByLabelText("Style")).toBeNull();
+    expect(screen.getByLabelText("Style")).not.toBeNull();
 
     fireEvent.change(screen.getByLabelText("Style mode"), { target: { value: "CUSTOM" } });
-    expect(screen.getByLabelText("Style")).not.toBeNull();
+    expect((screen.getByLabelText("Style") as HTMLTextAreaElement).value).toBe("");
     fireEvent.change(screen.getByLabelText("Style"), { target: { value: "2D cartoon" } });
 
     fireEvent.submit(screen.getByText("Create project →").closest("form")!);
@@ -116,6 +119,46 @@ describe("NewProjectForm", () => {
 
     expect(sentBody.styleMode).toBe("CUSTOM");
     expect(sentBody.style).toBe("2D cartoon");
+  });
+
+  it("selecting Cartoon prefills the style textarea with the CARTOON baseline text (final review fix 2)", async () => {
+    render(<NewProjectForm />);
+    fillRequiredFields();
+
+    fireEvent.change(screen.getByLabelText("Style mode"), { target: { value: "CARTOON" } });
+
+    const styleField = screen.getByLabelText("Style") as HTMLTextAreaElement;
+    expect(styleField.value).toBe(styleModes.CARTOON);
+
+    fireEvent.submit(screen.getByText("Create project →").closest("form")!);
+
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+
+    const call = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const sentBody = JSON.parse(call[1].body as string);
+
+    expect(sentBody.styleMode).toBe("CARTOON");
+    expect(sentBody.style).toBe(styleModes.CARTOON);
+  });
+
+  it("editing the prefilled Cartoon style before submit sends the edited text, not the baseline (final review fix 2)", async () => {
+    render(<NewProjectForm />);
+    fillRequiredFields();
+
+    fireEvent.change(screen.getByLabelText("Style mode"), { target: { value: "CARTOON" } });
+    expect((screen.getByLabelText("Style") as HTMLTextAreaElement).value).toBe(styleModes.CARTOON);
+
+    fireEvent.change(screen.getByLabelText("Style"), { target: { value: "Cartoon, but spookier" } });
+
+    fireEvent.submit(screen.getByText("Create project →").closest("form")!);
+
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+
+    const call = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const sentBody = JSON.parse(call[1].body as string);
+
+    expect(sentBody.styleMode).toBe("CARTOON");
+    expect(sentBody.style).toBe("Cartoon, but spookier");
   });
 
   it("selecting myanmar_tts disables the speech-rate slider and shows both hints; switching to English disables myanmar_tts and resets the engine", () => {

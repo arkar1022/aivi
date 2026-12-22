@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ScriptStylePicker } from "../../ScriptStylePicker";
 import type { ScriptStyleId } from "@storyreel/core/src/schemas/scriptStyle";
 import { LANGUAGE_CATALOG } from "@storyreel/core/src/schemas/languageVoice";
+import { styleModes } from "@storyreel/core";
 
 /**
  * `/projects/new` setup wizard form (ARCHITECTURE.md §4.1, §4.3, §11).
@@ -27,6 +28,13 @@ import { LANGUAGE_CATALOG } from "@storyreel/core/src/schemas/languageVoice";
  * time (ARCHITECTURE.md §6.1). SETTING/OTHER are out of this form's UI
  * scope (the API still accepts them) -- the tag selector only offers
  * CHARACTER/STYLE, defaulting to CHARACTER.
+ *
+ * The style field stays visible and editable in all three style modes:
+ * selecting REALISTIC or CARTOON prefills it with that mode's baseline
+ * text (`styleModes.*` from `@storyreel/core`, the same catalog `route.ts`
+ * seeds server-side when the field is left empty); the user can edit that
+ * text before submitting, and whatever is currently in the field is sent
+ * as `style`.
  */
 
 const LAYOUTS = ["LANDSCAPE", "PORTRAIT", "SQUARE"] as const;
@@ -76,7 +84,7 @@ const initialRequired: RequiredFields = {
   creationMode: "AI_GENERATED",
   sourceText: "",
   styleMode: "REALISTIC",
-  style: "",
+  style: styleModes.REALISTIC,
   targetSeconds: "60",
   genre: "",
   audience: "",
@@ -126,9 +134,13 @@ export function NewProjectForm() {
         layout: fields.layout,
         creationMode: fields.creationMode,
         styleMode: fields.styleMode,
-        // CUSTOM sends the free-text style; REALISTIC/CARTOON leave it
-        // empty so `POST /api/projects` seeds it server-side (Task 1).
-        style: fields.styleMode === "CUSTOM" ? fields.style : "",
+        // The style field is always visible and editable (REALISTIC/
+        // CARTOON start prefilled with that mode's baseline, see the
+        // Style mode <select>'s onChange below); whatever text is
+        // currently in it is sent as-is. `POST /api/projects`'s own
+        // seed-when-empty fallback (Task 1) still applies if this is
+        // somehow empty.
+        style: fields.style,
         targetSeconds: Number(fields.targetSeconds),
         genre: fields.genre,
         audience: fields.audience,
@@ -315,7 +327,23 @@ export function NewProjectForm() {
         Style mode
         <select
           value={fields.styleMode}
-          onChange={(e) => updateField("styleMode", e.target.value as RequiredFields["styleMode"])}
+          onChange={(e) => {
+            const nextStyleMode = e.target.value as RequiredFields["styleMode"];
+            updateField("styleMode", nextStyleMode);
+            // REALISTIC/CARTOON prefill the style field with that mode's
+            // baseline text -- the user can still see and edit it (spec).
+            if (nextStyleMode === "REALISTIC") updateField("style", styleModes.REALISTIC);
+            if (nextStyleMode === "CARTOON") updateField("style", styleModes.CARTOON);
+            // CUSTOM starts blank, same as before this field was always
+            // shown -- unless the field already holds user-authored text
+            // (not one of the two baselines), which stays untouched.
+            if (
+              nextStyleMode === "CUSTOM" &&
+              (fields.style === styleModes.REALISTIC || fields.style === styleModes.CARTOON)
+            ) {
+              updateField("style", "");
+            }
+          }}
         >
           {STYLE_MODES.map((mode) => (
             <option key={mode} value={mode}>
@@ -325,17 +353,15 @@ export function NewProjectForm() {
         </select>
       </label>
 
-      {fields.styleMode === "CUSTOM" && (
-        <label className="field">
-          Style
-          <input
-            required
-            placeholder="e.g. warm watercolor storybook"
-            value={fields.style}
-            onChange={(e) => updateField("style", e.target.value)}
-          />
-        </label>
-      )}
+      <label className="field field-wide">
+        Style
+        <textarea
+          required
+          placeholder="e.g. warm watercolor storybook"
+          value={fields.style}
+          onChange={(e) => updateField("style", e.target.value)}
+        />
+      </label>
 
       <label className="field">
         Target length (seconds)

@@ -418,6 +418,111 @@ describe("apps/web projects API routes", () => {
     }
   });
 
+  it("rejects creationMode ADAPTATION with a blank/missing sourceText as a 400 VALIDATION_ERROR (final review fix 1)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Adaptation missing sourceText project",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        creationMode: "ADAPTATION",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe("VALIDATION_ERROR");
+  });
+
+  it("rejects creationMode ADAPTATION with a whitespace-only sourceText as a 400 VALIDATION_ERROR (final review fix 1)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Adaptation blank sourceText project",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        creationMode: "ADAPTATION",
+        sourceText: "   ",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe("VALIDATION_ERROR");
+  });
+
+  it("rejects creationMode AI_GENERATED (default) with a non-blank sourceText as a 400 VALIDATION_ERROR (final review fix 1)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "AI_GENERATED with stray sourceText project",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        sourceText: "Once upon a time...",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe("VALIDATION_ERROR");
+  });
+
+  it("creates a project with creationMode ADAPTATION and a real sourceText (regression guard, final review fix 1)", async () => {
+    mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
+
+    const req = new NextRequest("http://localhost/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Adaptation with real sourceText project",
+        layout: "LANDSCAPE",
+        style: "2D cartoon",
+        creationMode: "ADAPTATION",
+        sourceText: "Once upon a time, in a village by the river...",
+        targetSeconds: 30,
+        genre: "folk tale",
+        audience: "kids",
+        brief: "A test brief",
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await createProject(req);
+    expect(res.status).toBe(201);
+    const body = await res.json();
+
+    try {
+      const row = await prisma.project.findUniqueOrThrow({ where: { id: body.project.id } });
+      expect(row.creationMode).toBe("ADAPTATION");
+      expect(row.sourceText).toBe("Once upon a time, in a village by the river...");
+    } finally {
+      await prisma.project.deleteMany({ where: { id: body.project.id } });
+    }
+  });
+
   it("rejects POST /api/projects with an out-of-catalog language as a 400 VALIDATION_ERROR (Task 2)", async () => {
     mockAuth.mockResolvedValue({ user: { id: userId, role: "USER" } } as never);
 
