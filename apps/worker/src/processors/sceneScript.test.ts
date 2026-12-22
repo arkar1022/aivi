@@ -7,7 +7,7 @@ import type { ProviderContext } from "@storyreel/core";
 import { prisma } from "@storyreel/db";
 import { createConnection } from "../queues";
 import { RedisPublisher, projectEventsChannel } from "../lib/redisPubSub";
-import { sceneScriptPayloadSchema, processSceneScript } from "./sceneScript";
+import { sceneScriptPayloadSchema, processSceneScript, buildSystemPrompt } from "./sceneScript";
 
 /**
  * Bug fix: these tests asserted the exact JobEvent message sequence, which
@@ -856,6 +856,205 @@ describe("story queue worker (sceneScript) duration budget", () => {
     async () => {
       const events = await runProject(64);
       expect(nonProgressMessages(events)).toEqual(["RUNNING", "SUCCEEDED"]);
+    },
+    15_000,
+  );
+});
+
+/**
+ * Task 3: ADAPTATION-mode system prompt (Change step -- buildSystemPrompt
+ * branches on creationMode). Pure function, no DB/Redis needed.
+ */
+describe("buildSystemPrompt ADAPTATION mode", () => {
+  const base = {
+    fromIndex: 1,
+    toIndex: 3,
+    sceneCount: 3,
+    sceneSeconds: 8,
+    targetSeconds: 24,
+    secondsUsedSoFar: 0,
+    remainingSeconds: 24,
+    remainingScenes: 3,
+    languageName: "English",
+    languageCode: "en-US",
+    scriptStyle: null,
+    storytellingV2: false,
+    voSyllablesPerSec: 4,
+    voUnitName: "syllables",
+  };
+
+  it("instructs verbatim-span source-text coverage and omits the ±5%-of-targetSeconds hard constraint", () => {
+    const prompt = buildSystemPrompt({ ...base, creationMode: "ADAPTATION" });
+    expect(prompt).toContain("exact, contiguous span");
+    expect(prompt).toContain("source_text_remaining");
+    expect(prompt).toContain("with no gaps and no\n   omission of any of its narrative content");
+    expect(prompt).not.toContain("must stay within ±5% of");
+  });
+
+  it("keeps the original invented-narration rule 3 and the ±5% hard constraint for AI_GENERATED", () => {
+    const prompt = buildSystemPrompt({ ...base, creationMode: "AI_GENERATED" });
+    expect(prompt).toContain("must stay within ±5% of");
+    expect(prompt).not.toContain("exact, contiguous span");
+  });
+});
+
+describe("story queue worker (sceneScript) ADAPTATION speaker_slug persistence", () => {
+  const connection = createConnection(REDIS_URL);
+  const ADAPTATION_SPEAKER_QUEUE_NAME = `scene-script-adaptation-speaker-test-${randomUUID()}`;
+  let queue: Queue;
+  let queueEvents: QueueEvents;
+  let worker: Worker;
+
+  beforeAll(async () => {
+    queue = new Queue(ADAPTATION_SPEAKER_QUEUE_NAME, { connection });
+    queueEvents = new QueueEvents(ADAPTATION_SPEAKER_QUEUE_NAME, { connection: createConnection(REDIS_URL) });
+    await queueEvents.waitUntilReady();
+  });
+
+  afterAll(async () => {
+    await worker?.close();
+    await queueEvents.close();
+    await queue.obliterate({ force: true }).catch(() => {});
+    await queue.close();
+    connection.disconnect();
+  });
+
+  it(
+    "persists a mocked scene_batch response's non-null speaker_slug to Scene.speakerSlug under ADAPTATION mode, not just 'mixed' tone",
+    async () => {
+      const userId = randomUUID();
+      const projectId = randomUUID();
+      const jobId = randomUUID();
+      const characterSlug = "c1";
+
+      await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
+      await prisma.project.create({
+        data: {
+          id: projectId,
+          userId,
+          title: "ADAPTATION speaker slug test project",
+          status: "STORY_READY",
+          layout: "LANDSCAPE",
+          style: "2D cartoon",
+          // 10s / 5s-per-scene = 2 scenes -> one chunk.
+          targetSeconds: 10,
+          genre: "folk tale",
+          audience: "kids",
+          brief: "A grandmother teaches her grandchild an old folk tale.",
+          language: "en-US",
+          // tone deliberately NOT "mixed" -- ADAPTATION mode alone must be
+          // enough for speaker_slug to survive persistence (Task 3's Rule 9
+          // extension, apps/worker/src/processors/sceneScript.ts).
+          tone: "documentary",
+          creationMode: "ADAPTATION",
+          sourceText: "A narrator sets the scene. \"I remember that day clearly,\" said the lead character.",
+        },
+      });
+      await prisma.character.create({
+        data: {
+          id: randomUUID(),
+          projectId,
+          slug: characterSlug,
+          name: "Lead",
+          nameEn: "Lead Character",
+          role: "protagonist",
+          description: "The story's main character.",
+          personality: "brave and curious",
+          imagePrompt: "Full body character reference sheet.",
+          visualAnchor: "A friendly character, simple silhouette.",
+          referenceImageIds: [],
+          order: 0,
+        },
+      });
+      await prisma.job.create({
+        data: {
+          id: jobId,
+          projectId,
+          type: "SCENE_SCRIPT",
+          status: "QUEUED",
+          maxAttempts: 3,
+          idempotencyKey: `test-${jobId}`,
+        },
+      });
+
+      const publisherConnection = connection.duplicate();
+      const publisher = new RedisPublisher(publisherConnection);
+      const llm = new RecordingMockLLMProvider();
+      // Scene 2's source span attributes its line to the known character
+      // (a quoted line in Project.sourceText above) -- ADAPTATION mode must
+      // set speaker_slug for it, same as "mixed" tone does today.
+      llm.queueResult({
+        scenes: [
+          {
+            index: 1,
+            act: 1,
+            duration_sec: 5,
+            sub_clips: [{ order: 1, duration_sec: 5, image_source: "scene_image", image_prompt: null, motion_prompt: "Scene 1: gentle camera motion.", camera: "static" }],
+            characters: [characterSlug],
+            speaker_slug: null,
+            objects: [],
+            setting_slug: null,
+            voiceover: "A narrator sets the scene.",
+            image_prompt: "Scene 1: a clean establishing shot in the project style.",
+            shot_type: "wide",
+            mood: "calm",
+            sfx_hint: null,
+            on_screen_text: null,
+            continuity_note: null,
+          },
+          {
+            index: 2,
+            act: 1,
+            duration_sec: 5,
+            sub_clips: [{ order: 1, duration_sec: 5, image_source: "scene_image", image_prompt: null, motion_prompt: "Scene 2: gentle camera motion.", camera: "static" }],
+            characters: [characterSlug],
+            speaker_slug: characterSlug,
+            objects: [],
+            setting_slug: null,
+            voiceover: "I remember that day clearly.",
+            image_prompt: "Scene 2: a clean establishing shot in the project style.",
+            shot_type: "wide",
+            mood: "calm",
+            sfx_hint: null,
+            on_screen_text: null,
+            continuity_note: null,
+          },
+        ],
+      });
+
+      worker = new Worker(
+        ADAPTATION_SPEAKER_QUEUE_NAME,
+        async (job) => {
+          const payload = sceneScriptPayloadSchema.parse(job.data);
+          return processSceneScript(payload, { prisma, llm, publisher });
+        },
+        { connection },
+      );
+
+      try {
+        const job = await queue.add("story-job", { jobId, projectId });
+        await job.waitUntilFinished(queueEvents, 10_000);
+
+        const scene1 = await prisma.scene.findUnique({ where: { projectId_index: { projectId, index: 1 } } });
+        expect(scene1?.speakerSlug).toBeNull();
+
+        const scene2 = await prisma.scene.findUnique({ where: { projectId_index: { projectId, index: 2 } } });
+        expect(scene2?.speakerSlug).toBe(characterSlug);
+
+        // ADAPTATION mode's system prompt carries the verbatim-span rule,
+        // not the "mixed" narration addendum (tone is "documentary" here).
+        expect(llm.requests[0]?.system).toContain("exact, contiguous span");
+        expect(llm.requests[0]?.system).not.toContain("MIXED VOICE-OVER");
+      } finally {
+        await worker.close();
+        publisherConnection.disconnect();
+        await prisma.scene.deleteMany({ where: { projectId } });
+        await prisma.character.deleteMany({ where: { projectId } });
+        await prisma.jobEvent.deleteMany({ where: { jobId } });
+        await prisma.job.deleteMany({ where: { id: jobId } });
+        await prisma.project.deleteMany({ where: { id: projectId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+      }
     },
     15_000,
   );
