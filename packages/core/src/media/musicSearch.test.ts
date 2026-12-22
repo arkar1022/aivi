@@ -44,6 +44,64 @@ describe("searchTrack", () => {
     });
   });
 
+  it("returns the matched metadata for a qualifying CC0 result", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          response: {
+            docs: [
+              {
+                identifier: "cc0-track",
+                title: "CC0 Track",
+                creator: "Jane Doe",
+                licenseurl: "https://creativecommons.org/publicdomain/zero/1.0/",
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    const result = await searchTrack("calm ambient");
+
+    expect(result).toEqual({
+      identifier: "cc0-track",
+      title: "CC0 Track",
+      artist: "Jane Doe",
+      licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
+    });
+  });
+
+  it("returns the matched metadata for a qualifying CC-BY-SA result", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          response: {
+            docs: [
+              {
+                identifier: "by-sa-track",
+                title: "By SA Track",
+                creator: "Jane Doe",
+                licenseurl: "https://creativecommons.org/licenses/by-sa/4.0/",
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    const result = await searchTrack("calm ambient");
+
+    expect(result).toEqual({
+      identifier: "by-sa-track",
+      title: "By SA Track",
+      artist: "Jane Doe",
+      licenseUrl: "https://creativecommons.org/licenses/by-sa/4.0/",
+    });
+  });
+
   it("returns null when every result is by-nc (or nd) licensed", async () => {
     vi.stubGlobal(
       "fetch",
@@ -62,6 +120,36 @@ describe("searchTrack", () => {
                 title: "No Derivatives Track",
                 creator: "Ann Poe",
                 licenseurl: "https://creativecommons.org/licenses/by-nd/4.0/",
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    const result = await searchTrack("calm ambient");
+
+    expect(result).toBeNull();
+  });
+
+  it("returns null when the only result has an unrecognized or malformed license-URL shape", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          response: {
+            docs: [
+              {
+                identifier: "not-a-license-track",
+                title: "Not A License Track",
+                creator: "John Roe",
+                licenseurl: "https://example.com/not-a-license",
+              },
+              {
+                identifier: "weird-slug-track",
+                title: "Weird Slug Track",
+                creator: "Ann Poe",
+                licenseurl: "https://creativecommons.org/licenses/weird-unknown-slug/1.0/",
               },
             ],
           },

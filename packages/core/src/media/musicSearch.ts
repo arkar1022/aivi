@@ -4,9 +4,9 @@
 // License filter: archive.org's `licenseurl` field names the exact CC
 // license (e.g. ".../by-nc-sa/4.0/", ".../publicdomain/zero/1.0/"). We only
 // want licenses that permit commercial reuse without attribution-share-alike
-// derivative restrictions that would block adapting the track, so we reject
-// any `licenseurl` containing `by-nc` (non-commercial) or `/nd` (no
-// derivatives) and accept the rest (CC0, CC-BY, CC-BY-SA).
+// derivative restrictions that would block adapting the track, so we
+// explicitly allow CC0, CC-BY and CC-BY-SA and reject everything else,
+// including any unrecognized or malformed license-URL shape.
 
 const SEARCH_URL = "https://archive.org/advancedsearch.php";
 const METADATA_URL = "https://archive.org/metadata";
@@ -41,15 +41,17 @@ interface MetadataResponse {
   files?: MetadataFile[];
 }
 
-// CC license URLs are shaped `.../licenses/<slug>/<version>/`, where <slug>
-// is a hyphen-joined set of tokens (e.g. "by", "by-sa", "by-nc-nd"). We
-// reject any slug containing the "nc" (non-commercial) or "nd" (no
-// derivatives) token.
+// Only three in-scope categories qualify: CC-BY (`/licenses/by/`), CC-BY-SA
+// (`/licenses/by-sa/`) and CC0 (`/publicdomain/zero/`). This is an allowlist,
+// not an nc/nd denylist: any other `/licenses/<slug>/` shape (e.g. by-nc-sa,
+// by-nd) and any URL that is neither a `/licenses/` nor a `/publicdomain/zero/`
+// URL fails closed (returns false), never fails open.
 function isQualifyingLicense(licenseUrl: string | undefined): licenseUrl is string {
   if (!licenseUrl) return false;
   const lower = licenseUrl.toLowerCase();
-  const slugTokens = lower.split("/licenses/")[1]?.split("/")[0]?.split("-") ?? [];
-  return !slugTokens.includes("nc") && !slugTokens.includes("nd");
+  if (lower.includes("/publicdomain/zero/")) return true;
+  const slug = lower.split("/licenses/")[1]?.split("/")[0];
+  return slug === "by" || slug === "by-sa";
 }
 
 function firstCreator(creator: string | string[] | undefined): string {
