@@ -479,3 +479,195 @@ describe("story queue worker (storyPlan)", () => {
     }
   }, 15_000);
 });
+
+/**
+ * Spec (docs/rolepod/specs/adapt-a-story-core-2026-12-21.md line 37): a
+ * project created with `creationMode: ADAPTATION` and a pasted multi-
+ * paragraph story must produce `Character`/`StoryObject` rows covering every
+ * named character and every object mentioned 2+ times in the source text,
+ * with none missing. Unlike `buildSystemPrompt`'s ADAPTATION tests above
+ * (which only assert the extraction instruction's prompt TEXT), this test
+ * runs `processStoryPlan()` end-to-end against a queued fixture `StoryPlan`
+ * LLM response naming every character/object the fixture source text
+ * contains, and asserts the persisted rows actually cover all of them. Own
+ * project/job/queue, same integration pattern as the describe blocks above.
+ */
+describe("story queue worker (storyPlan) ADAPTATION character/object extraction fixture", () => {
+  const connection = createConnection(REDIS_URL);
+  const ADAPTATION_QUEUE_NAME = `story-plan-adaptation-test-${randomUUID()}`;
+  let queue: Queue;
+  let queueEvents: QueueEvents;
+  let worker: Worker;
+
+  beforeAll(async () => {
+    queue = new Queue(ADAPTATION_QUEUE_NAME, { connection });
+    queueEvents = new QueueEvents(ADAPTATION_QUEUE_NAME, { connection: createConnection(REDIS_URL) });
+    await queueEvents.waitUntilReady();
+  });
+
+  afterAll(async () => {
+    await worker?.close();
+    await queueEvents.close();
+    await queue.obliterate({ force: true }).catch(() => {});
+    await queue.close();
+    connection.disconnect();
+  });
+
+  it(
+    "persists a Character row for every named character (Mya, Ko Lin, Hla Hla) and a StoryObject row for every object mentioned 2+ times (brass lantern, wooden boat) in a multi-paragraph ADAPTATION source story, with none missing",
+    async () => {
+      const userId = randomUUID();
+      const projectId = randomUUID();
+      const jobId = randomUUID();
+
+      // Multi-paragraph fixture story: 3 named characters (Mya, Ko Lin, Hla
+      // Hla) and 2 recurring objects, each named 2+ times (the brass
+      // lantern, the wooden boat).
+      const sourceText = `Mya walked through the old river market at dawn with her brother Ko Lin,
+carrying her grandmother's brass lantern to light the stalls still in shadow.
+
+Ko Lin's friend Hla Hla was waiting by the dock, standing beside the family's
+wooden boat that had carried three generations of fishermen.
+
+That evening, Mya hung the brass lantern on the wooden boat's bow, and the
+three of them rowed home together under the stars.`;
+
+      await prisma.user.create({ data: { id: userId, email: `${userId}@example.test` } });
+      await prisma.project.create({
+        data: {
+          id: projectId,
+          userId,
+          title: "ADAPTATION extraction fixture test project",
+          status: "DRAFT",
+          layout: "LANDSCAPE",
+          style: "2D cartoon",
+          targetSeconds: 60,
+          genre: "folk tale",
+          audience: "kids",
+          brief: "Adapt this story verbatim.",
+          creationMode: "ADAPTATION",
+          sourceText,
+        },
+      });
+      await prisma.job.create({
+        data: {
+          id: jobId,
+          projectId,
+          type: "STORY_PLAN",
+          status: "QUEUED",
+          maxAttempts: 3,
+          idempotencyKey: `test-${jobId}`,
+        },
+      });
+
+      const publisherConnection = connection.duplicate();
+      const publisher = new RedisPublisher(publisherConnection);
+      const llm = new MockLLMProvider();
+      const moderation = new MockModerationProvider();
+
+      // Queued ahead of processStoryPlan's own fixture queueResult call, so
+      // the mock's FIFO resultQueue serves this one first -- names every
+      // character and recurring object the fixture source text above
+      // contains, standing in for the real extraction LLM call.
+      llm.queueResult({
+        title: "မြစ်ဘေး စျေးရပ်ကွက်",
+        title_en: "By the River Market",
+        logline: "Three friends share a lantern-lit evening by the river.",
+        synopsis: "A family story of Mya, Ko Lin and Hla Hla by the river market.",
+        style_block: "2D cartoon, consistent palette and lighting, warm mood.",
+        characters: [
+          {
+            slug: "c1",
+            name: "မျှာ",
+            name_en: "Mya",
+            role: "protagonist",
+            description: "A girl who carries her grandmother's lantern through the market.",
+            personality: "brave and curious",
+            visual_anchor: "A kids-friendly Burmese girl, simple silhouette, bright longyi.",
+            image_prompt: "Full body character reference sheet, front-facing neutral pose.",
+            reference_image_ids: [],
+            voice_hint: null,
+          },
+          {
+            slug: "c2",
+            name: "ကိုလင်း",
+            name_en: "Ko Lin",
+            role: "supporting",
+            description: "Mya's brother, who walks with her to the market.",
+            personality: "loyal and steady",
+            visual_anchor: "A kids-friendly Burmese boy, simple silhouette, bright clothing.",
+            image_prompt: "Full body character reference sheet, front-facing neutral pose.",
+            reference_image_ids: [],
+            voice_hint: null,
+          },
+          {
+            slug: "c3",
+            name: "လှလှ",
+            name_en: "Hla Hla",
+            role: "supporting",
+            description: "Ko Lin's friend, waiting by the dock with the family's boat.",
+            personality: "cheerful and patient",
+            visual_anchor: "A kids-friendly Burmese girl, simple silhouette, patterned clothing.",
+            image_prompt: "Full body character reference sheet, front-facing neutral pose.",
+            reference_image_ids: [],
+            voice_hint: null,
+          },
+        ],
+        objects: [
+          {
+            slug: "o1",
+            name: "ကြေးနီ မီးအိမ်",
+            name_en: "Brass lantern",
+            kind: "prop",
+            description: "The grandmother's brass lantern, carried through the market and hung on the boat.",
+            visual_anchor: "Weathered brass lantern with a warm glow, consistent across every scene.",
+            image_prompt: "Object reference sheet of a weathered brass lantern, plain background.",
+            reference_image_ids: [],
+          },
+          {
+            slug: "o2",
+            name: "သစ်သား လှေ",
+            name_en: "Wooden boat",
+            kind: "vehicle",
+            description: "The family's wooden boat, used by three generations of fishermen.",
+            visual_anchor: "Weathered wooden rowboat, faded paint, consistent across every scene.",
+            image_prompt: "Object reference sheet of a weathered wooden rowboat, plain background.",
+            reference_image_ids: [],
+          },
+        ],
+        settings: [{ slug: "s1", name: "River market", description_en: "A riverside market at dawn." }],
+        acts: [{ act: 1, title: "Act 1", summary: "The whole story.", scene_start: 1, scene_end: 8 }],
+      });
+
+      worker = new Worker(
+        ADAPTATION_QUEUE_NAME,
+        async (job) => {
+          const payload = storyPlanPayloadSchema.parse(job.data);
+          return processStoryPlan(payload, { prisma, llm, publisher, moderation });
+        },
+        { connection },
+      );
+
+      try {
+        const job = await queue.add("story-job", { jobId, projectId });
+        await job.waitUntilFinished(queueEvents, 10_000);
+
+        const characters = await prisma.character.findMany({ where: { projectId }, orderBy: { order: "asc" } });
+        expect(characters.map((c) => c.nameEn)).toEqual(["Mya", "Ko Lin", "Hla Hla"]);
+
+        const objects = await prisma.storyObject.findMany({ where: { projectId }, orderBy: { order: "asc" } });
+        expect(objects.map((o) => o.nameEn)).toEqual(["Brass lantern", "Wooden boat"]);
+      } finally {
+        await worker.close();
+        publisherConnection.disconnect();
+        await prisma.character.deleteMany({ where: { projectId } });
+        await prisma.storyObject.deleteMany({ where: { projectId } });
+        await prisma.jobEvent.deleteMany({ where: { jobId } });
+        await prisma.job.deleteMany({ where: { id: jobId } });
+        await prisma.project.deleteMany({ where: { id: projectId } });
+        await prisma.user.deleteMany({ where: { id: userId } });
+      }
+    },
+    15_000,
+  );
+});
