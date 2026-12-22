@@ -10,7 +10,8 @@ import { LANGUAGE_CATALOG } from "@storyreel/core/src/schemas/languageVoice";
  * `/projects/new` setup wizard form (ARCHITECTURE.md §4.1, §4.3, §11).
  * A plain controlled form (no form-library dependency) for every
  * `createProjectInputSchema` field (apps/web/src/app/api/projects/route.ts):
- * required — title, layout, style, targetSeconds, genre, audience, brief;
+ * required — title, layout, creationMode, styleMode, style, targetSeconds,
+ * genre, audience, brief; `sourceText` required only in ADAPTATION mode;
  * optional, collapsed under "Advanced" — stylePreset, tone, characterNotes,
  * language, voiceId, speechRate, budgetCapUsd.
  *
@@ -31,10 +32,24 @@ import { LANGUAGE_CATALOG } from "@storyreel/core/src/schemas/languageVoice";
 const LAYOUTS = ["LANDSCAPE", "PORTRAIT", "SQUARE"] as const;
 const UPLOAD_TAGS = ["CHARACTER", "STYLE"] as const;
 type UploadTag = (typeof UPLOAD_TAGS)[number];
+const CREATION_MODES = ["AI_GENERATED", "ADAPTATION"] as const;
+const CREATION_MODE_LABELS: Record<(typeof CREATION_MODES)[number], string> = {
+  AI_GENERATED: "Write an original story",
+  ADAPTATION: "Adapt a Story",
+};
+const STYLE_MODES = ["REALISTIC", "CARTOON", "CUSTOM"] as const;
+const STYLE_MODE_LABELS: Record<(typeof STYLE_MODES)[number], string> = {
+  REALISTIC: "Realistic",
+  CARTOON: "Cartoon",
+  CUSTOM: "Custom",
+};
 
 interface RequiredFields {
   title: string;
   layout: (typeof LAYOUTS)[number];
+  creationMode: (typeof CREATION_MODES)[number];
+  sourceText: string;
+  styleMode: (typeof STYLE_MODES)[number];
   style: string;
   targetSeconds: string;
   genre: string;
@@ -58,6 +73,9 @@ interface AdvancedFields {
 const initialRequired: RequiredFields = {
   title: "",
   layout: "LANDSCAPE",
+  creationMode: "AI_GENERATED",
+  sourceText: "",
+  styleMode: "REALISTIC",
   style: "",
   targetSeconds: "60",
   genre: "",
@@ -106,7 +124,11 @@ export function NewProjectForm() {
       const body: Record<string, unknown> = {
         title: fields.title,
         layout: fields.layout,
-        style: fields.style,
+        creationMode: fields.creationMode,
+        styleMode: fields.styleMode,
+        // CUSTOM sends the free-text style; REALISTIC/CARTOON leave it
+        // empty so `POST /api/projects` seeds it server-side (Task 1).
+        style: fields.styleMode === "CUSTOM" ? fields.style : "",
         targetSeconds: Number(fields.targetSeconds),
         genre: fields.genre,
         audience: fields.audience,
@@ -115,6 +137,7 @@ export function NewProjectForm() {
         language: fields.language,
         voiceId: fields.voiceId,
       };
+      if (fields.creationMode === "ADAPTATION") body.sourceText = fields.sourceText;
       if (advanced.stylePreset) body.stylePreset = advanced.stylePreset;
       if (advanced.characterNotes) body.characterNotes = advanced.characterNotes;
       // Always sent, including the untouched default (0) -- the slider
@@ -254,6 +277,20 @@ export function NewProjectForm() {
     <form className="project-form" onSubmit={handleCreate}>
       {error && <p className="form-error" role="alert">{error}</p>}
 
+      <label className="field field-wide">
+        Creation mode
+        <select
+          value={fields.creationMode}
+          onChange={(e) => updateField("creationMode", e.target.value as RequiredFields["creationMode"])}
+        >
+          {CREATION_MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {CREATION_MODE_LABELS[mode]}
+            </option>
+          ))}
+        </select>
+      </label>
+
       <label className="field">
         Title
         <input
@@ -275,14 +312,30 @@ export function NewProjectForm() {
       </label>
 
       <label className="field">
-        Style
-        <input
-          required
-          placeholder="e.g. warm watercolor storybook"
-          value={fields.style}
-          onChange={(e) => updateField("style", e.target.value)}
-        />
+        Style mode
+        <select
+          value={fields.styleMode}
+          onChange={(e) => updateField("styleMode", e.target.value as RequiredFields["styleMode"])}
+        >
+          {STYLE_MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {STYLE_MODE_LABELS[mode]}
+            </option>
+          ))}
+        </select>
       </label>
+
+      {fields.styleMode === "CUSTOM" && (
+        <label className="field">
+          Style
+          <input
+            required
+            placeholder="e.g. warm watercolor storybook"
+            value={fields.style}
+            onChange={(e) => updateField("style", e.target.value)}
+          />
+        </label>
+      )}
 
       <label className="field">
         Target length (seconds)
@@ -362,11 +415,26 @@ export function NewProjectForm() {
         )}
       </label>
 
+      {fields.creationMode === "ADAPTATION" && (
+        <label className="field field-wide">
+          Paste your story text
+          <textarea
+            required
+            value={fields.sourceText}
+            onChange={(e) => updateField("sourceText", e.target.value)}
+          />
+        </label>
+      )}
+
       <label className="field field-wide">
         Brief
         <textarea
           required
-          placeholder="Describe what happens in your video, the feeling you want, and how it should end. A few sentences is enough."
+          placeholder={
+            fields.creationMode === "ADAPTATION"
+              ? "A short genre/tone note for the adaptation (e.g. 'keep it whimsical, aimed at kids')."
+              : "Describe what happens in your video, the feeling you want, and how it should end. A few sentences is enough."
+          }
           value={fields.brief}
           onChange={(e) => updateField("brief", e.target.value)}
         />
