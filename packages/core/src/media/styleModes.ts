@@ -8,10 +8,13 @@
  */
 export const styleModes = {
   REALISTIC:
-    "Photorealistic cinematic style: natural lighting, lifelike textures, a grounded color " +
-    "palette, shallow depth of field and subtle film grain. Mood is believable and " +
-    "restrained, like a live-action drama, so every character and scene reads as the same " +
-    "real-world film.",
+    "Photorealistic live-action cinematography: shot on a real camera, like a still from a " +
+    "live-action movie or a real photograph of real human beings -- natural skin texture and " +
+    "pores, real hair strands, natural lighting, lifelike fabric and material textures, a " +
+    "grounded color palette, shallow depth of field and subtle film grain. Mood is believable " +
+    "and restrained, like a live-action drama. Absolutely NOT a cartoon, NOT an illustration, " +
+    "NOT anime, NOT a 3D render, NOT a painting, NOT stylized or cel-shaded -- every character " +
+    "and scene must read as a real photograph of the same real-world film.",
   CARTOON:
     "2D storybook cartoon style: bold clean outlines, flat cel-shaded colors, simplified " +
     "expressive shapes and a bright warm palette. Mood is playful and gentle, like a " +

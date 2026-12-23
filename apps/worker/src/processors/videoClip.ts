@@ -183,9 +183,16 @@ export const DEFAULT_NEGATIVE_PROMPT =
  * `styleShort` is `Project.style` (the short style field, e.g. "2D
  * cartoon") -- distinct from `sceneImage.ts`'s `styleBlock` (the long
  * `story.style_block` paragraph), since §8 names it "style_short".
+ *
+ * §8's template ends `${style_short} animation`, written when every
+ * project was an animated story. Adapt-a-Story's REALISTIC mode seeds
+ * `styleShort` with a live-action/photographic description (styleModes.ts),
+ * so hardcoding "animation" after it told the video provider to animate a
+ * style block that explicitly asked for the opposite. `styleNoun` lets the
+ * caller supply the right closing word per `Project.styleMode` instead.
  */
-function buildMotionPrompt(motionPrompt: string, camera: string | null | undefined, styleShort: string): string {
-  return `${motionPrompt} Camera: ${cameraPhrase(camera)}. Smooth, subtle, natural motion, consistent character appearance, ${styleShort} animation.`;
+function buildMotionPrompt(motionPrompt: string, camera: string | null | undefined, styleShort: string, styleNoun: string): string {
+  return `${motionPrompt} Camera: ${cameraPhrase(camera)}. Smooth, subtle, natural motion, consistent character appearance, ${styleShort} ${styleNoun}.`;
 }
 
 /** §8's documented default `steps` (4, "Lightning" build). */
@@ -327,6 +334,7 @@ export async function processVideoClip(
     }
 
     const styleShort = project.style;
+    const styleNoun = project.styleMode === "CARTOON" ? "animation" : "live-action footage";
     // Spec Desired behavior §2: Muse is called "with the scene's
     // imagePrompt text, the project's locked character/object reference
     // images, and the motionPrompt" -- `buildMotionPrompt` needs no image,
@@ -334,8 +342,8 @@ export async function processVideoClip(
     // folded in here too, appended to the scene-description text Muse uses
     // in place of a source image.
     const prompt = isMuseDirect
-      ? `${subClip.imagePrompt ?? scene.imagePrompt} ${buildMotionPrompt(subClip.motionPrompt, subClip.camera, styleShort)}`
-      : buildMotionPrompt(subClip.motionPrompt, subClip.camera, styleShort);
+      ? `${subClip.imagePrompt ?? scene.imagePrompt} ${buildMotionPrompt(subClip.motionPrompt, subClip.camera, styleShort, styleNoun)}`
+      : buildMotionPrompt(subClip.motionPrompt, subClip.camera, styleShort, styleNoun);
     const negativePrompt = DEFAULT_NEGATIVE_PROMPT;
 
     // Camera and image selection affect output, so both belong in the hash
