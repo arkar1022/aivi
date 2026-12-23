@@ -7,7 +7,7 @@ import { MockLLMProvider, callWithRepair, edlSchema } from "@storyreel/core";
 // sceneImage.ts's `runWithProviders` import: `searchTrack`/`downloadTrack`
 // aren't re-exported from `@storyreel/core`'s package root yet, and adding
 // that export is outside this task's Files allowed.
-import { downloadTrack, searchTrack } from "@storyreel/core/src/media/musicSearch";
+import { downloadTrack, searchTrackCandidates } from "@storyreel/core/src/media/musicSearch";
 import { createS3Client, putObject } from "../lib/s3";
 import { logger } from "../lib/logger";
 import { safeAppendJobEvent, updateJobStatus } from "../lib/jobEvents";
@@ -285,20 +285,38 @@ async function runMusicCue(payload: MusicCuePayload, deps: MusicCueDeps): Promis
     // must never abort the others or fail the job (spec's Goal: graceful
     // no-match).
     try {
-      const match = await searchTrack(cue.mood_genre);
-      if (!match) {
+      // archive.org's CC-licensed catalog is dominated by non-music items
+      // (3D models, gameplay videos, text/art collections) that still
+      // coincidentally match a mood keyword and license filter -- the
+      // default candidate pool (5) can genuinely come up empty of real
+      // audio for every cue in one run (observed live). A larger pool
+      // meaningfully raises the odds at least one candidate is playable.
+      const candidates = await searchTrackCandidates(cue.mood_genre, 20);
+      if (candidates.length === 0) {
         logger.warn({ projectId, moodGenre: cue.mood_genre }, "no archive.org match for music cue; skipping");
         continue;
       }
 
-      let trackBytes: Buffer;
-      try {
-        trackBytes = await downloadTrack(match.identifier);
-      } catch (err) {
-        logger.warn(
-          { projectId, identifier: match.identifier, err },
-          "archive.org download failed for music cue match; skipping",
-        );
+      // A qualifying license and a keyword hit don't guarantee the item is
+      // actually audio (archive.org hosts every media type) -- try each
+      // candidate in order until one really downloads, instead of giving up
+      // on the whole cue after the first non-audio hit.
+      let match: (typeof candidates)[number] | undefined;
+      let trackBytes: Buffer | undefined;
+      for (const candidate of candidates) {
+        try {
+          trackBytes = await downloadTrack(candidate.identifier);
+          match = candidate;
+          break;
+        } catch (err) {
+          logger.warn(
+            { projectId, identifier: candidate.identifier, err },
+            "archive.org download failed for music cue candidate; trying next",
+          );
+        }
+      }
+      if (!match || !trackBytes) {
+        logger.warn({ projectId, moodGenre: cue.mood_genre }, "no candidate for music cue downloaded as audio; skipping");
         continue;
       }
 

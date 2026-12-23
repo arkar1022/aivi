@@ -123,8 +123,10 @@ export default async function CharactersPage({ params }: { params: Promise<{ id:
   }));
 
   return (
-    <main>
-      <h1>Character board</h1>
+    <main className="page-container">
+      <div className="page-heading">
+        <h1>Character board</h1>
+      </div>
       <CharacterBoard
         projectId={projectId}
         initialCharacters={initialCharacters}

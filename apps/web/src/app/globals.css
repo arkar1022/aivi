@@ -62,6 +62,14 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .button:disabled { cursor: wait; opacity: .65; transform: none; }
 .app-content { min-height: calc(100vh - 76px); }
 
+.step-nav { display: flex; flex-wrap: wrap; gap: 6px; width: min(100% - 40px, 1050px); margin: 0 auto; padding: 18px 0 0; }
+.step-nav-item { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; color: var(--muted); font-size: 14px; font-weight: 650; text-decoration: none; }
+.step-nav-item:hover { color: var(--ink); background: #f0f6f2; }
+.step-nav-item-current { color: var(--green-dark); background: var(--mint); }
+.step-nav-number { display: grid; width: 20px; height: 20px; place-items: center; border-radius: 999px; background: var(--line); color: var(--ink); font-size: 11px; font-weight: 700; }
+.step-nav-item-current .step-nav-number { background: var(--green); color: white; }
+main.editor-page { margin-top: 0; }
+
 .page-container { width: min(100% - 40px, 1050px); margin: 0 auto; padding: 54px 0 90px; }
 .page-heading { max-width: 690px; margin-bottom: 30px; }
 .eyebrow { margin: 0 0 10px; color: var(--green); font-size: 12px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }

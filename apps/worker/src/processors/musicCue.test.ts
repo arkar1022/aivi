@@ -12,11 +12,11 @@ process.env.S3_ACCESS_KEY ??= "storyreel";
 process.env.S3_SECRET_KEY ??= "storyreel123";
 
 vi.mock("@storyreel/core/src/media/musicSearch", () => ({
-  searchTrack: vi.fn(),
+  searchTrackCandidates: vi.fn(),
   downloadTrack: vi.fn(),
 }));
-const { searchTrack, downloadTrack } = await import("@storyreel/core/src/media/musicSearch");
-const mockSearchTrack = vi.mocked(searchTrack);
+const { searchTrackCandidates, downloadTrack } = await import("@storyreel/core/src/media/musicSearch");
+const mockSearchTrackCandidates = vi.mocked(searchTrackCandidates);
 const mockDownloadTrack = vi.mocked(downloadTrack);
 
 /**
@@ -179,12 +179,14 @@ describe("processMusicCue - search/download/persist", () => {
   it("a cue with a search+download match creates one MUSIC Asset and pushes one EdlMusicClip", async () => {
     await createFixtureProject();
 
-    mockSearchTrack.mockReset().mockResolvedValueOnce({
-      identifier: "calm-ambient-track",
-      title: "Calm Ambient",
-      artist: "Jane Composer",
-      licenseUrl: "https://creativecommons.org/licenses/by/4.0/",
-    });
+    mockSearchTrackCandidates.mockReset().mockResolvedValueOnce([
+      {
+        identifier: "calm-ambient-track",
+        title: "Calm Ambient",
+        artist: "Jane Composer",
+        licenseUrl: "https://creativecommons.org/licenses/by/4.0/",
+      },
+    ]);
     mockDownloadTrack.mockReset().mockResolvedValueOnce(Buffer.from("fake-mp3-bytes"));
 
     const llm = new MockLLMProvider();
@@ -213,7 +215,7 @@ describe("processMusicCue - search/download/persist", () => {
   });
 
   it("a cue with no search match still succeeds the job, with tracks.music missing that cue's clip", async () => {
-    mockSearchTrack.mockReset().mockResolvedValueOnce(null);
+    mockSearchTrackCandidates.mockReset().mockResolvedValueOnce([]);
     mockDownloadTrack.mockReset();
 
     const llm = new MockLLMProvider();

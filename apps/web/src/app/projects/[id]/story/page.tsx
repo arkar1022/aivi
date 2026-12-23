@@ -71,8 +71,7 @@ export default async function StoryPage({ params }: { params: Promise<{ id: stri
   const storyPlanJob = storyPlanJobs.find((job) => job.status === "QUEUED" || job.status === "RUNNING") ?? storyPlanJobs[0] ?? null;
 
   return (
-    <main>
-      <h1>Story review</h1>
+    <main className="page-container">
       <StoryReview
         projectId={projectId}
         initialStatus={project.status}

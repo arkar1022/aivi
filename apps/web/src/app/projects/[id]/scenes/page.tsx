@@ -243,7 +243,6 @@ export default async function ScenesPage({ params }: { params: Promise<{ id: str
   return (
     <main className="page-container">
       <div className="page-heading">
-        <p className="eyebrow">Step 3 of 3</p>
         <h1>Scenes review</h1>
         <p>Generate each scene's image, voiceover and motion, then move on to the editor.</p>
       </div>

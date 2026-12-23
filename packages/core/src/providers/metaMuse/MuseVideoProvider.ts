@@ -42,6 +42,18 @@ const DEFAULT_MODEL = "muse-video-2.0";
 const CREATE_PATH = "/videos";
 const POLL_INTERVAL_MS = 4_000;
 const POLL_TIMEOUT_MS = 20 * 60_000;
+// A server that accepts the TCP connection but never responds leaves a
+// bare `fetch(..., { signal })` hanging forever -- `ctx.signal` only fires
+// on an explicit job cancellation, not on a stalled request. Observed live
+// 2026-12-23: a video-generation call parked a worker concurrency slot for
+// 5+ minutes with zero progress. Each individual request gets its own
+// timeout on top of the caller's signal.
+const REQUEST_TIMEOUT_MS = 30_000;
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+
+function withTimeout(signal: AbortSignal, timeoutMs: number): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+}
 
 /**
  * Maps a non-2xx fetch `Response` to this project's normalised
@@ -87,7 +99,7 @@ function realClient(apiKey: string, apiBase: string): MuseVideoClient {
       method: "POST",
       headers: { ...headers, "content-type": "application/json" },
       body: JSON.stringify(input),
-      signal,
+      signal: withTimeout(signal, REQUEST_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw classifyHttpError(res.status);
@@ -98,7 +110,7 @@ function realClient(apiKey: string, apiBase: string): MuseVideoClient {
   async function pollUntilDone(id: string, signal: AbortSignal): Promise<MuseVideoJob> {
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     while (true) {
-      const res = await fetch(`${apiBase}${CREATE_PATH}/${id}`, { headers, signal });
+      const res = await fetch(`${apiBase}${CREATE_PATH}/${id}`, { headers, signal: withTimeout(signal, REQUEST_TIMEOUT_MS) });
       if (!res.ok) {
         throw classifyHttpError(res.status);
       }
@@ -120,7 +132,7 @@ function realClient(apiKey: string, apiBase: string): MuseVideoClient {
   }
 
   async function downloadContent(id: string, signal: AbortSignal): Promise<Buffer> {
-    const res = await fetch(`${apiBase}${CREATE_PATH}/${id}/content`, { headers, signal });
+    const res = await fetch(`${apiBase}${CREATE_PATH}/${id}/content`, { headers, signal: withTimeout(signal, DOWNLOAD_TIMEOUT_MS) });
     if (!res.ok) {
       throw new ProviderError("OUTPUT_INVALID", "Meta Muse video content download failed");
     }
