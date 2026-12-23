@@ -121,6 +121,7 @@ function providerDisplayName(provider: string | null): string | null {
     hf_space: "Hugging Face",
     fal: "fal.ai",
     replicate: "Replicate",
+    meta_muse: "Meta Muse",
     mock: "Mock (dev)",
   };
   return labels[name] ?? name;
@@ -928,9 +929,12 @@ export function SceneBoard({ projectId, initialStatus, initialScenes, allCharact
           >
             <option value="auto">Auto (free Cloudflare model first, OpenAI when character consistency needs it)</option>
             <option value="openai">Always OpenAI (consistent look across every image, no free tier)</option>
+            <option value="muse">Always Meta Muse (most photorealistic, best for real-human-photo likeness)</option>
           </select>
           <span className="field-hint">
             Applies to every image generated after this change — images already generated keep their original model.
+            Applies to character and object reference images too, not just scenes.
+            If Realistic mode still looks too illustrated, switch to Meta Muse.
           </span>
         </label>
       )}

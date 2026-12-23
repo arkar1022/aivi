@@ -37,6 +37,11 @@ export default async function CharactersPage({ params }: { params: Promise<{ id:
     notFound();
   }
 
+  const project = await prisma.project.findUniqueOrThrow({
+    where: { id: projectId },
+    select: { imageProvider: true, version: true },
+  });
+
   const characters = await prisma.character.findMany({
     where: { projectId },
     select: {
@@ -120,7 +125,13 @@ export default async function CharactersPage({ params }: { params: Promise<{ id:
   return (
     <main>
       <h1>Character board</h1>
-      <CharacterBoard projectId={projectId} initialCharacters={initialCharacters} initialObjects={initialObjects} />
+      <CharacterBoard
+        projectId={projectId}
+        initialCharacters={initialCharacters}
+        initialObjects={initialObjects}
+        initialImageProvider={project.imageProvider}
+        projectVersion={project.version}
+      />
     </main>
   );
 }

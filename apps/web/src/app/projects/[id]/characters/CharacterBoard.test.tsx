@@ -49,7 +49,7 @@ describe("CharacterBoard generation feedback", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<CharacterBoard projectId="project-1" initialCharacters={characters} initialObjects={[]} />);
+    render(<CharacterBoard projectId="project-1" initialCharacters={characters} initialObjects={[]} initialImageProvider="auto" projectVersion={0} />);
     fireEvent.click(screen.getAllByRole("button", { name: "Generate" })[0]!);
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Queued…" })).toHaveProperty("disabled", true));
@@ -67,7 +67,7 @@ describe("CharacterBoard generation feedback", () => {
     window.localStorage.setItem("storyreel:character-job:project-1:character-b", "job-b");
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
 
-    render(<CharacterBoard projectId="project-1" initialCharacters={characters} initialObjects={[]} />);
+    render(<CharacterBoard projectId="project-1" initialCharacters={characters} initialObjects={[]} initialImageProvider="auto" projectVersion={0} />);
 
     await waitFor(() => expect(screen.getByText("Ma Hla is queued for image generation…")).toBeTruthy());
     expect(screen.getByLabelText("Image generation progress for Ma Hla")).toBeTruthy();
@@ -84,7 +84,7 @@ describe("CharacterBoard generation feedback", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<CharacterBoard projectId="project-1" initialCharacters={characters} initialObjects={[]} />);
+    render(<CharacterBoard projectId="project-1" initialCharacters={characters} initialObjects={[]} initialImageProvider="auto" projectVersion={0} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Retry generation" })).toBeTruthy());
     expect(screen.getByText("Image generation failed for Daw Mya. Try again.")).toBeTruthy();
 

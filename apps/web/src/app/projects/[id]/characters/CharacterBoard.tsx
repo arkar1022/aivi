@@ -43,6 +43,7 @@ function providerDisplayName(provider: string | null): string | null {
     openai: "OpenAI",
     "openai-image": "OpenAI",
     cloudflare: "Cloudflare",
+    meta_muse: "Meta Muse",
     mock: "Mock (dev)",
   };
   return labels[name] ?? name;
@@ -80,14 +81,48 @@ interface CharacterBoardProps {
   projectId: string;
   initialCharacters: CharacterBoardCharacter[];
   initialObjects: ObjectBoardObject[];
+  initialImageProvider: string;
+  projectVersion: number;
 }
 
 type CharacterJobStatus = "QUEUED" | "RUNNING" | "WAITING_CREDENTIAL" | "SUCCEEDED" | "FAILED" | "CANCELLED";
 type CharacterJob = { id: string; status: CharacterJobStatus };
 
-export function CharacterBoard({ projectId, initialCharacters, initialObjects }: CharacterBoardProps) {
+export function CharacterBoard({ projectId, initialCharacters, initialObjects, initialImageProvider, projectVersion }: CharacterBoardProps) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
+  const [imageProvider, setImageProvider] = useState(initialImageProvider);
+  const [imageProviderVersion, setImageProviderVersion] = useState(projectVersion);
+  const [imageProviderSaving, setImageProviderSaving] = useState(false);
+
+  // Same `PATCH /api/projects/:id` field SceneBoard.tsx's own picker
+  // writes -- processors/characterImage.ts and objectImage.ts both read
+  // this same `project.imageProvider` column, so either board can set it.
+  async function handleImageProviderChange(next: string) {
+    const previous = imageProvider;
+    setImageProvider(next);
+    setImageProviderSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${projectId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageProvider: next, version: imageProviderVersion }),
+      });
+      if (!res.ok) {
+        setImageProvider(previous);
+        setError(`Could not save the image model choice (request failed: ${res.status}).`);
+        return;
+      }
+      const data = (await res.json()) as { project: { version: number } };
+      setImageProviderVersion(data.project.version);
+    } catch {
+      setImageProvider(previous);
+      setError("Network error while saving the image model choice — please try again.");
+    } finally {
+      setImageProviderSaving(false);
+    }
+  }
 
   // Subscribes once for the whole board: the SSE payload carries no
   // per-character id (`apps/worker/src/lib/redisPubSub.ts`'s
@@ -127,6 +162,22 @@ export function CharacterBoard({ projectId, initialCharacters, initialObjects }:
   return (
     <section>
       {error && <p role="alert">{error}</p>}
+      <label className="field image-provider-field">
+        Image model
+        <select
+          value={imageProvider}
+          disabled={imageProviderSaving}
+          onChange={(e) => void handleImageProviderChange(e.target.value)}
+        >
+          <option value="auto">Auto (free Cloudflare model first, OpenAI when character consistency needs it)</option>
+          <option value="openai">Always OpenAI (consistent look across every image, no free tier)</option>
+          <option value="muse">Always Meta Muse (most photorealistic, best for real-human-photo likeness)</option>
+        </select>
+        <span className="field-hint">
+          Applies to every character and object image generated after this change (and to scenes too — this is the
+          same setting as the Scenes page's picker). If Realistic mode still looks illustrated, switch to Meta Muse.
+        </span>
+      </label>
       <ul>
         {initialCharacters.map((character) => (
           <CharacterCard key={character.id} projectId={projectId} character={character} onError={setError} />
